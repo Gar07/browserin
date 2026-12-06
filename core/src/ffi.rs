@@ -348,6 +348,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             remove_profile_record(&core.profiles_store_path, &pid)?;
             core.history.remove_profile(&pid);
             core.passwords.remove_profile(&pid);
+            core.torrents.remove_profile_tasks(&pid);
             let mut prefs = core.preferences.lock().unwrap();
             if prefs
                 .default_profile
@@ -512,6 +513,60 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             };
             let ids = compute_idle_sleep_candidates(&tabs, &active_ids, &downloads, now_secs, threshold);
             Ok(json!({ "tabIds": ids }))
+        }
+        "downloads_list" => {
+            Ok(json!({ "downloads": core.downloads.list() }))
+        }
+        "downloads_target_dir" => {
+            let pname = payload["profileName"].as_str().unwrap_or("Default");
+            let base = core.effective_downloads_dir();
+            let group = core.preferences.lock().unwrap().group_downloads_by_profile;
+            let resolved = crate::downloads::resolve_download_target_dir(&base, pname, group);
+            Ok(json!({ "dir": resolved.display().to_string() }))
+        }
+        "downloads_remove" => {
+            let id = payload["downloadId"].as_str().unwrap_or_default();
+            core.downloads.remove_entry(id);
+            Ok(json!({ "removed": true }))
+        }
+        "downloads_clear_finished" => {
+            core.downloads.clear_finished();
+            Ok(json!({ "cleared": true }))
+        }
+        "torrent_list" => {
+            Ok(json!({ "torrents": core.torrents.snapshot_tasks() }))
+        }
+        "torrent_add_magnet" => {
+            let uri = payload["uri"].as_str().unwrap_or_default();
+            let pid = payload["profileId"].as_str().unwrap_or_default();
+            let pname = payload["profileName"].as_str().unwrap_or("Default");
+            let pcol = payload["profileColor"].as_str().unwrap_or("#64748b");
+            let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
+            let base = core.effective_downloads_dir();
+            let group = core.preferences.lock().unwrap().group_downloads_by_profile;
+            let target = resolve_download_target_dir(&base, pname, group);
+            let task = core
+                .torrents
+                .add_magnet(uri, pid, pname, pcol, is_eph, &target)?;
+            Ok(serde_json::to_value(task).map_err(|e| e.to_string())?)
+        }
+        "torrent_pause" => {
+            let id = payload["torrentId"].as_str().unwrap_or_default();
+            Ok(json!({ "paused": core.torrents.pause_task(id) }))
+        }
+        "torrent_resume" => {
+            let id = payload["torrentId"].as_str().unwrap_or_default();
+            core.torrents.resume_task(id)?;
+            Ok(json!({ "resumed": true }))
+        }
+        "torrent_remove" => {
+            let id = payload["torrentId"].as_str().unwrap_or_default();
+            let del = payload["deleteFiles"].as_bool().unwrap_or(false);
+            Ok(json!({ "removed": core.torrents.remove_task(id, del) }))
+        }
+        "torrent_clear_finished" => {
+            let cleared = core.torrents.clear_finished();
+            Ok(json!({ "cleared": cleared }))
         }
         _ => Err(format!("Operasi core tidak dikenal: {op}")),
     }
@@ -711,6 +766,24 @@ mod tests {
 
         let cap = dispatch_json(r#"{"op":"password_capture_script","payload":{"postMessageJs":"fn"}}"#).unwrap();
         assert!(cap["script"].as_str().unwrap().contains("roletab_login_capture"));
+
+        let ddir = dispatch_on_context(
+            &ctx,
+            "downloads_target_dir",
+            json!({ "profileName": "QA:Adm" }),
+        )
+        .unwrap();
+        assert!(!ddir["dir"].as_str().unwrap().is_empty());
+        assert!(dispatch_on_context(&ctx, "downloads_list", json!({})).is_ok());
+
+        let t_list = dispatch_on_context(&ctx, "torrent_list", json!({})).unwrap();
+        assert!(t_list["torrents"].as_array().unwrap().is_empty());
+        assert!(dispatch_on_context(
+            &ctx,
+            "torrent_add_magnet",
+            json!({ "uri": "https://not-a-magnet.test/file.iso" })
+        )
+        .is_err());
 
         let _ = std::fs::remove_dir_all(base);
     }

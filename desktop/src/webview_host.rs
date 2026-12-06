@@ -7,33 +7,37 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
+use roletab_core::downloads::{probe_http_download, resolve_unique_download_path, HttpProbeInfo};
 use roletab_core::responsive::{
     build_apply_click_script, build_apply_input_script, build_apply_scroll_script,
     build_dom_sync_hook_script, build_scroll_hook_script, PaneRole, ANDROID_MOBILE_USER_AGENT,
 };
-use roletab_core::state::TabCrashKind;
+use roletab_core::state::{DownloadStatus, TabCrashKind};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, GetAvailableCoreWebView2BrowserVersionString,
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
-    ICoreWebView2Environment5, ICoreWebView2Environment9, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2GetFaviconCompletedHandler, ICoreWebView2Profile2, ICoreWebView2Settings2,
-    ICoreWebView2Settings4, ICoreWebView2_11,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2CookieList,
+    ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs,
+    ICoreWebView2Environment, ICoreWebView2Environment5, ICoreWebView2Environment9,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2GetFaviconCompletedHandler,
+    ICoreWebView2Profile2, ICoreWebView2Settings2, ICoreWebView2Settings4, ICoreWebView2_11,
     ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_8, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE,
-    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    ICoreWebView2_8, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_WEB_ERROR_STATUS,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserProcessExitedEventHandler,
-    BytesReceivedChangedEventHandler,
-    ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    CustomItemSelectedEventHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    BytesReceivedChangedEventHandler, ContextMenuRequestedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler,
@@ -122,12 +126,20 @@ pub enum AppEvent {
     DownloadStarted {
         dl_id: String,
         tab_id: String,
+        profile_id: String,
         profile_name: String,
         profile_color: String,
+        is_ephemeral: bool,
         url: String,
         file_name: String,
         path: String,
         total_bytes: Option<u64>,
+    },
+    DownloadProbeFinished {
+        dl_id: String,
+        probe: Result<HttpProbeInfo, String>,
+        cookie_header: Option<String>,
+        user_agent: Option<String>,
     },
     DownloadProgress {
         dl_id: String,
@@ -136,8 +148,10 @@ pub enum AppEvent {
     },
     DownloadFinished {
         dl_id: String,
-        completed: bool,
+        status: DownloadStatus,
+        error: Option<String>,
     },
+    DownloadListChanged,
     Accelerator {
         action: String,
     },
@@ -154,6 +168,36 @@ pub enum AppEvent {
         anchor_y: i32,
     },
     DrawerHistoryQuery(String),
+    DrawerDownloadQuery(String),
+    ManualDownloadReady {
+        tab_id: String,
+        profile_id: String,
+        profile_name: String,
+        profile_color: String,
+        is_ephemeral: bool,
+        url: String,
+        target_dir: PathBuf,
+        file_name_override: Option<String>,
+        threads: u8,
+        cookie_header: Option<String>,
+        user_agent: Option<String>,
+        proxy_url: Option<String>,
+    },
+    TorrentMagnetRequested {
+        tab_id: String,
+        uri: String,
+    },
+    TorrentUrlFetched {
+        profile_id: String,
+        profile_name: String,
+        profile_color: String,
+        is_ephemeral: bool,
+        url: String,
+        target_dir: PathBuf,
+        confirm_before_start: bool,
+        proxy_url: Option<String>,
+        result: Result<Vec<u8>, String>,
+    },
     UpdateChecked(roletab_core::updater::UpdateCheckResult),
     UpdateDownloadProgress {
         bytes: u64,
@@ -195,6 +239,45 @@ pub fn post_event(hwnd: HWND, tx: &Sender<AppEvent>, ev: AppEvent) {
     let _ = tx.send(ev);
     unsafe {
         let _ = PostMessageW(Some(hwnd), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn read_webview_user_agent(wv: &ICoreWebView2) -> Option<String> {
+    unsafe {
+        let settings = wv.Settings().ok()?;
+        let s2 = settings.cast::<ICoreWebView2Settings2>().ok()?;
+        let mut raw_ua = PWSTR::null();
+        if s2.UserAgent(&mut raw_ua).is_ok() && !raw_ua.is_null() {
+            let s = take_pwstr(raw_ua);
+            if !s.is_empty() { Some(s) } else { None }
+        } else {
+            None
+        }
+    }
+}
+
+fn cookie_header_from_list(list_opt: Option<ICoreWebView2CookieList>) -> Option<String> {
+    let list = list_opt?;
+    unsafe {
+        let mut cnt = 0_u32;
+        if list.Count(&mut cnt).is_err() || cnt == 0 {
+            return None;
+        }
+        let mut pairs = Vec::with_capacity(cnt as usize);
+        for i in 0..cnt {
+            if let Ok(ck) = list.GetValueAtIndex(i) {
+                let mut r_n = PWSTR::null();
+                let mut r_v = PWSTR::null();
+                if ck.Name(&mut r_n).is_ok() && ck.Value(&mut r_v).is_ok() {
+                    let n = take_pwstr(r_n);
+                    let v = take_pwstr(r_v);
+                    if !n.is_empty() {
+                        pairs.push(format!("{n}={v}"));
+                    }
+                }
+            }
+        }
+        if pairs.is_empty() { None } else { Some(pairs.join("; ")) }
     }
 }
 
@@ -505,6 +588,115 @@ impl TabWebView {
         }
     }
 
+    pub fn request_manual_download_with_session(
+        &self,
+        parent_hwnd: HWND,
+        tx: Sender<AppEvent>,
+        tab_id: String,
+        profile_id: String,
+        profile_name: String,
+        profile_color: String,
+        is_ephemeral: bool,
+        url: String,
+        target_dir: PathBuf,
+        file_name_override: Option<String>,
+        threads: u8,
+        proxy_url: Option<String>,
+    ) {
+        let user_agent = read_webview_user_agent(&self.core);
+        let cookie_sent = self
+            .core
+            .cast::<ICoreWebView2_2>()
+            .ok()
+            .and_then(|wv2| unsafe { wv2.CookieManager().ok() })
+            .is_some_and(|cm| {
+                let tx_c = tx.clone();
+                let tid_c = tab_id.clone();
+                let pid_c = profile_id.clone();
+                let pname_c = profile_name.clone();
+                let pcol_c = profile_color.clone();
+                let url_c = url.clone();
+                let dir_c = target_dir.clone();
+                let f_c = file_name_override.clone();
+                let ua_c = user_agent.clone();
+                let px_c = proxy_url.clone();
+                let handler = GetCookiesCompletedHandler::create(Box::new(move |_, list_opt| {
+                    let cookie_header = cookie_header_from_list(list_opt);
+                    post_event(
+                        parent_hwnd,
+                        &tx_c,
+                        AppEvent::ManualDownloadReady {
+                            tab_id: tid_c.clone(),
+                            profile_id: pid_c.clone(),
+                            profile_name: pname_c.clone(),
+                            profile_color: pcol_c.clone(),
+                            is_ephemeral,
+                            url: url_c.clone(),
+                            target_dir: dir_c.clone(),
+                            file_name_override: f_c.clone(),
+                            threads,
+                            cookie_header,
+                            user_agent: ua_c.clone(),
+                            proxy_url: px_c.clone(),
+                        },
+                    );
+                    Ok(())
+                }));
+                let url_w = windows::core::HSTRING::from(url.as_str());
+                unsafe { cm.GetCookies(&url_w, &handler).is_ok() }
+            });
+        if !cookie_sent {
+            post_event(
+                parent_hwnd,
+                &tx,
+                AppEvent::ManualDownloadReady {
+                    tab_id,
+                    profile_id,
+                    profile_name,
+                    profile_color,
+                    is_ephemeral,
+                    url,
+                    target_dir,
+                    file_name_override,
+                    threads,
+                    cookie_header: None,
+                    user_agent,
+                    proxy_url,
+                },
+            );
+        }
+    }
+
+    pub fn request_manual_torrent_with_session(
+        &self,
+        parent_hwnd: HWND,
+        tx: Sender<AppEvent>,
+        tab_id: String,
+        profile_id: String,
+        profile_name: String,
+        profile_color: String,
+        is_ephemeral: bool,
+        url: String,
+        target_dir: PathBuf,
+        proxy_url: Option<String>,
+        confirm_before_start: bool,
+    ) {
+        spawn_fetch_torrent_with_cookies(
+            Some(&self.core),
+            parent_hwnd,
+            tx,
+            tab_id,
+            profile_id,
+            profile_name,
+            profile_color,
+            is_ephemeral,
+            url,
+            target_dir,
+            proxy_url,
+            confirm_before_start,
+        );
+    }
+
     pub fn try_suspend(&self) {
         unsafe {
             let _ = self.controller.SetIsVisible(false);
@@ -530,10 +722,139 @@ impl TabWebView {
     }
 }
 
+#[derive(Clone)]
+pub struct DownloadDispatchPrefs {
+    pub target_dir: PathBuf,
+    pub segmented_enabled: bool,
+    pub threads: u8,
+    pub torrent_enabled: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_fetch_torrent_with_cookies(
+    core_opt: Option<&ICoreWebView2>,
+    parent_hwnd: HWND,
+    tx: Sender<AppEvent>,
+    tab_id: String,
+    profile_id: String,
+    profile_name: String,
+    profile_color: String,
+    is_ephemeral: bool,
+    url: String,
+    target_dir: PathBuf,
+    proxy_url: Option<String>,
+    confirm_before_start: bool,
+) {
+    let ua_opt = core_opt.and_then(read_webview_user_agent);
+    let hwnd_raw = parent_hwnd.0 as isize;
+    let launch_bg = move |cookie_hdr: Option<String>,
+                          tx_bg: Sender<AppEvent>,
+                          _tid_bg: String,
+                          pid_bg: String,
+                          pname_bg: String,
+                          pcol_bg: String,
+                          url_bg: String,
+                          dir_bg: PathBuf,
+                          ua_bg: Option<String>,
+                          px_bg: Option<String>| {
+        std::thread::spawn(move || {
+            let res = roletab_core::torrent::fetch_torrent_url_bytes(
+                &url_bg,
+                cookie_hdr.as_deref(),
+                ua_bg.as_deref(),
+                px_bg.as_deref(),
+            );
+            post_event(
+                HWND(hwnd_raw as *mut _),
+                &tx_bg,
+                AppEvent::TorrentUrlFetched {
+                    profile_id: pid_bg,
+                    profile_name: pname_bg,
+                    profile_color: pcol_bg,
+                    is_ephemeral,
+                    url: url_bg,
+                    target_dir: dir_bg,
+                    confirm_before_start,
+                    proxy_url: px_bg,
+                    result: res,
+                },
+            );
+        });
+    };
+
+    let cookie_dispatched = core_opt
+        .and_then(|wv| wv.cast::<ICoreWebView2_2>().ok())
+        .and_then(|wv2| unsafe { wv2.CookieManager().ok() })
+        .is_some_and(|cm| {
+            let tx_c = tx.clone();
+            let tid_c = tab_id.clone();
+            let pid_c = profile_id.clone();
+            let pname_c = profile_name.clone();
+            let pcol_c = profile_color.clone();
+            let url_c = url.clone();
+            let dir_c = target_dir.clone();
+            let ua_c = ua_opt.clone();
+            let px_c = proxy_url.clone();
+            let lb = launch_bg.clone();
+            let handler = GetCookiesCompletedHandler::create(Box::new(move |_, list_opt| {
+                let cookie_hdr = cookie_header_from_list(list_opt);
+                lb(
+                    cookie_hdr,
+                    tx_c.clone(),
+                    tid_c.clone(),
+                    pid_c.clone(),
+                    pname_c.clone(),
+                    pcol_c.clone(),
+                    url_c.clone(),
+                    dir_c.clone(),
+                    ua_c.clone(),
+                    px_c.clone(),
+                );
+                Ok(())
+            }));
+            let url_w = windows::core::HSTRING::from(url.as_str());
+            unsafe { cm.GetCookies(&url_w, &handler).is_ok() }
+        });
+
+    if !cookie_dispatched {
+        launch_bg(
+            None,
+            tx,
+            tab_id,
+            profile_id,
+            profile_name,
+            profile_color,
+            url,
+            target_dir,
+            ua_opt,
+            proxy_url,
+        );
+    }
+}
+
+pub struct PendingWebViewDownload {
+    pub args: ICoreWebView2DownloadStartingEventArgs,
+    pub def: ICoreWebView2Deferral,
+    pub op: ICoreWebView2DownloadOperation,
+    pub tab_id: String,
+    pub profile_id: String,
+    pub profile_name: String,
+    pub profile_color: String,
+    pub is_ephemeral: bool,
+    pub proxy_url: Option<String>,
+    pub dl_url: String,
+    pub target_dir: PathBuf,
+    pub raw_name: String,
+    pub threads: u8,
+    pub total_bytes: Option<u64>,
+}
+
 pub struct EnvCache {
     envs: RefCell<HashMap<String, ICoreWebView2Environment>>,
     live_dirs: RefCell<HashSet<String>>,
     closing_envs: RefCell<HashMap<String, (ICoreWebView2Environment, i64)>>,
+    pub pending_downloads: RefCell<HashMap<String, PendingWebViewDownload>>,
+    pub webview_dl_ops: RefCell<HashMap<String, ICoreWebView2DownloadOperation>>,
 }
 
 impl EnvCache {
@@ -542,7 +863,30 @@ impl EnvCache {
             envs: RefCell::new(HashMap::new()),
             live_dirs: RefCell::new(HashSet::new()),
             closing_envs: RefCell::new(HashMap::new()),
+            pending_downloads: RefCell::new(HashMap::new()),
+            webview_dl_ops: RefCell::new(HashMap::new()),
         }
+    }
+
+    pub fn pause_webview_download(&self, dl_id: &str) -> bool {
+        if let Some(op) = self.webview_dl_ops.borrow().get(dl_id) {
+            return unsafe { op.Pause().is_ok() };
+        }
+        false
+    }
+
+    pub fn resume_webview_download(&self, dl_id: &str) -> bool {
+        if let Some(op) = self.webview_dl_ops.borrow().get(dl_id) {
+            return unsafe { op.Resume().is_ok() };
+        }
+        false
+    }
+
+    pub fn cancel_webview_download(&self, dl_id: &str) -> bool {
+        if let Some(op) = self.webview_dl_ops.borrow_mut().remove(dl_id) {
+            return unsafe { op.Cancel().is_ok() };
+        }
+        false
     }
 
     pub fn is_live(&self, data_dir: &str) -> bool {
@@ -569,6 +913,8 @@ impl EnvCache {
     }
 
     pub fn clear_all(&self) {
+        self.pending_downloads.borrow_mut().clear();
+        self.webview_dl_ops.borrow_mut().clear();
         self.envs.borrow_mut().clear();
         self.live_dirs.borrow_mut().clear();
         for (_, (env, token)) in self.closing_envs.borrow_mut().drain() {
@@ -584,12 +930,14 @@ impl EnvCache {
 #[derive(Clone)]
 pub struct TabSpawnParams {
     pub tab_id: String,
+    pub profile_id: String,
     pub profile_name: String,
     pub profile_color: String,
+    pub is_ephemeral: bool,
     pub data_dir: String,
     pub proxy_url: Option<String>,
     pub initial_url: String,
-    pub downloads_dir_provider: std::sync::Arc<dyn Fn() -> PathBuf>,
+    pub download_prefs_provider: std::sync::Arc<dyn Fn(&str) -> DownloadDispatchPrefs>,
     pub bounds: RECT,
     pub visible: bool,
     pub zoom_factor: f64,
@@ -606,10 +954,12 @@ pub fn create_tab_webview(
     params: TabSpawnParams,
 ) {
     let key = format!("{}|{}", params.data_dir, params.proxy_url.as_deref().unwrap_or(""));
-    if let Some(env) = env_cache.envs.borrow().get(&key).cloned() {
+    let cached_env = env_cache.envs.borrow().get(&key).cloned();
+    if let Some(env) = cached_env {
         create_controller_with_env(
             parent_hwnd,
             tx,
+            env_cache,
             env,
             controllers,
             profiles_provider,
@@ -677,6 +1027,7 @@ pub fn create_tab_webview(
         create_controller_with_env(
             parent_hwnd,
             tx.clone(),
+            env_cache_c.clone(),
             env,
             controllers.clone(),
             profiles_provider.clone(),
@@ -707,6 +1058,7 @@ pub fn create_tab_webview(
 fn create_controller_with_env(
     parent_hwnd: HWND,
     tx: Sender<AppEvent>,
+    env_cache: Rc<EnvCache>,
     env: ICoreWebView2Environment,
     controllers: Rc<RefCell<HashMap<String, TabWebView>>>,
     profiles_provider: Rc<dyn Fn() -> Vec<(String, String, bool)>>,
@@ -777,6 +1129,7 @@ fn create_controller_with_env(
             &controller,
             &core,
             &env_for_popup,
+            &env_cache,
             &tx_done,
             profiles_provider.clone(),
             &params,
@@ -802,11 +1155,163 @@ fn create_controller_with_env(
     }
 }
 
+fn emit_webview_download_state(
+    parent_hwnd: HWND,
+    tx: &Sender<AppEvent>,
+    ec_weak: &std::rc::Weak<EnvCache>,
+    dl_id: &str,
+    op: &ICoreWebView2DownloadOperation,
+) {
+    let mut st = COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+    unsafe {
+        let _ = op.State(&mut st);
+    }
+    if st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+        post_event(
+            parent_hwnd,
+            tx,
+            AppEvent::DownloadFinished {
+                dl_id: dl_id.to_string(),
+                status: DownloadStatus::InProgress,
+                error: None,
+            },
+        );
+    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+        let mut rec = 0_i64;
+        let mut tot = 0_i64;
+        unsafe {
+            let _ = op.BytesReceived(&mut rec);
+            let _ = op.TotalBytesToReceive(&mut tot);
+        }
+        if rec > 0 || tot > 0 {
+            post_event(
+                parent_hwnd,
+                tx,
+                AppEvent::DownloadProgress {
+                    dl_id: dl_id.to_string(),
+                    received: rec.max(0) as u64,
+                    total: if tot > 0 { Some(tot as u64) } else { None },
+                },
+            );
+        }
+        if let Some(ec) = ec_weak.upgrade() {
+            ec.webview_dl_ops.borrow_mut().remove(dl_id);
+        }
+        post_event(
+            parent_hwnd,
+            tx,
+            AppEvent::DownloadFinished {
+                dl_id: dl_id.to_string(),
+                status: DownloadStatus::Completed,
+                error: None,
+            },
+        );
+    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+        unsafe {
+            let _ = op.InterruptReason(&mut reason);
+        }
+        if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
+            post_event(
+                parent_hwnd,
+                tx,
+                AppEvent::DownloadFinished {
+                    dl_id: dl_id.to_string(),
+                    status: DownloadStatus::Paused,
+                    error: None,
+                },
+            );
+        } else {
+            if let Some(ec) = ec_weak.upgrade() {
+                ec.webview_dl_ops.borrow_mut().remove(dl_id);
+            }
+            let (status, err) = if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                (DownloadStatus::Cancelled, None)
+            } else {
+                (DownloadStatus::Failed, Some("Koneksi terputus".into()))
+            };
+            post_event(
+                parent_hwnd,
+                tx,
+                AppEvent::DownloadFinished {
+                    dl_id: dl_id.to_string(),
+                    status,
+                    error: err,
+                },
+            );
+        }
+    }
+}
+
+pub fn attach_webview_download_op(
+    parent_hwnd: HWND,
+    tx: Sender<AppEvent>,
+    env_cache: &Rc<EnvCache>,
+    dl_id: String,
+    op: ICoreWebView2DownloadOperation,
+) {
+    env_cache
+        .webview_dl_ops
+        .borrow_mut()
+        .insert(dl_id.clone(), op.clone());
+
+    let mut t2: i64 = 0;
+    let tx_p = tx.clone();
+    let id_p = dl_id.clone();
+    let prog_h = BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
+        if let Some(op) = op_opt {
+            let mut rec = 0_i64;
+            let mut tot = 0_i64;
+            unsafe {
+                let _ = op.BytesReceived(&mut rec);
+                let _ = op.TotalBytesToReceive(&mut tot);
+            }
+            post_event(
+                parent_hwnd,
+                &tx_p,
+                AppEvent::DownloadProgress {
+                    dl_id: id_p.clone(),
+                    received: rec.max(0) as u64,
+                    total: if tot > 0 { Some(tot as u64) } else { None },
+                },
+            );
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = op.add_BytesReceivedChanged(&prog_h, &mut t2);
+    }
+
+    let ec_weak = Rc::downgrade(env_cache);
+    let tx_s = tx.clone();
+    let id_s = dl_id.clone();
+    let state_h = StateChangedEventHandler::create(Box::new(move |op_opt, _| {
+        if let Some(op) = op_opt {
+            emit_webview_download_state(parent_hwnd, &tx_s, &ec_weak, &id_s, &op);
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = op.add_StateChanged(&state_h, &mut t2);
+    }
+
+    // Check synchronous completion race if op already finished before handlers attached
+    let mut init_st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+    unsafe {
+        let _ = op.State(&mut init_st);
+    }
+    if init_st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+        let ec_now = Rc::downgrade(env_cache);
+        emit_webview_download_state(parent_hwnd, &tx, &ec_now, &dl_id, &op);
+    }
+}
+
 fn wire_events(
     parent_hwnd: HWND,
     controller: &ICoreWebView2Controller,
     core: &ICoreWebView2,
     env: &ICoreWebView2Environment,
+    env_cache: &Rc<EnvCache>,
     tx: &Sender<AppEvent>,
     profiles_provider: Rc<dyn Fn() -> Vec<(String, String, bool)>>,
     params: &TabSpawnParams,
@@ -857,7 +1362,29 @@ fn wire_events(
     // NavigationStarting
     let tx_start = tx.clone();
     let tid_start = params.tab_id.clone();
-    let start_h = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+    let pname_start = params.profile_name.clone();
+    let dp_nav = params.download_prefs_provider.clone();
+    let start_h = NavigationStartingEventHandler::create(Box::new(move |_, args| unsafe {
+        if let Some(args) = args {
+            let mut raw_uri = PWSTR::null();
+            if args.Uri(&mut raw_uri).is_ok() {
+                let uri = take_pwstr(raw_uri);
+                if dp_nav(&pname_start).torrent_enabled
+                    && roletab_core::torrent::is_magnet_uri(&uri)
+                {
+                    let _ = args.SetCancel(true);
+                    post_event(
+                        parent_hwnd,
+                        &tx_start,
+                        AppEvent::TorrentMagnetRequested {
+                            tab_id: tid_start.clone(),
+                            uri,
+                        },
+                    );
+                    return Ok(());
+                }
+            }
+        }
         post_event(parent_hwnd, &tx_start, AppEvent::NavStarting { tab_id: tid_start.clone() });
         Ok(())
     }));
@@ -1068,13 +1595,17 @@ fn wire_events(
         }
     }
 
-    // DownloadStarting (unified directory across all profiles)
+    // DownloadStarting (smart probe: upgrades Range-capable HTTP/S files to Level 2 segmented engine)
     let tx_dl = tx.clone();
     let tid_dl = params.tab_id.clone();
+    let pid_dl = params.profile_id.clone();
     let pname_dl = params.profile_name.clone();
     let pcol_dl = params.profile_color.clone();
-    let dl_provider = params.downloads_dir_provider.clone();
-    let dl_h = DownloadStartingEventHandler::create(Box::new(move |_, args| unsafe {
+    let eph_dl = params.is_ephemeral;
+    let proxy_dl = params.proxy_url.clone();
+    let dl_provider = params.download_prefs_provider.clone();
+    let ec_dl = env_cache.clone();
+    let dl_h = DownloadStartingEventHandler::create(Box::new(move |wv_opt, args| unsafe {
         let Some(args) = args else { return Ok(()) };
         let Ok(op) = args.DownloadOperation() else { return Ok(()) };
 
@@ -1093,18 +1624,130 @@ fn wire_events(
         let raw_name = std::path::Path::new(&orig_path)
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("download.bin");
-        let target_dir = dl_provider();
-        let _ = std::fs::create_dir_all(&target_dir);
-        let target = roletab_core::downloads::resolve_unique_download_path(&target_dir, raw_name);
+            .unwrap_or("download.bin")
+            .to_string();
+        let dp = dl_provider(&pname_dl);
+        let mut raw_mime = PWSTR::null();
+        let mime_opt = if op.MimeType(&mut raw_mime).is_ok() {
+            let m = take_pwstr(raw_mime);
+            if m.trim().is_empty() { None } else { Some(m) }
+        } else {
+            None
+        };
+        if dp.torrent_enabled
+            && (dl_url.starts_with("http://") || dl_url.starts_with("https://"))
+            && roletab_core::torrent::is_torrent_mime_or_path(&dl_url, mime_opt.as_deref())
+        {
+            let _ = args.SetCancel(true);
+            let _ = args.SetHandled(true);
+            spawn_fetch_torrent_with_cookies(
+                wv_opt.as_ref(),
+                parent_hwnd,
+                tx_dl.clone(),
+                tid_dl.clone(),
+                pid_dl.clone(),
+                pname_dl.clone(),
+                pcol_dl.clone(),
+                eph_dl,
+                dl_url,
+                dp.target_dir,
+                proxy_dl.clone(),
+                true,
+            );
+            return Ok(());
+        }
+        let mut total = 0_i64;
+        let _ = op.TotalBytesToReceive(&mut total);
+        let total_opt = if total > 0 { Some(total as u64) } else { None };
+        let dl_id = format!("dl-{}", uuid::Uuid::new_v4().simple());
+
+        let can_try_segmented = dp.segmented_enabled
+            && (dl_url.starts_with("http://") || dl_url.starts_with("https://"));
+
+        if can_try_segmented {
+            if let Ok(def) = args.GetDeferral() {
+                let ua_opt = wv_opt.as_ref().and_then(read_webview_user_agent);
+
+                ec_dl.pending_downloads.borrow_mut().insert(
+                    dl_id.clone(),
+                    PendingWebViewDownload {
+                        args,
+                        def,
+                        op,
+                        tab_id: tid_dl.clone(),
+                        profile_id: pid_dl.clone(),
+                        profile_name: pname_dl.clone(),
+                        profile_color: pcol_dl.clone(),
+                        is_ephemeral: eph_dl,
+                        proxy_url: proxy_dl.clone(),
+                        dl_url: dl_url.clone(),
+                        target_dir: dp.target_dir,
+                        raw_name,
+                        threads: dp.threads,
+                        total_bytes: total_opt,
+                    },
+                );
+
+                let hwnd_raw = parent_hwnd.0 as isize;
+                let spawn_probe = move |cookie_hdr: Option<String>,
+                                        tx_probe: Sender<AppEvent>,
+                                        id_probe: String,
+                                        url_probe: String,
+                                        ua_probe: Option<String>,
+                                        px_probe: Option<String>| {
+                    std::thread::spawn(move || {
+                        let probe = probe_http_download(
+                            &url_probe,
+                            cookie_hdr.as_deref(),
+                            ua_probe.as_deref(),
+                            px_probe.as_deref(),
+                        );
+                        post_event(
+                            HWND(hwnd_raw as *mut _),
+                            &tx_probe,
+                            AppEvent::DownloadProbeFinished {
+                                dl_id: id_probe,
+                                probe,
+                                cookie_header: cookie_hdr,
+                                user_agent: ua_probe,
+                            },
+                        );
+                    });
+                };
+
+                let cookie_dispatched = wv_opt
+                    .as_ref()
+                    .and_then(|wv| wv.cast::<ICoreWebView2_2>().ok())
+                    .and_then(|wv2| wv2.CookieManager().ok())
+                    .is_some_and(|cm| {
+                        let tx_c = tx_dl.clone();
+                        let id_c = dl_id.clone();
+                        let url_c = dl_url.clone();
+                        let ua_c = ua_opt.clone();
+                        let px_c = proxy_dl.clone();
+                        let sp = spawn_probe.clone();
+                        let handler = GetCookiesCompletedHandler::create(Box::new(move |_, list_opt| {
+                            let cookie_hdr = cookie_header_from_list(list_opt);
+                            sp(cookie_hdr, tx_c.clone(), id_c.clone(), url_c.clone(), ua_c.clone(), px_c.clone());
+                            Ok(())
+                        }));
+                        let url_w = windows::core::HSTRING::from(dl_url.as_str());
+                        cm.GetCookies(&url_w, &handler).is_ok()
+                    });
+
+                if !cookie_dispatched {
+                    spawn_probe(None, tx_dl.clone(), dl_id, dl_url, ua_opt, proxy_dl.clone());
+                }
+                return Ok(());
+            }
+        }
+
+        let _ = std::fs::create_dir_all(&dp.target_dir);
+        let target = resolve_unique_download_path(&dp.target_dir, &raw_name);
         let target_str = target.display().to_string();
         let target_w = windows::core::HSTRING::from(target_str.as_str());
         let _ = args.SetResultFilePath(&target_w);
         let _ = args.SetHandled(true);
-
-        let mut total = 0_i64;
-        let _ = op.TotalBytesToReceive(&mut total);
-        let dl_id = format!("dl-{}", uuid::Uuid::new_v4().simple());
 
         post_event(
             parent_hwnd,
@@ -1112,8 +1755,10 @@ fn wire_events(
             AppEvent::DownloadStarted {
                 dl_id: dl_id.clone(),
                 tab_id: tid_dl.clone(),
+                profile_id: pid_dl.clone(),
                 profile_name: pname_dl.clone(),
                 profile_color: pcol_dl.clone(),
+                is_ephemeral: eph_dl,
                 url: dl_url,
                 file_name: target
                     .file_name()
@@ -1121,57 +1766,10 @@ fn wire_events(
                     .unwrap_or("download.bin")
                     .to_string(),
                 path: target_str,
-                total_bytes: if total > 0 { Some(total as u64) } else { None },
+                total_bytes: total_opt,
             },
         );
-
-        let mut t2: i64 = 0;
-        let tx_p = tx_dl.clone();
-        let id_p = dl_id.clone();
-        let prog_h = BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
-            if let Some(op) = op_opt {
-                let mut rec = 0_i64;
-                let mut tot = 0_i64;
-                let _ = op.BytesReceived(&mut rec);
-                let _ = op.TotalBytesToReceive(&mut tot);
-                post_event(
-                    parent_hwnd,
-                    &tx_p,
-                    AppEvent::DownloadProgress {
-                        dl_id: id_p.clone(),
-                        received: rec.max(0) as u64,
-                        total: if tot > 0 { Some(tot as u64) } else { None },
-                    },
-                );
-            }
-            Ok(())
-        }));
-        let _ = op.add_BytesReceivedChanged(&prog_h, &mut t2);
-
-        let tx_s = tx_dl.clone();
-        let id_s = dl_id;
-        let state_h = StateChangedEventHandler::create(Box::new(move |op_opt, _| {
-            if let Some(op) = op_opt {
-                let mut st = COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                let _ = op.State(&mut st);
-                if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED
-                    || st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED
-                {
-                    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
-                    let _ = op.InterruptReason(&mut reason);
-                    post_event(
-                        parent_hwnd,
-                        &tx_s,
-                        AppEvent::DownloadFinished {
-                            dl_id: id_s.clone(),
-                            completed: st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
-                        },
-                    );
-                }
-            }
-            Ok(())
-        }));
-        let _ = op.add_StateChanged(&state_h, &mut t2);
+        attach_webview_download_op(parent_hwnd, tx_dl.clone(), &ec_dl, dl_id, op);
         Ok(())
     }));
     if let Ok(wv4) = core.cast::<ICoreWebView2_4>() {

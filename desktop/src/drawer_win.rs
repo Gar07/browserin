@@ -21,14 +21,15 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetWindowLongPtrW,
     GetWindowTextW, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTCLIENT,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_PAINT, WM_PARENTNOTIFY, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
+    WM_PARENTNOTIFY, WM_SETCURSOR, WM_SETFONT, WM_SIZE, HWND_TOP, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 
 use crate::d2d::{
@@ -130,10 +131,10 @@ impl FloatingDrawer {
         let raw_ptr = Rc::into_raw(inner.clone()) as isize;
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW,
+                Default::default(),
                 w!("BrowserinDrawerClass"),
                 PCWSTR::null(),
-                WS_POPUP | WS_CLIPCHILDREN,
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                 0,
                 0,
                 390,
@@ -163,6 +164,7 @@ impl FloatingDrawer {
             )
             .unwrap_or_default();
             SendMessageW(ed, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+            let _ = SetWindowSubclass(ed, Some(drawer_edit_subclass_proc), 1, hwnd.0 as usize);
             ed
         };
 
@@ -213,8 +215,8 @@ impl FloatingDrawer {
 
     pub fn show_or_update(
         &self,
-        screen_x: i32,
-        screen_y: i32,
+        local_x: i32,
+        local_y: i32,
         w_px: i32,
         h_px: i32,
         reset_scroll: bool,
@@ -235,27 +237,41 @@ impl FloatingDrawer {
         }
         if tab_changed {
             self.clear_edit();
+            let cue = match snapshot.active {
+                DrawerTab::History => "Cari riwayat...",
+                DrawerTab::Downloads => "Cari file unduhan...",
+                DrawerTab::Workspaces => "Nama workspace...",
+                _ => "",
+            };
+            let cue_w = HSTRING::from(cue);
+            unsafe {
+                let _ = SendMessageW(
+                    self.inner.edit_hwnd,
+                    0x1501,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(cue_w.as_ptr() as isize)),
+                );
+            }
         }
         *self.inner.snapshot.borrow_mut() = Some(snapshot);
         self.inner.visible.set(true);
-        self.reposition(screen_x, screen_y, w_px, h_px);
+        self.reposition(local_x, local_y, w_px, h_px);
     }
 
-    pub fn reposition(&self, screen_x: i32, screen_y: i32, w_px: i32, h_px: i32) {
+    pub fn reposition(&self, local_x: i32, local_y: i32, w_px: i32, h_px: i32) {
         if !self.inner.visible.get() {
             return;
         }
         unsafe {
             let _ = SetWindowPos(
                 self.inner.hwnd,
-                None,
-                screen_x,
-                screen_y,
+                Some(HWND_TOP),
+                local_x,
+                local_y,
                 w_px.max(200),
                 h_px.max(120),
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            let _ = ShowWindow(self.inner.hwnd, SW_SHOWNOACTIVATE);
         }
         self.inner.layout_edit();
         unsafe {
@@ -290,6 +306,17 @@ impl DrawerInner {
                         dip_to_px(20.0, dpi),
                         dip_to_px(sub_y, dpi),
                         dip_to_px((card_w - 132.0).max(60.0), dpi),
+                        dip_to_px(20.0, dpi),
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                Some(DrawerTab::Downloads) => {
+                    let _ = SetWindowPos(
+                        self.edit_hwnd,
+                        None,
+                        dip_to_px(20.0, dpi),
+                        dip_to_px(sub_y, dpi),
+                        dip_to_px((card_w - 44.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
@@ -381,6 +408,60 @@ impl DrawerInner {
     }
 }
 
+unsafe extern "system" fn drawer_edit_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    ref_data: usize,
+) -> LRESULT {
+    if msg == WM_CHAR && matches!(wparam.0, 0x09 | 0x0D | 0x1B) {
+        return LRESULT(0);
+    }
+    let drawer_hwnd = HWND(ref_data as *mut _);
+    let ptr = GetWindowLongPtrW(drawer_hwnd, GWLP_USERDATA) as *const DrawerInner;
+    if !ptr.is_null() && msg == WM_KEYDOWN {
+        let inner = &*ptr;
+        if wparam.0 == 0x0D {
+            if inner
+                .snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.active == DrawerTab::Workspaces)
+            {
+                post_event(
+                    inner.parent_hwnd,
+                    &inner.tx,
+                    AppEvent::DrawerAction {
+                        action: DrawerAction::WorkspaceCreate,
+                        anchor_x: 0,
+                        anchor_y: 0,
+                    },
+                );
+            }
+            return LRESULT(0);
+        }
+        if wparam.0 == 0x1B {
+            if !get_edit_text(hwnd).is_empty() {
+                let _ = SetWindowTextW(hwnd, w!(""));
+            } else {
+                post_event(
+                    inner.parent_hwnd,
+                    &inner.tx,
+                    AppEvent::DrawerAction {
+                        action: DrawerAction::Close,
+                        anchor_x: 0,
+                        anchor_y: 0,
+                    },
+                );
+            }
+            return LRESULT(0);
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
 unsafe extern "system" fn drawer_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -430,10 +511,19 @@ unsafe extern "system" fn drawer_wnd_proc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             let ctrl = HWND(lparam.0 as *mut _);
             if code == EN_CHANGE && ctrl == inner.edit_hwnd && !inner.suppress_edit.get() {
-                if inner.snapshot.borrow().as_ref().is_some_and(|s| s.active == DrawerTab::History) {
+                if let Some(tab) = inner.snapshot.borrow().as_ref().map(|s| s.active) {
                     let q = get_edit_text(inner.edit_hwnd);
-                    inner.scroll_y.set(0.0);
-                    post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerHistoryQuery(q));
+                    match tab {
+                        DrawerTab::History => {
+                            inner.scroll_y.set(0.0);
+                            post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerHistoryQuery(q));
+                        }
+                        DrawerTab::Downloads => {
+                            inner.scroll_y.set(0.0);
+                            post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerDownloadQuery(q));
+                        }
+                        _ => {}
+                    }
                 }
             }
             LRESULT(0)

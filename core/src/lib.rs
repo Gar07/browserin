@@ -12,6 +12,7 @@ pub mod profile_transfer;
 pub mod responsive;
 pub mod runtime_check;
 pub mod state;
+pub mod torrent;
 pub mod updater;
 pub mod workspace;
 

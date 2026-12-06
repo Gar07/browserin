@@ -489,11 +489,7 @@ impl PopupInner {
                         draw_rounded(&rt, r, 8.0, 1.0, pal.border);
                     }
                     let fg = if primary {
-                        if pal.is_dark {
-                            crate::theme::d2d_rgb(17, 24, 39)
-                        } else {
-                            crate::theme::d2d_rgb(255, 255, 255)
-                        }
+                        crate::theme::contrast_fg(pal.accent)
                     } else {
                         pal.text_main
                     };

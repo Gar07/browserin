@@ -9,6 +9,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use roletab_core::downloads::{
+    format_bytes_human, resolve_download_target_dir, resolve_unique_download_path,
+    SegmentedDownloadRequest,
+};
 use roletab_core::history::{ClearRange, HistoryEntry};
 use roletab_core::omnibox::{build_suggestions, normalize_address_input, Suggestion};
 use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
@@ -17,7 +21,7 @@ use roletab_core::profile::{
     delete_dir_with_retry, find_profile_record, profile_data_dir, remove_profile_record,
     resolve_profile_dns_template, set_default_profile_record, sync_profiles_store,
     touch_profile_last_used, update_profile_dns_record, update_profile_record,
-    write_profile_local_state_dns, DnsMode, EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
+    write_profile_local_state_dns, DnsMode, ProxyMode, EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
 };
 use roletab_core::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
 use roletab_core::responsive::{
@@ -25,7 +29,11 @@ use roletab_core::responsive::{
 };
 use roletab_core::state::{
     compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom, save_preferences,
-    CoreContext, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry,
+    CoreContext, DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry,
+};
+use roletab_core::torrent::{
+    is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
+    TorrentState, TorrentTaskEntry,
 };
 use roletab_core::updater::UpdateCheckResult;
 use roletab_core::workspace::{
@@ -57,11 +65,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetWindowLongPtrW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS,
-    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTCAPTION, HTCLIENT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
+    SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PARENTNOTIFY,
     WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, MINMAXINFO,
@@ -79,18 +86,21 @@ use crate::d2d::{
 };
 use crate::dialog::{
     pick_folder, pick_open_zip, pick_save_zip, show_confirm_modal, show_credential_modal,
-    show_profile_dns_modal, show_profile_form_modal, show_warning_confirm_modal,
+    show_download_url_modal, show_profile_dns_modal, show_profile_form_modal,
+    show_profile_proxy_modal, show_torrent_prompt_modal, show_torrent_proxy_modal,
+    show_warning_confirm_modal,
 };
-use crate::drawer::{DrawerAction, DrawerSnapshot, DrawerTab, MonitorSubTab};
+use crate::drawer::{DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, MonitorSubTab};
 use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
-use crate::theme::{d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
+use crate::theme::{contrast_fg, d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
 use crate::updater_win::{
     check_github_release_async, download_update_async, launch_downloaded_update,
 };
 use crate::webview_host::{
-    create_tab_webview, mobile_ctrl_key, read_process_memory_mb, split_ctrl_key, AppEvent,
-    EnvCache, TabSpawnParams, TabWebView, WM_APP_EVENT,
+    attach_webview_download_op, create_tab_webview, mobile_ctrl_key, post_event,
+    read_process_memory_mb, spawn_fetch_torrent_with_cookies, split_ctrl_key, AppEvent,
+    DownloadDispatchPrefs, EnvCache, TabSpawnParams, TabWebView, WM_APP_EVENT,
 };
 
 const TIMER_SUGGEST: usize = 101;
@@ -473,6 +483,8 @@ pub struct BrowserWindow {
     tabs: Vec<LocalTab>,
     active_tab_id: Option<String>,
     downloads: Vec<DownloadEntry>,
+    torrents: Vec<TorrentTaskEntry>,
+    download_filter: DownloadFilter,
     hits: Vec<HitZone>,
     tab_rects: Vec<LogicalRect>,
     omnibox_rect: LogicalRect,
@@ -496,12 +508,14 @@ pub struct BrowserWindow {
     monitor_subtab: MonitorSubTab,
     history_filter: String,
     history_rows: Vec<HistoryEntry>,
+    download_query: String,
     update_result: Option<UpdateCheckResult>,
     update_status: String,
     update_percent: Option<u8>,
     monitor_dns_profile_id: Option<String>,
     revealed_password_id: Option<String>,
     pending_dns_profiles: HashSet<String>,
+    pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
     pending_modal: Option<PendingModal>,
     pending_win_cmd: Option<PendingWinCmd>,
@@ -510,15 +524,39 @@ pub struct BrowserWindow {
 #[derive(Clone)]
 enum PendingModal {
     ClearHistory { profile_id: String, profile_name: String },
+    ClearDownloads,
     CreateProfile,
     EditProfile(String),
     EditProfileDns { profile_id: String, force_custom: bool },
+    EditProfileProxy { profile_id: String, force_mode: Option<ProxyMode> },
+    EditTorrentProxy,
     AddCredential(String),
     ImportProfile,
     ExportProfile(String),
     ClearProfileData(String),
     DeleteProfile(String),
     PickDownloadsDir,
+    DownloadUrl { init_url: String, error: Option<String> },
+    AddTorrent { init_input: String, error: Option<String> },
+    ConfirmTorrentMagnet {
+        uri: String,
+        profile_id: String,
+        profile_name: String,
+        profile_color: String,
+        is_ephemeral: bool,
+        save_dir: PathBuf,
+        proxy_url: Option<String>,
+    },
+    ConfirmTorrentBytes {
+        bytes: Vec<u8>,
+        source_url: String,
+        profile_id: String,
+        profile_name: String,
+        profile_color: String,
+        is_ephemeral: bool,
+        save_dir: PathBuf,
+        proxy_url: Option<String>,
+    },
     ConfirmSyncClick(String),
 }
 
@@ -612,6 +650,8 @@ pub fn create_browser_window(
 
     let popup = FloatingPopup::new(hwnd, tx.clone(), factories.clone(), palette);
     let drawer_win = FloatingDrawer::new(hwnd, tx.clone(), factories.clone(), palette);
+    let initial_downloads = core.downloads.list();
+    let initial_torrents = core.torrents.snapshot_tasks();
 
     let win = Rc::new(RefCell::new(BrowserWindow {
         hwnd,
@@ -634,7 +674,9 @@ pub fn create_browser_window(
         menu_ctx: None,
         tabs: Vec::new(),
         active_tab_id: None,
-        downloads: Vec::new(),
+        downloads: initial_downloads,
+        torrents: initial_torrents,
+        download_filter: DownloadFilter::All,
         hits: Vec::new(),
         tab_rects: Vec::new(),
         omnibox_rect: LogicalRect::new(0.0, 0.0, 100.0, 30.0),
@@ -656,12 +698,14 @@ pub fn create_browser_window(
         monitor_subtab: MonitorSubTab::Info,
         history_filter: String::new(),
         history_rows: Vec::new(),
+        download_query: String::new(),
         update_result: None,
         update_status: "Siap memeriksa rilis terbaru".into(),
         update_percent: None,
         monitor_dns_profile_id: None,
         revealed_password_id: None,
         pending_dns_profiles: HashSet::new(),
+        pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
         pending_modal: None,
         pending_win_cmd: None,
@@ -696,6 +740,8 @@ pub fn create_browser_window(
 
     {
         let mut bw = win.borrow_mut();
+        let notifier = bw.download_notifier();
+        bw.core.torrents.set_notify(notifier);
         bw.open_tab(init_profile_key, init_ephemeral, init_url.as_deref());
         bw.layout_children();
         let tx_u = bw.tx.clone();
@@ -824,7 +870,7 @@ impl BrowserWindow {
             self.monitor_dns_profile_id = Some(prof_id.clone());
         }
         self.activate_tab_by_id(&tab_id);
-        if !is_ephemeral && self.pending_dns_profiles.contains(&prof_id) {
+        if !is_ephemeral && (self.pending_dns_profiles.contains(&prof_id) || self.pending_proxy_profiles.contains(&prof_id)) {
             self.flush_pending_dns_and_spawn(&prof_id, &tab_id);
         } else {
             if !is_ephemeral && !self.env_cache.is_live(&data_dir) {
@@ -884,6 +930,56 @@ impl BrowserWindow {
         Ok(())
     }
 
+    fn apply_profile_proxy_update(
+        &mut self,
+        pid: &str,
+        mode: ProxyMode,
+        raw_addr: Option<&str>,
+    ) -> Result<(), String> {
+        let existing = find_profile_record(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            pid,
+        )
+        .ok_or_else(|| "Profil tidak ditemukan".to_string())?;
+        let updated = update_profile_record(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            pid,
+            &existing.name,
+            None,
+            None,
+            Some(mode),
+            Some(raw_addr.unwrap_or("").to_string()),
+        )?;
+        let next_proxy = build_profile_proxy_url(&updated.proxy_mode, updated.proxy_address.as_deref())
+            .ok()
+            .flatten()
+            .map(|u| u.to_string());
+        for t in &mut self.tabs {
+            if !t.entry.is_ephemeral && t.entry.profile_id == updated.id {
+                t.proxy_url = next_proxy.clone();
+            }
+        }
+        let dir = profile_data_dir(&self.core.profiles_dir, &updated.id)
+            .display()
+            .to_string();
+        let has_live_ctrl = self.tabs.iter().any(|t| {
+            !t.entry.is_ephemeral
+                && t.entry.profile_id == updated.id
+                && self.controllers.borrow().contains_key(&t.entry.id)
+        });
+        if !has_live_ctrl && !self.env_cache.is_live(&dir) {
+            self.env_cache.invalidate(&dir);
+            self.pending_proxy_profiles.remove(&updated.id);
+        } else {
+            self.pending_proxy_profiles.insert(updated.id);
+        }
+        Ok(())
+    }
+
     fn flush_pending_dns_and_spawn(&mut self, pid: &str, target_tab_id: &str) {
         let dir = profile_data_dir(&self.core.profiles_dir, pid)
             .display()
@@ -917,6 +1013,7 @@ impl BrowserWindow {
         if !self.env_cache.is_live(&dir) {
             self.write_profile_dns_to_disk(pid);
             self.pending_dns_profiles.remove(pid);
+            self.pending_proxy_profiles.remove(pid);
             self.spawn_webview_for(target_tab_id);
         } else if !self
             .pending_dns_respawns
@@ -951,9 +1048,7 @@ impl BrowserWindow {
         } else {
             (self.viewport_px_rect(), t.entry.zoom_factor)
         };
-        let core_dl = self.core.clone();
-        let downloads_dir_provider: Arc<dyn Fn() -> PathBuf> =
-            Arc::new(move || core_dl.effective_downloads_dir());
+        let download_prefs_provider = self.make_download_prefs_provider();
         let core_ref = self.core.clone();
         let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
             let def = core_ref.preferences.lock().unwrap().default_profile.clone();
@@ -976,12 +1071,14 @@ impl BrowserWindow {
             provider,
             TabSpawnParams {
                 tab_id: t.entry.id.clone(),
+                profile_id: t.entry.profile_id.clone(),
                 profile_name: t.entry.profile_key.clone(),
                 profile_color: t.entry.profile_color.clone(),
+                is_ephemeral: t.entry.is_ephemeral,
                 data_dir: t.data_dir.clone(),
                 proxy_url: t.proxy_url.clone(),
                 initial_url: t.entry.url.clone(),
-                downloads_dir_provider,
+                download_prefs_provider,
                 bounds,
                 visible: self.is_tab_webview_visible(&t.entry),
                 zoom_factor,
@@ -993,6 +1090,168 @@ impl BrowserWindow {
         if t.split.enabled && !is_blank_url(&t.entry.url) {
             self.spawn_mobile_webview_for(tab_id);
         }
+    }
+
+    fn make_download_prefs_provider(&self) -> Arc<dyn Fn(&str) -> DownloadDispatchPrefs> {
+        let core_dl = self.core.clone();
+        Arc::new(move |profile_name: &str| {
+            let base = core_dl.effective_downloads_dir();
+            let prefs = core_dl.preferences.lock().unwrap();
+            let target_dir = resolve_download_target_dir(
+                &base,
+                profile_name,
+                prefs.group_downloads_by_profile,
+            );
+            DownloadDispatchPrefs {
+                target_dir,
+                segmented_enabled: prefs.segmented_downloads_enabled,
+                threads: prefs.download_threads,
+                torrent_enabled: prefs.torrent.enabled,
+            }
+        })
+    }
+
+    fn download_notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let hwnd_raw = self.hwnd.0 as isize;
+        let tx = self.tx.clone();
+        Arc::new(move || {
+            post_event(
+                HWND(hwnd_raw as *mut _),
+                &tx,
+                AppEvent::DownloadListChanged,
+            );
+        })
+    }
+
+    fn configured_download_threads(&self) -> u8 {
+        let p = self.core.preferences.lock().unwrap();
+        if p.segmented_downloads_enabled {
+            p.download_threads.max(1)
+        } else {
+            1
+        }
+    }
+
+    fn resolve_download_target_context(
+        &self,
+        tab_id: Option<&str>,
+    ) -> (String, String, String, String, bool, Option<String>, PathBuf, u8) {
+        let tab = tab_id
+            .and_then(|id| self.tabs.iter().find(|t| t.entry.id == id))
+            .or_else(|| self.active_tab());
+        let (tid, profile_id, profile_name, profile_color, is_ephemeral, proxy_url) =
+            if let Some(t) = tab {
+                (
+                    t.entry.id.clone(),
+                    t.entry.profile_id.clone(),
+                    t.entry.profile_key.clone(),
+                    t.entry.profile_color.clone(),
+                    t.entry.is_ephemeral,
+                    t.proxy_url.clone(),
+                )
+            } else {
+                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                let rec = sync_profiles_store(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    def.as_deref(),
+                )
+                .into_iter()
+                .next();
+                if let Some(p) = rec {
+                    let px = build_profile_proxy_url(&p.proxy_mode, p.proxy_address.as_deref())
+                        .ok()
+                        .flatten()
+                        .map(|u| u.to_string());
+                    (String::new(), p.id, p.name, p.color, false, px)
+                } else {
+                    (
+                        String::new(),
+                        "ephemeral".into(),
+                        "Ephemeral".to_string(),
+                        EPHEMERAL_BADGE_COLOR.into(),
+                        true,
+                        None,
+                    )
+                }
+            };
+        let base = self.core.effective_downloads_dir();
+        let prefs = self.core.preferences.lock().unwrap();
+        let dir = resolve_download_target_dir(&base, &profile_name, prefs.group_downloads_by_profile);
+        let th = if prefs.segmented_downloads_enabled {
+            prefs.download_threads.max(1)
+        } else {
+            1
+        };
+        (
+            tid,
+            profile_id,
+            profile_name,
+            profile_color,
+            is_ephemeral,
+            proxy_url,
+            dir,
+            th,
+        )
+    }
+
+    fn restart_download_entry(&mut self, entry: DownloadEntry, reuse_id: bool) {
+        if !(entry.url.starts_with("http://") || entry.url.starts_with("https://")) {
+            return;
+        }
+        let proxy_url = self.profile_proxy_url_string(&entry.profile_id, entry.is_ephemeral);
+        let threads = self.configured_download_threads();
+        let target_dir = PathBuf::from(&entry.path)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| {
+                let base = self.core.effective_downloads_dir();
+                let g = self.core.preferences.lock().unwrap().group_downloads_by_profile;
+                resolve_download_target_dir(&base, &entry.profile_name, g)
+            });
+        let old_id = entry.id.clone();
+        self.core.downloads.remove_entry(&old_id);
+        let _ = self.core.downloads.start_segmented_download(
+            SegmentedDownloadRequest {
+                dl_id: reuse_id.then_some(old_id),
+                tab_id: entry.tab_id,
+                profile_id: entry.profile_id,
+                profile_name: entry.profile_name,
+                profile_color: entry.profile_color,
+                is_ephemeral: entry.is_ephemeral,
+                url: entry.url,
+                target_dir,
+                file_name_override: Some(entry.file_name),
+                total_bytes: None,
+                supports_range: false,
+                threads,
+                cookie_header: None,
+                user_agent: None,
+                proxy_url,
+                probe_before_start: true,
+            },
+            self.download_notifier(),
+        );
+    }
+
+    fn profile_proxy_url_string(&self, profile_id: &str, is_ephemeral: bool) -> Option<String> {
+        if is_ephemeral {
+            return None;
+        }
+        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let rec = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        )
+        .into_iter()
+        .find(|p| p.id == profile_id)?;
+        build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
+            .ok()
+            .flatten()
+            .map(|u| u.to_string())
     }
 
     fn spawn_mobile_webview_for(&self, tab_id: &str) {
@@ -1017,9 +1276,7 @@ impl BrowserWindow {
         let bounds = logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi);
         let mw = sl.mobile.w.round().max(240.0) as u32;
         let mh = sl.mobile.h.round().max(320.0) as u32;
-        let core_dl = self.core.clone();
-        let downloads_dir_provider: Arc<dyn Fn() -> PathBuf> =
-            Arc::new(move || core_dl.effective_downloads_dir());
+        let download_prefs_provider = self.make_download_prefs_provider();
         let core_ref = self.core.clone();
         let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
             let def = core_ref.preferences.lock().unwrap().default_profile.clone();
@@ -1042,12 +1299,14 @@ impl BrowserWindow {
             provider,
             TabSpawnParams {
                 tab_id: mobile_key,
+                profile_id: t.entry.profile_id.clone(),
                 profile_name: t.entry.profile_key.clone(),
                 profile_color: t.entry.profile_color.clone(),
+                is_ephemeral: t.entry.is_ephemeral,
                 data_dir: t.data_dir.clone(),
                 proxy_url: t.proxy_url.clone(),
                 initial_url: t.entry.url.clone(),
-                downloads_dir_provider,
+                download_prefs_provider,
                 bounds,
                 visible: self.is_tab_webview_visible(&t.entry),
                 zoom_factor: 1.0,
@@ -1135,7 +1394,10 @@ impl BrowserWindow {
             if t.entry.is_sleeping {
                 t.entry.is_sleeping = false;
                 let split_on = t.split.enabled && !is_blank_url(&t.entry.url);
-                if !t.entry.is_ephemeral && self.pending_dns_profiles.contains(&t.entry.profile_id) {
+                if !t.entry.is_ephemeral
+                    && (self.pending_dns_profiles.contains(&t.entry.profile_id)
+                        || self.pending_proxy_profiles.contains(&t.entry.profile_id))
+                {
                     wake_pending_dns = Some(t.entry.profile_id.clone());
                 } else if let Some(ctrl) = self.controllers.borrow().get(tab_id) {
                     ctrl.resume();
@@ -1322,8 +1584,8 @@ impl BrowserWindow {
         let (tab_h, bar_h) = shell_metrics(density);
         let find_h = if self.find_open { 38.0 } else { 0.0 };
         let top_h = tab_h + bar_h + find_h;
-        // Viewport always uses full client width (floating sidebar does not shrink WebView2)
-        self.viewport_rect_dip = LogicalRect::new(0.0, top_h, w_dip.max(100.0), (h_dip - top_h).max(80.0));
+        self.viewport_rect_dip =
+            LogicalRect::new(0.0, top_h, w_dip.max(100.0), (h_dip - top_h).max(80.0));
 
         // Compute omnibox bounds in Row 2
         let role_name = self.active_tab().map(|t| t.entry.profile_key.as_str()).unwrap_or("Role");
@@ -1422,7 +1684,34 @@ impl BrowserWindow {
             }
         }
         drop(ctrls);
-        self.sync_drawer(false);
+        self.reposition_drawer();
+    }
+
+    fn compute_drawer_rect_px(&self) -> (i32, i32, i32, i32) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let density = self.core.preferences.lock().unwrap().ui_density;
+        let (tab_h, bar_h) = shell_metrics(density);
+        let top_h = tab_h + bar_h + if self.find_open { 38.0 } else { 0.0 };
+        let top_px = dip_to_px(top_h, dpi);
+        let avail_w = (rc.right - rc.left).max(200);
+        let w_px =
+            dip_to_px(DRAWER_WIDTH_DIP, dpi).min((avail_w - dip_to_px(16.0, dpi)).max(200));
+        let left_px = (rc.right - w_px).max(0);
+        let h_px = (rc.bottom - top_px).max(120);
+        (left_px, top_px, w_px, h_px)
+    }
+
+    fn reposition_drawer(&self) {
+        if self.drawer.is_none() || unsafe { IsIconic(self.hwnd).as_bool() } {
+            self.drawer_win.hide();
+            return;
+        }
+        let (x, y, w, h) = self.compute_drawer_rect_px();
+        self.drawer_win.reposition(x, y, w, h);
     }
 
     fn sync_drawer(&self, reset_scroll: bool) {
@@ -1434,27 +1723,7 @@ impl BrowserWindow {
             self.drawer_win.hide();
             return;
         }
-        let mut rc = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.hwnd, &mut rc);
-        }
-        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
-        let h_dip = px_to_dip((rc.bottom - rc.top).max(1), dpi);
-        let density = self.core.preferences.lock().unwrap().ui_density;
-        let (tab_h, bar_h) = shell_metrics(density);
-        let top_h = tab_h + bar_h + if self.find_open { 38.0 } else { 0.0 };
-        let drawer_w = DRAWER_WIDTH_DIP.min((w_dip - 16.0).max(260.0));
-        let drawer_h = (h_dip - top_h).max(160.0);
-        let x_dip = (w_dip - drawer_w).max(0.0);
-
-        let mut pt = POINT {
-            x: dip_to_px(x_dip, dpi),
-            y: dip_to_px(top_h, dpi),
-        };
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut pt);
-        }
+        let (pt_x, pt_y, w_px, h_px) = self.compute_drawer_rect_px();
 
         let prefs = self.core.preferences.lock().unwrap().clone();
         let open_entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
@@ -1512,12 +1781,16 @@ impl BrowserWindow {
             active_origin,
             monitor_dns_profile_id,
             pending_dns_profiles: self.pending_dns_profiles.clone(),
+            pending_proxy_profiles: self.pending_proxy_profiles.clone(),
             passwords,
             password_never_count,
             revealed_password_id: self.revealed_password_id.clone(),
             history: self.history_rows.clone(),
             profiles: summaries,
             downloads: self.downloads.clone(),
+            torrents: self.torrents.clone(),
+            download_filter: self.download_filter,
+            download_query: self.download_query.clone(),
             downloads_dir_display: effective_dl,
             has_custom_downloads_dir: has_custom_dl,
             workspaces,
@@ -1530,10 +1803,10 @@ impl BrowserWindow {
             webview2_version: self.webview2_version.clone(),
         };
         self.drawer_win.show_or_update(
-            pt.x,
-            pt.y,
-            dip_to_px(drawer_w, dpi),
-            dip_to_px(drawer_h, dpi),
+            pt_x,
+            pt_y,
+            w_px,
+            h_px,
             reset_scroll,
             snap,
         );
@@ -1890,6 +2163,24 @@ impl BrowserWindow {
             }
             let col = if active { pal.accent } else { pal.text_main };
             draw_icon(f, &rt, ico, r, if r.w < 26.0 { 13.5 } else { 15.5 }, col);
+            if matches!(ico, IconKind::Download)
+                && (self.downloads.iter().any(|d| d.status == DownloadStatus::InProgress)
+                    || self.torrents.iter().any(|t| {
+                        matches!(
+                            t.state,
+                            TorrentState::Initializing
+                                | TorrentState::Downloading
+                                | TorrentState::Seeding
+                        )
+                    }))
+            {
+                fill_rounded(
+                    &rt,
+                    LogicalRect::new(r.x + r.w - 8.5, r.y + r.h - 8.5, 6.0, 6.0),
+                    3.0,
+                    pal.accent,
+                );
+            }
             hits.push(HitZone { rect: r, action: act, in_caption_bar: false });
             tooltips.push(TooltipZone {
                 rect: r,
@@ -1959,7 +2250,7 @@ impl BrowserWindow {
                         let box_r = LogicalRect::new(cb_rect.x + 4.0, cb_rect.y + 5.0, 14.0, 14.0);
                         if checked {
                             fill_rounded(&rt, box_r, 4.0, pal.accent);
-                            draw_icon(f, &rt, IconKind::Check, box_r, 11.0, d2d_rgb(17, 24, 39));
+                            draw_icon(f, &rt, IconKind::Check, box_r, 11.0, contrast_fg(pal.accent));
                         } else {
                             fill_rounded(&rt, box_r, 4.0, pal.omnibox_bg);
                             draw_rounded(&rt, box_r, 4.0, 1.0, pal.border);
@@ -1999,7 +2290,7 @@ impl BrowserWindow {
                 draw_text(&rt, &f.ui_14_bold, "Tab dalam mode Sleep", LogicalRect::new(cx - 160.0, cy + 8.0, 320.0, 24.0), pal.text_main, TextAlign::Center);
                 let wake_r = LogicalRect::new(cx - 64.0, cy + 44.0, 128.0, 32.0);
                 fill_rounded(&rt, wake_r, 8.0, pal.accent);
-                draw_text(&rt, &f.ui_12_bold, "Bangunkan Tab", wake_r, d2d_rgb(17, 24, 39), TextAlign::Center);
+                draw_text(&rt, &f.ui_12_bold, "Bangunkan Tab", wake_r, contrast_fg(pal.accent), TextAlign::Center);
                 hits.push(HitZone { rect: wake_r, action: HitAction::WakeTab, in_caption_bar: false });
             } else if let Some(kind) = &t.entry.crash_kind {
                 fill_rect(&rt, vp, pal.frame_bg);
@@ -2010,7 +2301,7 @@ impl BrowserWindow {
                 draw_text(&rt, &f.ui_11, &format!("{kind:?}"), LogicalRect::new(cx - 180.0, cy + 32.0, 360.0, 20.0), pal.text_muted, TextAlign::Center);
                 let rec_r = LogicalRect::new(cx - 64.0, cy + 60.0, 128.0, 32.0);
                 fill_rounded(&rt, rec_r, 8.0, pal.accent);
-                draw_text(&rt, &f.ui_12_bold, "Pulihkan Tab", rec_r, d2d_rgb(17, 24, 39), TextAlign::Center);
+                draw_text(&rt, &f.ui_12_bold, "Pulihkan Tab", rec_r, contrast_fg(pal.accent), TextAlign::Center);
                 hits.push(HitZone { rect: rec_r, action: HitAction::RecoverTab, in_caption_bar: false });
             } else if is_blank_url(&t.entry.url) {
                 fill_rect(&rt, vp, pal.toolbar_bg);
@@ -2080,7 +2371,7 @@ impl BrowserWindow {
                         if hov {
                             fill_rounded(&rt, br, 8.0, pal.hover_overlay);
                         }
-                        let fg = if pal.is_dark { d2d_rgb(17, 24, 39) } else { d2d_rgb(255, 255, 255) };
+                        let fg = contrast_fg(pal.accent);
                         draw_text(&rt, &f.ui_12_bold, label, br, fg, TextAlign::Center);
                     } else {
                         fill_rounded(&rt, br, 8.0, if hov { pal.hover_overlay } else { pal.surface_bg });
@@ -2418,6 +2709,12 @@ impl BrowserWindow {
                 is_separator: false,
             },
             MenuRow {
+                id: "pa:proxy".into(),
+                label: "Atur Proxy".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
                 id: "pa:default".into(),
                 label: if is_default { "Hapus Default" } else { "Set Profil Default" }.into(),
                 badge_color: None,
@@ -2509,7 +2806,10 @@ impl BrowserWindow {
                                     mc.stop();
                                 }
                             }
-                        } else if !is_eph && self.pending_dns_profiles.contains(&pid) {
+                        } else if !is_eph
+                            && (self.pending_dns_profiles.contains(&pid)
+                                || self.pending_proxy_profiles.contains(&pid))
+                        {
                             drop(ctrls);
                             self.flush_pending_dns_and_spawn(&pid, &id);
                         } else {
@@ -2643,7 +2943,11 @@ impl BrowserWindow {
                         .tabs
                         .iter()
                         .find(|x| x.entry.id == id)
-                        .filter(|x| !x.entry.is_ephemeral && self.pending_dns_profiles.contains(&x.entry.profile_id))
+                        .filter(|x| {
+                            !x.entry.is_ephemeral
+                                && (self.pending_dns_profiles.contains(&x.entry.profile_id)
+                                    || self.pending_proxy_profiles.contains(&x.entry.profile_id))
+                        })
                         .map(|x| x.entry.profile_id.clone());
                     if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == id) {
                         t.entry.crash_kind = None;
@@ -2719,6 +3023,7 @@ impl BrowserWindow {
         } else {
             self.drawer = Some(dt);
             self.history_filter.clear();
+            self.download_query.clear();
             if dt == DrawerTab::History {
                 self.reload_history_rows();
             }
@@ -2771,6 +3076,114 @@ impl BrowserWindow {
             DrawerAction::DownloadReveal(path) => {
                 let _ = roletab_core::downloads::reveal_in_explorer(&PathBuf::from(path));
             }
+            DrawerAction::DownloadFilterSelect(f) => {
+                self.download_filter = f;
+                self.sync_drawer(false);
+            }
+            DrawerAction::DownloadClearQuery => {
+                self.drawer_win.clear_edit();
+                self.download_query.clear();
+                self.sync_drawer(false);
+            }
+            DrawerAction::DownloadPromptUrl => {
+                self.pending_modal = Some(PendingModal::DownloadUrl {
+                    init_url: String::new(),
+                    error: None,
+                });
+            }
+            DrawerAction::DownloadPromptTorrent => {
+                self.pending_modal = Some(PendingModal::AddTorrent {
+                    init_input: String::new(),
+                    error: None,
+                });
+            }
+            DrawerAction::DownloadConfirmClear => {
+                self.pending_modal = Some(PendingModal::ClearDownloads);
+            }
+            DrawerAction::DownloadPause(id) => {
+                if let Some(entry) = self.downloads.iter().find(|d| d.id == id).cloned() {
+                    if entry.engine == DownloadEngineKind::WebView {
+                        self.env_cache.pause_webview_download(&id);
+                        self.core.downloads.mark_webview_status(&id, DownloadStatus::Paused, None);
+                    } else {
+                        let _ = self.core.downloads.pause_segmented(&id);
+                    }
+                    self.downloads = self.core.downloads.list();
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+            }
+            DrawerAction::DownloadResume(id) => {
+                if let Some(entry) = self.downloads.iter().find(|d| d.id == id).cloned() {
+                    if entry.engine == DownloadEngineKind::WebView {
+                        if entry.status == DownloadStatus::Paused && self.env_cache.resume_webview_download(&id) {
+                            self.core.downloads.mark_webview_status(&id, DownloadStatus::InProgress, None);
+                        } else {
+                            self.restart_download_entry(entry, true);
+                        }
+                    } else {
+                        let threads = self.configured_download_threads();
+                        let proxy = self.profile_proxy_url_string(&entry.profile_id, entry.is_ephemeral);
+                        if self.core.downloads.resume_segmented(
+                            &id,
+                            threads,
+                            None,
+                            None,
+                            proxy,
+                            self.download_notifier(),
+                        ).is_err() {
+                            self.restart_download_entry(entry, true);
+                        }
+                    }
+                    self.downloads = self.core.downloads.list();
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+            }
+            DrawerAction::DownloadCancel(id) => {
+                if let Some(entry) = self.downloads.iter().find(|d| d.id == id).cloned() {
+                    if entry.engine == DownloadEngineKind::WebView {
+                        self.env_cache.cancel_webview_download(&id);
+                        self.core.downloads.mark_webview_status(&id, DownloadStatus::Cancelled, None);
+                    } else {
+                        self.core.downloads.cancel_segmented(&id);
+                    }
+                    self.downloads = self.core.downloads.list();
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+            }
+            DrawerAction::DownloadRemove(id) => {
+                self.core.downloads.remove_entry(&id);
+                self.downloads = self.core.downloads.list();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::TorrentPause(id) => {
+                self.core.torrents.pause_task(&id);
+                self.torrents = self.core.torrents.snapshot_tasks();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::TorrentResume(id) => {
+                let _ = self.core.torrents.resume_task(&id);
+                self.torrents = self.core.torrents.snapshot_tasks();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::TorrentRemove(id) => {
+                self.core.torrents.remove_task(&id, false);
+                self.torrents = self.core.torrents.snapshot_tasks();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::TorrentOpen(path) => {
+                let w = HSTRING::from(path);
+                unsafe { let _ = ShellExecuteW(None, w!("open"), &w, None, None, SW_SHOWNORMAL); }
+            }
+            DrawerAction::TorrentReveal(path) => {
+                let _ = roletab_core::downloads::reveal_in_explorer(&PathBuf::from(path));
+            }
             DrawerAction::DownloadsPickFolder => {
                 self.pending_modal = Some(PendingModal::PickDownloadsDir);
             }
@@ -2782,6 +3195,83 @@ impl BrowserWindow {
                     let _ = save_preferences(&self.core.prefs_path, &p);
                 }
                 self.sync_drawer(false);
+            }
+            DrawerAction::ToggleGroupDownloads => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.group_downloads_by_profile = !p.group_downloads_by_profile;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::ToggleSegmentedDownloads => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.segmented_downloads_enabled = !p.segmented_downloads_enabled;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::CycleDownloadThreads => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.cycle_download_threads();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::ToggleTorrentEnabled => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.enabled = !p.torrent.enabled;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DrawerAction::ToggleTorrentAutoStop => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.auto_stop_seed = !p.torrent.auto_stop_seed;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DrawerAction::ToggleTorrentDht => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.enable_dht = !p.torrent.enable_dht;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DrawerAction::CycleTorrentMaxDown => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.cycle_max_download_kbps();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DrawerAction::CycleTorrentMaxUp => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.cycle_max_upload_kbps();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DrawerAction::EditTorrentProxy => {
+                self.pending_modal = Some(PendingModal::EditTorrentProxy);
             }
             DrawerAction::WorkspaceCreate => {
                 let name = self.drawer_win.read_edit_text();
@@ -2891,6 +3381,17 @@ impl BrowserWindow {
                 self.pending_modal = Some(PendingModal::EditProfileDns {
                     profile_id: pid,
                     force_custom: true,
+                });
+            }
+            DrawerAction::ProfileSetProxyDirect(pid) => {
+                let _ = self.apply_profile_proxy_update(&pid, ProxyMode::Direct, None);
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::ProfileEditProxy(pid, force_mode) => {
+                self.pending_modal = Some(PendingModal::EditProfileProxy {
+                    profile_id: pid,
+                    force_mode,
                 });
             }
             DrawerAction::PasswordAddOpen(pid) => {
@@ -3275,6 +3776,7 @@ impl BrowserWindow {
                     for pid in flushed_pids.into_iter().chain(orphan_pids.into_iter()) {
                         self.write_profile_dns_to_disk(&pid);
                         self.pending_dns_profiles.remove(&pid);
+                        self.pending_proxy_profiles.remove(&pid);
                     }
                     for tid in ready_tabs {
                         self.spawn_webview_for(&tid);
@@ -3351,35 +3853,172 @@ impl BrowserWindow {
                 AppEvent::OpenLinkInProfile { profile_id, is_ephemeral, url } => {
                     self.open_tab(profile_id, is_ephemeral, Some(&url));
                 }
-                AppEvent::DownloadStarted { dl_id, tab_id, profile_name, profile_color, url, file_name, path, total_bytes } => {
-                    let _ = total_bytes;
-                    self.downloads.insert(0, DownloadEntry {
+                AppEvent::DownloadStarted {
+                    dl_id,
+                    tab_id,
+                    profile_id,
+                    profile_name,
+                    profile_color,
+                    is_ephemeral,
+                    url,
+                    file_name,
+                    path,
+                    total_bytes,
+                } => {
+                    self.core.downloads.register_webview_download(DownloadEntry {
                         id: dl_id,
                         tab_id,
+                        profile_id,
                         profile_name,
                         profile_color,
+                        is_ephemeral,
                         url,
                         file_name,
                         path,
                         status: DownloadStatus::InProgress,
+                        received_bytes: 0,
+                        total_bytes,
+                        speed_bps: 0,
+                        segments: 1,
+                        active_threads: 1,
+                        engine: DownloadEngineKind::WebView,
+                        supports_range: false,
+                        error: None,
                         started_at: unix_now_secs(),
                         finished_at: None,
                     });
+                    self.downloads = self.core.downloads.list();
                     self.sync_drawer(false);
                     self.repaint();
                 }
+                AppEvent::DownloadProbeFinished {
+                    dl_id,
+                    probe,
+                    cookie_header,
+                    user_agent,
+                } => {
+                    if let Some(pending) = self.env_cache.pending_downloads.borrow_mut().remove(&dl_id) {
+                        let use_segmented = matches!(
+                            &probe,
+                            Ok(info)
+                                if info.status < 400
+                                    && info.supports_range
+                                    && info.total_bytes.is_some_and(|b| b >= 512 * 1024)
+                        );
+                        if use_segmented {
+                            let probe_info = probe.ok();
+                            let suggested_name = probe_info
+                                .as_ref()
+                                .and_then(|p| p.suggested_name.clone())
+                                .unwrap_or_else(|| pending.raw_name.clone());
+                            let total_bytes = probe_info
+                                .as_ref()
+                                .and_then(|p| p.total_bytes)
+                                .or(pending.total_bytes);
+                            let final_url = probe_info
+                                .map(|p| p.final_url)
+                                .unwrap_or(pending.dl_url);
+                            unsafe {
+                                let _ = pending.args.SetCancel(true);
+                                let _ = pending.args.SetHandled(true);
+                                let _ = pending.def.Complete();
+                            }
+                            let _ = self.core.downloads.start_segmented_download(
+                                SegmentedDownloadRequest {
+                                    dl_id: Some(dl_id.clone()),
+                                    tab_id: pending.tab_id,
+                                    profile_id: pending.profile_id,
+                                    profile_name: pending.profile_name,
+                                    profile_color: pending.profile_color,
+                                    is_ephemeral: pending.is_ephemeral,
+                                    url: final_url,
+                                    target_dir: pending.target_dir,
+                                    file_name_override: Some(suggested_name),
+                                    total_bytes,
+                                    supports_range: true,
+                                    threads: pending.threads.max(1),
+                                    cookie_header,
+                                    user_agent,
+                                    proxy_url: pending.proxy_url,
+                                    probe_before_start: false,
+                                },
+                                self.download_notifier(),
+                            );
+                        } else {
+                            let _ = std::fs::create_dir_all(&pending.target_dir);
+                            let target =
+                                resolve_unique_download_path(&pending.target_dir, &pending.raw_name);
+                            let target_str = target.display().to_string();
+                            let target_w = HSTRING::from(target_str.as_str());
+                            unsafe {
+                                let _ = pending.args.SetResultFilePath(&target_w);
+                                let _ = pending.args.SetHandled(true);
+                                let _ = pending.def.Complete();
+                            }
+                            let file_name = target
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("download.bin")
+                                .to_string();
+                            let probe_total = probe
+                                .as_ref()
+                                .ok()
+                                .and_then(|p| p.total_bytes)
+                                .filter(|&b| b > 0);
+                            self.core.downloads.register_webview_download(DownloadEntry {
+                                id: dl_id.clone(),
+                                tab_id: pending.tab_id,
+                                profile_id: pending.profile_id,
+                                profile_name: pending.profile_name,
+                                profile_color: pending.profile_color,
+                                is_ephemeral: pending.is_ephemeral,
+                                url: pending.dl_url,
+                                file_name,
+                                path: target_str,
+                                status: DownloadStatus::InProgress,
+                                received_bytes: 0,
+                                total_bytes: pending.total_bytes.or(probe_total),
+                                speed_bps: 0,
+                                segments: 1,
+                                active_threads: 1,
+                                engine: DownloadEngineKind::WebView,
+                                supports_range: false,
+                                error: None,
+                                started_at: unix_now_secs(),
+                                finished_at: None,
+                            });
+                            attach_webview_download_op(
+                                self.hwnd,
+                                self.tx.clone(),
+                                &self.env_cache,
+                                dl_id,
+                                pending.op,
+                            );
+                        }
+                        self.downloads = self.core.downloads.list();
+                        self.sync_drawer(false);
+                        self.repaint();
+                    }
+                }
                 AppEvent::DownloadProgress { dl_id, received, total } => {
-                    let _ = (dl_id, received, total);
+                    self.core.downloads.update_webview_progress(&dl_id, received, total);
+                    self.downloads = self.core.downloads.list();
                     if self.drawer == Some(DrawerTab::Downloads) {
                         self.sync_drawer(false);
                     }
                 }
-                AppEvent::DownloadFinished { dl_id, completed } => {
-                    if let Some(dl) = self.downloads.iter_mut().find(|d| d.id == dl_id) {
-                        dl.status = if completed { DownloadStatus::Completed } else { DownloadStatus::Failed };
-                        dl.finished_at = Some(unix_now_secs());
-                    }
+                AppEvent::DownloadFinished { dl_id, status, error } => {
+                    self.core.downloads.mark_webview_status(&dl_id, status, error);
+                    self.downloads = self.core.downloads.list();
                     self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::DownloadListChanged => {
+                    self.downloads = self.core.downloads.list();
+                    self.torrents = self.core.torrents.snapshot_tasks();
+                    if self.drawer == Some(DrawerTab::Downloads) {
+                        self.sync_drawer(false);
+                    }
                     self.repaint();
                 }
                 AppEvent::Accelerator { action } => self.handle_shortcut(&action),
@@ -3437,6 +4076,12 @@ impl BrowserWindow {
                                 self.pending_modal = Some(PendingModal::EditProfileDns {
                                     profile_id: pid,
                                     force_custom: false,
+                                });
+                            }
+                            "pa:proxy" => {
+                                self.pending_modal = Some(PendingModal::EditProfileProxy {
+                                    profile_id: pid,
+                                    force_mode: None,
                                 });
                             }
                             "pa:default" => {
@@ -3537,6 +4182,115 @@ impl BrowserWindow {
                     self.history_filter = q;
                     self.reload_history_rows();
                     self.sync_drawer(false);
+                }
+                AppEvent::DrawerDownloadQuery(q) => {
+                    self.download_query = q;
+                    self.sync_drawer(false);
+                }
+                AppEvent::ManualDownloadReady {
+                    tab_id,
+                    profile_id,
+                    profile_name,
+                    profile_color,
+                    is_ephemeral,
+                    url,
+                    target_dir,
+                    file_name_override,
+                    threads,
+                    cookie_header,
+                    user_agent,
+                    proxy_url,
+                } => {
+                    let _ = self.core.downloads.start_segmented_download(
+                        SegmentedDownloadRequest {
+                            dl_id: None,
+                            tab_id,
+                            profile_id,
+                            profile_name,
+                            profile_color,
+                            is_ephemeral,
+                            url,
+                            target_dir,
+                            file_name_override,
+                            total_bytes: None,
+                            supports_range: false,
+                            threads,
+                            cookie_header,
+                            user_agent,
+                            proxy_url,
+                            probe_before_start: true,
+                        },
+                        self.download_notifier(),
+                    );
+                    self.downloads = self.core.downloads.list();
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::TorrentMagnetRequested { tab_id, uri } => {
+                    let (_, pid, pname, pcol, eph, px, dir, _) =
+                        self.resolve_download_target_context(Some(&tab_id));
+                    self.pending_modal = Some(PendingModal::ConfirmTorrentMagnet {
+                        uri,
+                        profile_id: pid,
+                        profile_name: pname,
+                        profile_color: pcol,
+                        is_ephemeral: eph,
+                        save_dir: dir,
+                        proxy_url: px,
+                    });
+                }
+                AppEvent::TorrentUrlFetched {
+                    profile_id,
+                    profile_name,
+                    profile_color,
+                    is_ephemeral,
+                    url,
+                    target_dir,
+                    confirm_before_start,
+                    proxy_url,
+                    result,
+                } => {
+                    match result {
+                        Ok(bytes) => {
+                            let tor_socks = self.core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                            if confirm_before_start || (proxy_url.is_some() && tor_socks.is_none()) {
+                                self.pending_modal = Some(PendingModal::ConfirmTorrentBytes {
+                                    bytes,
+                                    source_url: url,
+                                    profile_id,
+                                    profile_name,
+                                    profile_color,
+                                    is_ephemeral,
+                                    save_dir: target_dir,
+                                    proxy_url,
+                                });
+                            } else if let Err(err) = self.core.torrents.add_torrent_bytes(
+                                bytes,
+                                &url,
+                                &profile_id,
+                                &profile_name,
+                                &profile_color,
+                                is_ephemeral,
+                                &target_dir,
+                            ) {
+                                self.pending_modal = Some(PendingModal::AddTorrent {
+                                    init_input: url,
+                                    error: Some(err),
+                                });
+                            } else {
+                                self.torrents = self.core.torrents.snapshot_tasks();
+                                self.drawer = Some(DrawerTab::Downloads);
+                                self.sync_drawer(true);
+                                self.repaint();
+                            }
+                        }
+                        Err(err) => {
+                            self.pending_modal = Some(PendingModal::AddTorrent {
+                                init_input: url,
+                                error: Some(err),
+                            });
+                        }
+                    }
                 }
                 AppEvent::UpdateChecked(res) => {
                     self.update_status = if let Some(err) = &res.error {
@@ -3818,6 +4572,9 @@ unsafe extern "system" fn edit_subclass_proc(
                 }
                 return LRESULT(0);
             }
+            (1 | 2, WM_CHAR) if matches!(wparam.0, 0x09 | 0x0D | 0x1B) => {
+                return LRESULT(0);
+            }
             _ => {}
         }
     }
@@ -3850,6 +4607,24 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 core.history.flush_dirty();
                 let mut bw = bundle.state.borrow_mut();
                 bw.reload_history_rows();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::ClearDownloads => {
+            if show_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Bersihkan Riwayat Unduhan",
+                "Hapus seluruh riwayat unduhan yang selesai, gagal, atau dibatalkan?",
+                "Bersihkan",
+            ) {
+                core.downloads.clear_finished();
+                core.torrents.clear_finished();
+                let mut bw = bundle.state.borrow_mut();
+                bw.downloads = core.downloads.list();
+                bw.torrents = core.torrents.snapshot_tasks();
                 bw.sync_drawer(false);
                 bw.repaint();
             }
@@ -4002,6 +4777,83 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::EditProfileProxy {
+            profile_id,
+            force_mode,
+        } => {
+            let Some(rec) = find_profile_record(
+                &core.profiles_dir,
+                &core.profiles_store_path,
+                &core.profile_names_path,
+                &profile_id,
+            ) else {
+                return;
+            };
+            let mut init_mode = force_mode.unwrap_or(rec.proxy_mode);
+            let mut init_addr = rec.proxy_address.unwrap_or_default();
+            let mut err: Option<String> = None;
+            while let Some(res) = show_profile_proxy_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &rec.name,
+                init_mode.clone(),
+                &init_addr,
+                err.as_deref(),
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                match bw.apply_profile_proxy_update(&profile_id, res.mode.clone(), Some(&res.address)) {
+                    Ok(()) => {
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        return;
+                    }
+                    Err(msg) => {
+                        init_mode = res.mode;
+                        init_addr = res.address;
+                        err = Some(msg);
+                    }
+                }
+            }
+        }
+        PendingModal::EditTorrentProxy => {
+            let mut init_val = core
+                .preferences
+                .lock()
+                .unwrap()
+                .torrent
+                .socks5_proxy
+                .clone()
+                .unwrap_or_default();
+            let mut err: Option<String> = None;
+            while let Some(raw) = show_torrent_proxy_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &init_val,
+                err.as_deref(),
+            ) {
+                match normalize_torrent_socks5_proxy(Some(&raw)) {
+                    Ok(norm) => {
+                        let tor_prefs = {
+                            let mut p = core.preferences.lock().unwrap();
+                            p.torrent.socks5_proxy = norm;
+                            let _ = save_preferences(&core.prefs_path, &p);
+                            p.torrent.clone()
+                        };
+                        core.torrents.apply_preferences(tor_prefs);
+                        let bw = bundle.state.borrow();
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        return;
+                    }
+                    Err(msg) => {
+                        init_val = raw;
+                        err = Some(msg);
+                    }
+                }
+            }
+        }
         PendingModal::AddCredential(pid) => {
             let Some(rec) = find_profile_record(
                 &core.profiles_dir,
@@ -4146,14 +4998,347 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
                 let dir = profile_data_dir(&core.profiles_dir, &pid);
                 bw.pending_dns_profiles.remove(&pid);
+                bw.pending_proxy_profiles.remove(&pid);
                 bw.pending_dns_respawns.retain(|(_, p, _)| p != &pid);
                 bw.env_cache.invalidate(&dir.display().to_string());
                 let _ = delete_dir_with_retry(&dir, 15, std::time::Duration::from_millis(120));
                 let _ = remove_profile_record(&core.profiles_store_path, &pid);
                 core.history.remove_profile(&pid);
                 core.passwords.remove_profile(&pid);
+                core.torrents.remove_profile_tasks(&pid);
+                bw.torrents = core.torrents.snapshot_tasks();
                 bw.sync_drawer(false);
                 bw.repaint();
+            }
+        }
+        PendingModal::DownloadUrl { init_url, error } => {
+            let mut cur_init = init_url;
+            let mut cur_err = error;
+            while let Some((raw_url, file_opt)) = show_download_url_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &cur_init,
+                cur_err.as_deref(),
+            ) {
+                let trimmed = raw_url.trim();
+                let candidate = if trimmed.starts_with("http://") || trimmed.starts_with("https://")
+                {
+                    trimmed.replace(' ', "%20")
+                } else {
+                    format!("https://{}", trimmed.replace(' ', "%20"))
+                };
+                let after_scheme = candidate
+                    .strip_prefix("https://")
+                    .or_else(|| candidate.strip_prefix("http://"))
+                    .unwrap_or("");
+                let host = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+                if trimmed.is_empty()
+                    || host.is_empty()
+                    || (!trimmed.starts_with("http://")
+                        && !trimmed.starts_with("https://")
+                        && (trimmed.contains(char::is_whitespace)
+                            || (!host.contains('.') && !host.starts_with("localhost"))))
+                {
+                    cur_init = raw_url;
+                    cur_err = Some("Masukkan URL http:// atau https:// yang valid.".into());
+                    continue;
+                }
+                let bw = bundle.state.borrow_mut();
+                let (
+                    tab_id,
+                    profile_id,
+                    profile_name,
+                    profile_color,
+                    is_ephemeral,
+                    proxy_url,
+                    target_dir,
+                    threads,
+                ) = bw.resolve_download_target_context(None);
+                if !tab_id.is_empty() {
+                    if let Some(ctrl) = bw.controllers.borrow().get(&tab_id) {
+                        ctrl.request_manual_download_with_session(
+                            bw.hwnd,
+                            bw.tx.clone(),
+                            tab_id,
+                            profile_id,
+                            profile_name,
+                            profile_color,
+                            is_ephemeral,
+                            candidate,
+                            target_dir,
+                            file_opt,
+                            threads,
+                            proxy_url,
+                        );
+                        break;
+                    }
+                }
+                let tx_m = bw.tx.clone();
+                post_event(
+                    bw.hwnd,
+                    &tx_m,
+                    AppEvent::ManualDownloadReady {
+                        tab_id,
+                        profile_id,
+                        profile_name,
+                        profile_color,
+                        is_ephemeral,
+                        url: candidate,
+                        target_dir,
+                        file_name_override: file_opt,
+                        threads,
+                        cookie_header: None,
+                        user_agent: None,
+                        proxy_url,
+                    },
+                );
+                break;
+            }
+        }
+        PendingModal::AddTorrent { init_input, error } => {
+            let mut cur_init = init_input;
+            let mut cur_err = error;
+            while let Some(raw_input) = show_torrent_prompt_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &cur_init,
+                cur_err.as_deref(),
+            ) {
+                let trimmed = raw_input.trim();
+                let (
+                    tab_id,
+                    profile_id,
+                    profile_name,
+                    profile_color,
+                    is_ephemeral,
+                    proxy_url,
+                    save_dir,
+                    _,
+                ) = {
+                    let bw = bundle.state.borrow();
+                    bw.resolve_download_target_context(None)
+                };
+
+                if is_magnet_uri(trimmed) {
+                    if let Err(e) = parse_magnet_info(trimmed) {
+                        cur_init = raw_input;
+                        cur_err = Some(e);
+                        continue;
+                    }
+                    let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                    if proxy_url.is_some() && tor_socks.is_none() {
+                        let mut bw = bundle.state.borrow_mut();
+                        bw.pending_modal = Some(PendingModal::ConfirmTorrentMagnet {
+                            uri: trimmed.to_string(),
+                            profile_id,
+                            profile_name,
+                            profile_color,
+                            is_ephemeral,
+                            save_dir,
+                            proxy_url,
+                        });
+                        break;
+                    }
+                    if let Err(e) = core.torrents.add_magnet(
+                        trimmed,
+                        &profile_id,
+                        &profile_name,
+                        &profile_color,
+                        is_ephemeral,
+                        &save_dir,
+                    ) {
+                        cur_init = raw_input;
+                        cur_err = Some(e);
+                        continue;
+                    }
+                    let mut bw = bundle.state.borrow_mut();
+                    bw.torrents = core.torrents.snapshot_tasks();
+                    bw.drawer = Some(DrawerTab::Downloads);
+                    bw.sync_drawer(true);
+                    bw.repaint();
+                    break;
+                }
+
+                if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                    let bw = bundle.state.borrow();
+                    if !tab_id.is_empty() {
+                        if let Some(ctrl) = bw.controllers.borrow().get(&tab_id) {
+                            ctrl.request_manual_torrent_with_session(
+                                bw.hwnd,
+                                bw.tx.clone(),
+                                tab_id,
+                                profile_id,
+                                profile_name,
+                                profile_color,
+                                is_ephemeral,
+                                trimmed.to_string(),
+                                save_dir,
+                                proxy_url,
+                                false,
+                            );
+                            break;
+                        }
+                    }
+                    spawn_fetch_torrent_with_cookies(
+                        None,
+                        bw.hwnd,
+                        bw.tx.clone(),
+                        tab_id,
+                        profile_id,
+                        profile_name,
+                        profile_color,
+                        is_ephemeral,
+                        trimmed.to_string(),
+                        save_dir,
+                        proxy_url,
+                        false,
+                    );
+                    break;
+                }
+
+                let local_path = std::path::Path::new(trimmed.trim_matches('"'));
+                let bytes = match std::fs::read(local_path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        cur_init = raw_input;
+                        cur_err = Some(format!("Masukkan link magnet:?, URL .torrent, atau file .torrent valid ({e})."));
+                        continue;
+                    }
+                };
+                if let Err(e) = parse_torrent_file_info(&bytes) {
+                    cur_init = raw_input;
+                    cur_err = Some(e);
+                    continue;
+                }
+                let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                if proxy_url.is_some() && tor_socks.is_none() {
+                    let mut bw = bundle.state.borrow_mut();
+                    bw.pending_modal = Some(PendingModal::ConfirmTorrentBytes {
+                        bytes,
+                        source_url: local_path.display().to_string(),
+                        profile_id,
+                        profile_name,
+                        profile_color,
+                        is_ephemeral,
+                        save_dir,
+                        proxy_url,
+                    });
+                    break;
+                }
+                if let Err(e) = core.torrents.add_torrent_bytes(
+                    bytes,
+                    &local_path.display().to_string(),
+                    &profile_id,
+                    &profile_name,
+                    &profile_color,
+                    is_ephemeral,
+                    &save_dir,
+                ) {
+                    cur_init = raw_input;
+                    cur_err = Some(e);
+                    continue;
+                }
+                let mut bw = bundle.state.borrow_mut();
+                bw.torrents = core.torrents.snapshot_tasks();
+                bw.drawer = Some(DrawerTab::Downloads);
+                bw.sync_drawer(true);
+                bw.repaint();
+                break;
+            }
+        }
+        PendingModal::ConfirmTorrentMagnet {
+            uri,
+            profile_id,
+            profile_name,
+            profile_color,
+            is_ephemeral,
+            save_dir,
+            proxy_url,
+        } => {
+            if let Ok(parsed) = parse_magnet_info(&uri) {
+                let title_disp = parsed
+                    .display_name
+                    .unwrap_or_else(|| format!("magnet-{}", &parsed.info_hash[..parsed.info_hash.len().min(12)]));
+                let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                let mut msg = format!(
+                    "Nama: {title_disp}\nProfil: {profile_name}\nFolder: {}",
+                    save_dir.display()
+                );
+                let is_warn = proxy_url.is_some() && tor_socks.is_none();
+                if let Some(socks) = tor_socks.as_deref() {
+                    msg.push_str(&format!("\nJalur Torrent: {socks}"));
+                } else if is_warn {
+                    msg.push_str("\n\nPeringatan Proxy: Profil ini memakai Proxy, namun lalu lintas P2P/DHT torrent berjalan langsung (Direct).");
+                }
+                let accepted = if is_warn {
+                    show_warning_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
+                } else {
+                    show_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
+                };
+                if accepted {
+                    let _ = core.torrents.add_magnet(
+                        &uri,
+                        &profile_id,
+                        &profile_name,
+                        &profile_color,
+                        is_ephemeral,
+                        &save_dir,
+                    );
+                    let mut bw = bundle.state.borrow_mut();
+                    bw.torrents = core.torrents.snapshot_tasks();
+                    bw.drawer = Some(DrawerTab::Downloads);
+                    bw.sync_drawer(true);
+                    bw.repaint();
+                }
+            }
+        }
+        PendingModal::ConfirmTorrentBytes {
+            bytes,
+            source_url,
+            profile_id,
+            profile_name,
+            profile_color,
+            is_ephemeral,
+            save_dir,
+            proxy_url,
+        } => {
+            if let Ok(meta) = parse_torrent_file_info(&bytes) {
+                let size_s = format_bytes_human(meta.total_bytes);
+                let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                let mut msg = format!(
+                    "Nama: {}\nUkuran: {size_s} | Profil: {profile_name}\nFolder: {}",
+                    meta.name,
+                    save_dir.display()
+                );
+                let is_warn = proxy_url.is_some() && tor_socks.is_none();
+                if let Some(socks) = tor_socks.as_deref() {
+                    msg.push_str(&format!("\nJalur Torrent: {socks}"));
+                } else if is_warn {
+                    msg.push_str("\n\nPeringatan Proxy: Profil ini memakai Proxy, namun lalu lintas P2P/DHT torrent berjalan langsung (Direct).");
+                }
+                let accepted = if is_warn {
+                    show_warning_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
+                } else {
+                    show_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
+                };
+                if accepted {
+                    let _ = core.torrents.add_torrent_bytes(
+                        bytes,
+                        &source_url,
+                        &profile_id,
+                        &profile_name,
+                        &profile_color,
+                        is_ephemeral,
+                        &save_dir,
+                    );
+                    let mut bw = bundle.state.borrow_mut();
+                    bw.torrents = core.torrents.snapshot_tasks();
+                    bw.drawer = Some(DrawerTab::Downloads);
+                    bw.sync_drawer(true);
+                    bw.repaint();
+                }
             }
         }
         PendingModal::ConfirmSyncClick(tid) => {
@@ -4270,15 +5455,15 @@ unsafe extern "system" fn main_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+        let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+        let orig_top = params.rgrc[0].top;
+        let _ = DefWindowProcW(hwnd, msg, wparam, lparam);
+        params.rgrc[0].top = orig_top;
         if IsZoomed(hwnd).as_bool() {
             let dpi = GetDpiForWindow(hwnd).max(96);
             let pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
                 + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-            params.rgrc[0].left += pad;
             params.rgrc[0].top += pad;
-            params.rgrc[0].right -= pad;
-            params.rgrc[0].bottom -= pad;
         }
         return LRESULT(0);
     }
@@ -4318,6 +5503,10 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_NCHITTEST => {
+            let def_hit = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if def_hit != LRESULT(HTCLIENT as isize) {
+                return def_hit;
+            }
             let mut pt = POINT {
                 x: (lparam.0 & 0xFFFF) as i16 as i32,
                 y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
@@ -4326,23 +5515,15 @@ unsafe extern "system" fn main_wnd_proc(
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let dpi = GetDpiForWindow(hwnd).max(96);
-            let edge = dip_to_px(6.0, dpi);
-            if !IsZoomed(hwnd).as_bool() {
-                let left = pt.x < edge;
-                let right = pt.x >= rc.right - edge;
-                let top = pt.y < edge;
-                let bottom = pt.y >= rc.bottom - edge;
-                match (left, top, right, bottom) {
-                    (true, true, _, _) => return LRESULT(HTTOPLEFT as isize),
-                    (_, true, true, _) => return LRESULT(HTTOPRIGHT as isize),
-                    (true, _, _, true) => return LRESULT(HTBOTTOMLEFT as isize),
-                    (_, _, true, true) => return LRESULT(HTBOTTOMRIGHT as isize),
-                    (true, _, _, _) => return LRESULT(HTLEFT as isize),
-                    (_, _, true, _) => return LRESULT(HTRIGHT as isize),
-                    (_, true, _, _) => return LRESULT(HTTOP as isize),
-                    (_, _, _, true) => return LRESULT(HTBOTTOM as isize),
-                    _ => {}
+            let edge = dip_to_px(7.0, dpi);
+            if !IsZoomed(hwnd).as_bool() && pt.y < edge {
+                if pt.x < edge {
+                    return LRESULT(HTTOPLEFT as isize);
                 }
+                if pt.x >= rc.right - edge {
+                    return LRESULT(HTTOPRIGHT as isize);
+                }
+                return LRESULT(HTTOP as isize);
             }
 
             let px = px_to_dip(pt.x, dpi);
@@ -4365,6 +5546,8 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(bw) = bundle.state.try_borrow() {
                     bw.popup.hide();
                 }
+            } else if let Ok(bw) = bundle.state.try_borrow() {
+                bw.reposition_drawer();
             }
             LRESULT(0)
         }
@@ -4397,7 +5580,6 @@ unsafe extern "system" fn main_wnd_proc(
         WM_MOVE => {
             if let Ok(bw) = bundle.state.try_borrow() {
                 bw.popup.hide();
-                bw.sync_drawer(false);
             }
             LRESULT(0)
         }
@@ -4618,6 +5800,9 @@ unsafe extern "system" fn main_wnd_proc(
             {
                 let bw = bundle.state.borrow();
                 bw.core.history.flush_dirty();
+                bw.core
+                    .torrents
+                    .shutdown_graceful(std::time::Duration::from_millis(450));
                 for c in bw.controllers.borrow().values() {
                     c.close();
                 }

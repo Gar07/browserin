@@ -3,7 +3,7 @@
 use std::mem::ManuallyDrop;
 
 use windows::core::w;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
@@ -29,7 +29,8 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, SHCreateMemStream};
+use windows::Win32::UI::WindowsAndMessaging::WM_CHAR;
 
 #[derive(Clone, Copy)]
 pub enum TextAlign {
@@ -382,3 +383,24 @@ pub fn set_pointer_cursor(hand: bool) {
 
 #[allow(dead_code)]
 fn _keep_types(_: ManuallyDrop<u8>) {}
+
+unsafe extern "system" fn silent_edit_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    if msg == WM_CHAR && matches!(wparam.0, 0x09 | 0x0D | 0x1B) {
+        return LRESULT(0);
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// Suppresses the default Windows `MessageBeep` (`ding`) on Enter/Esc/Tab inside single-line `EDIT` boxes.
+pub unsafe fn attach_silent_edit_subclass(ed: HWND) {
+    if !ed.is_invalid() {
+        let _ = SetWindowSubclass(ed, Some(silent_edit_subclass_proc), 99, 0);
+    }
+}

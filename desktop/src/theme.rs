@@ -154,9 +154,34 @@ pub fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
     }
 }
 
+/// Returns crisp dark (`#111827`) or white (`#FFFFFF`) foreground text for an accent fill color.
+pub fn contrast_fg(bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
+    let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
+    if lum > 0.45 {
+        d2d_rgb(17, 24, 39)
+    } else {
+        d2d_rgb(255, 255, 255)
+    }
+}
+
 pub fn shell_metrics(density: UiDensity) -> (f32, f32) {
     match density {
         UiDensity::Compact => (34.0, 36.0),
         UiDensity::Comfortable => (38.0, 40.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_fg_picks_readable_text_for_light_and_dark_accents() {
+        let light_blue = d2d_rgb(138, 180, 248);
+        let dark_blue = d2d_rgb(26, 115, 232);
+        let fg_on_light = contrast_fg(light_blue);
+        let fg_on_dark = contrast_fg(dark_blue);
+        assert!(fg_on_light.r < 0.2 && fg_on_light.g < 0.2);
+        assert!((fg_on_dark.r - 1.0).abs() < 0.01 && (fg_on_dark.g - 1.0).abs() < 0.01);
     }
 }

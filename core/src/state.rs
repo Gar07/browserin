@@ -58,6 +58,68 @@ fn default_history_retention_days() -> u32 {
     90
 }
 
+fn default_download_threads() -> u8 {
+    4
+}
+
+fn default_one_u8() -> u8 {
+    1
+}
+
+/// Configurable preferences for the lazy-initialized built-in BitTorrent engine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentPreferences {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_stop_seed: bool,
+    #[serde(default)]
+    pub max_download_kbps: u32,
+    #[serde(default)]
+    pub max_upload_kbps: u32,
+    #[serde(default = "default_true")]
+    pub enable_dht: bool,
+    #[serde(default)]
+    pub socks5_proxy: Option<String>,
+}
+
+impl Default for TorrentPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_stop_seed: true,
+            max_download_kbps: 0,
+            max_upload_kbps: 0,
+            enable_dht: true,
+            socks5_proxy: None,
+        }
+    }
+}
+
+impl TorrentPreferences {
+    pub fn cycle_max_download_kbps(&mut self) -> u32 {
+        self.max_download_kbps = match self.max_download_kbps {
+            0 => 1024,
+            1024 => 5120,
+            5120 => 10240,
+            10240 => 512,
+            _ => 0,
+        };
+        self.max_download_kbps
+    }
+
+    pub fn cycle_max_upload_kbps(&mut self) -> u32 {
+        self.max_upload_kbps = match self.max_upload_kbps {
+            0 => 128,
+            128 => 512,
+            512 => 1024,
+            _ => 0,
+        };
+        self.max_upload_kbps
+    }
+}
+
 /// Persistent UI preferences stored locally.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +144,12 @@ pub struct AppPreferences {
     pub history_retention_days: u32,
     #[serde(default = "default_true")]
     pub save_passwords: bool,
+    #[serde(default = "default_true")]
+    pub segmented_downloads_enabled: bool,
+    #[serde(default = "default_download_threads")]
+    pub download_threads: u8,
+    #[serde(default)]
+    pub torrent: TorrentPreferences,
 }
 
 impl Default for AppPreferences {
@@ -98,6 +166,9 @@ impl Default for AppPreferences {
             save_history: true,
             history_retention_days: 90,
             save_passwords: true,
+            segmented_downloads_enabled: true,
+            download_threads: 4,
+            torrent: TorrentPreferences::default(),
         }
     }
 }
@@ -140,6 +211,15 @@ impl AppPreferences {
         };
         self.history_retention_days
     }
+
+    pub fn cycle_download_threads(&mut self) -> u8 {
+        self.download_threads = match self.download_threads {
+            1 => 4,
+            4 => 8,
+            _ => 1,
+        };
+        self.download_threads
+    }
 }
 
 /// Classification of a child WebView process failure reported by WebView2 `ProcessFailed`.
@@ -178,27 +258,58 @@ pub struct TabEntry {
     pub url: String,
 }
 
-/// Lifecycle state for an intercepted download.
+/// Lifecycle state for an intercepted or managed download.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DownloadStatus {
     InProgress,
+    Paused,
     Completed,
     Failed,
+    Cancelled,
 }
 
-/// Metadata for a single download item.
+/// Engine powering a download item.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadEngineKind {
+    #[default]
+    WebView,
+    Segmented,
+}
+
+/// Metadata and live telemetry for a single download item.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadEntry {
     pub id: String,
     pub tab_id: String,
+    #[serde(default)]
+    pub profile_id: String,
     pub profile_name: String,
     pub profile_color: String,
+    #[serde(default)]
+    pub is_ephemeral: bool,
     pub url: String,
     pub file_name: String,
     pub path: String,
     pub status: DownloadStatus,
+    #[serde(default)]
+    pub received_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub speed_bps: u64,
+    #[serde(default = "default_one_u8")]
+    pub segments: u8,
+    #[serde(default)]
+    pub active_threads: u8,
+    #[serde(default)]
+    pub engine: DownloadEngineKind,
+    #[serde(default)]
+    pub supports_range: bool,
+    #[serde(default)]
+    pub error: Option<String>,
     pub started_at: u64,
     pub finished_at: Option<u64>,
 }
@@ -255,6 +366,8 @@ pub struct CoreContext {
     pub preferences: Mutex<AppPreferences>,
     pub history: crate::history::HistoryManager,
     pub passwords: crate::passwords::PasswordVaultManager,
+    pub downloads: crate::downloads::DownloadManager,
+    pub torrents: crate::torrent::TorrentManager,
 }
 
 impl CoreContext {
@@ -272,6 +385,13 @@ impl CoreContext {
         let passwords = crate::passwords::PasswordVaultManager::new(
             profiles_store_path.with_file_name("passwords"),
         );
+        let downloads = crate::downloads::DownloadManager::new(
+            profiles_store_path.with_file_name("downloads.json"),
+        );
+        let torrents = crate::torrent::TorrentManager::new(
+            profiles_store_path.with_file_name("torrents.json"),
+        );
+        torrents.apply_preferences(loaded_prefs.torrent.clone());
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -291,6 +411,8 @@ impl CoreContext {
             preferences: Mutex::new(loaded_prefs),
             history,
             passwords,
+            downloads,
+            torrents,
         }
     }
 
@@ -388,6 +510,9 @@ mod tests {
             save_history: false,
             history_retention_days: 30,
             save_passwords: false,
+            segmented_downloads_enabled: true,
+            download_threads: 8,
+            torrent: TorrentPreferences::default(),
         };
         save_preferences(&path, &updated).unwrap();
         assert_eq!(load_preferences(&path), updated);
@@ -412,6 +537,10 @@ mod tests {
         assert_eq!(p.cycle_sleep_idle_minutes(), 60);
         assert_eq!(p.cycle_sleep_idle_minutes(), 0);
         assert_eq!(p.cycle_sleep_idle_minutes(), 5);
+        assert_eq!(p.download_threads, 4);
+        assert_eq!(p.cycle_download_threads(), 8);
+        assert_eq!(p.cycle_download_threads(), 1);
+        assert_eq!(p.cycle_download_threads(), 4);
 
         assert_eq!(p.history_retention_days, 90);
         assert_eq!(p.cycle_history_retention_days(), 0);
