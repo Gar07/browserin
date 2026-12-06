@@ -55,12 +55,13 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 
 - **Dual-View Responsive (Desktop + Mobile):** Uji tampilan desktop (bingkai monitor berskala proporsional) dan smartphone (`360 px` / `390 px` / `430 px` skala `1:1`) bersebelahan dalam satu sesi login dan navigasi, lengkap dengan *Mobile UA*, opsi *Sync Scroll* / *Sync Input* / *Sync Click*, dan pemilih *DevTools*.
 - **Profil Role Berwarna & Terisolasi:** Bedakan setiap tab secara instan lewat badge warna role (`adm`, `usr`, `eph`, dll.).
-- **DNS over HTTPS (DoH) & Kata Sandi per Profil:** Atur DNS khusus (`System`, preset DoH, atau Custom) serta kelola simpan/autofill kredensial terenkripsi lokal (DPAPI) terisolasi per profil.
+- **Proxy, DNS over HTTPS (DoH) & Kata Sandi per Profil:** Atur Proxy (`Direct`, `HTTP`, `SOCKS5`), DNS khusus (`System`, preset DoH, atau Custom), serta kelola simpan/autofill kredensial terenkripsi lokal (DPAPI) terisolasi per profil.
 - **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan ulang kapan saja.
 - **Klik Kanan Tautan ke Profil Lain:** Klik kanan link di halaman Admin $\rightarrow$ *Buka Link di Profil* $\rightarrow$ langsung buka di tab User atau Ephemeral.
 - **Export & Import Profil (`.zip`):** Pindahkan profil beserta sesi login, proxy, dan pengaturan DNS antar komputer tim dengan aman.
 - **Task Monitor & Crash Recovery:** Pantau pemakaian RAM & PID per profil, dan pulihkan tab yang crash tanpa mematikan tab lainnya.
-- **Download Manager per Profil:** File unduhan otomatis dapat dirapikan ke folder `Downloads\Browserin\<NamaProfil>\`.
+- **Download Manager & Built-in Torrent Engine:** Unduhan multi-thread HTTP dan torrent (`magnet:` maupun `.torrent`) terpadu dalam satu sidebar **Unduhan**, lengkap dengan perapian folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, opsi *Auto-Stop Seeding*, serta dukungan **Proxy Torrent (`SOCKS5`)**.
+- **Floating Sidebar Overlay:** Panel Riwayat, Unduhan, Workspace, dan Monitor/Setelan tampil mengambang di atas halaman tanpa mengubah ukuran viewport web yang sedang dibuka.
 - **Zoom & Find-in-Page (`Ctrl+F`) per Tab:** Atur zoom independen (`25%`–`300%`) dan cari teks di halaman dengan cepat.
 - **OAuth / SSO Popup Friendly & Auto-Updater:** Login Google/Microsoft/Auth0 via `window.open()` berjalan normal sesuai sesi tab pemanggil, lengkap dengan pemeriksaan pembaruan otomatis dari halaman rilis GitHub.
 
@@ -116,7 +117,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.0" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.1" packaging/windows/browserin.iss
 ```
 
 </details>
