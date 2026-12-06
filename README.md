@@ -20,6 +20,20 @@ Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela 
 
 ---
 
+## Tangkapan Layar
+
+### 1. Multi-Profile Session Isolation (Beberapa Role dalam 1 Jendela)
+Dua profil terpisah (**Admin** dan **Warga**) aktif bersamaan di satu strip tab dengan sesi login dan cookies masing-masing yang terisolasi:
+
+![Multi-Profile Session Isolation](screenshots/multi-profile.png)
+
+### 2. Dual-View Responsive QA (Desktop Monitor + Mobile Smartphone)
+Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan satu sesi login yang sama, lengkap dengan preset ukuran, *Mobile UA*, serta opsi *Sync Scroll*, *Sync Input*, dan *Sync Click*:
+
+![Dual-View Responsive QA](screenshots/dual-veiw-responsive-qa.png)
+
+---
+
 ## Mengapa Pakai Browserin? (Kegunaan Nyata)
 
 | Masalah di Browser Biasa | Solusi di Browserin |
