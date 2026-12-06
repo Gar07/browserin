@@ -1,7 +1,7 @@
-# Dependencies & build outputs
-node_modules/
-src-tauri/target/
-src-tauri/gen/
+# Build outputs
+target/
+core/target/
+desktop/target/
 
 # Secrets & signing keys (never commit private keys)
 *.key

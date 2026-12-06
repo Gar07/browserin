@@ -1,0 +1,4780 @@
+//! Main Chrome-styled Win32 + Direct2D browser window hosting isolated WebView2 tabs,
+//! borderless `EDIT` omnibox, `WS_EX_NOACTIVATE` suggestion popup, and side drawer views.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use roletab_core::history::{ClearRange, HistoryEntry};
+use roletab_core::omnibox::{build_suggestions, normalize_address_input, Suggestion};
+use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
+use roletab_core::profile::{
+    build_profile_proxy_url, clear_closed_profile_disk_data, create_profile_record,
+    delete_dir_with_retry, find_profile_record, profile_data_dir, remove_profile_record,
+    resolve_profile_dns_template, set_default_profile_record, sync_profiles_store,
+    touch_profile_last_used, update_profile_dns_record, update_profile_record,
+    write_profile_local_state_dns, DnsMode, EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
+};
+use roletab_core::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
+use roletab_core::responsive::{
+    compute_split_layout, PaneRole, ResponsiveSplitConfig, SplitLayout, SplitRect, UrlSyncGuard,
+};
+use roletab_core::state::{
+    compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom, save_preferences,
+    CoreContext, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry,
+};
+use roletab_core::updater::UpdateCheckResult;
+use roletab_core::workspace::{
+    create_workspace_preset, delete_workspace_preset, load_workspaces, specs_from_open_tabs,
+};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget};
+use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, GetDC,
+    GetTextMetricsW, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject, SetBkColor,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    FF_DONTCARE, FONT_OUTPUT_PRECISION, HBRUSH, HFONT, HDC, PAINTSTRUCT, TEXTMETRICW,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Controls::{EM_SETSEL, MARGINS};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
+    VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
+    GetWindowLongPtrW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS,
+    SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PARENTNOTIFY,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, MINMAXINFO,
+    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
+
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+static APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
+
+use crate::icons::{draw_icon, IconKind};
+use crate::d2d::{
+    arrow_cursor, decode_png_bitmap, dip_to_px, draw_bitmap_rect, draw_line, draw_rounded,
+    draw_text, fill_rect, fill_rounded, measure_text_width, px_to_dip, set_pointer_cursor,
+    D2dFactorySet, LogicalRect, TextAlign,
+};
+use crate::dialog::{
+    pick_folder, pick_open_zip, pick_save_zip, show_confirm_modal, show_credential_modal,
+    show_profile_dns_modal, show_profile_form_modal, show_warning_confirm_modal,
+};
+use crate::drawer::{DrawerAction, DrawerSnapshot, DrawerTab, MonitorSubTab};
+use crate::drawer_win::FloatingDrawer;
+use crate::popup::{FloatingPopup, MenuRow};
+use crate::theme::{d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
+use crate::updater_win::{
+    check_github_release_async, download_update_async, launch_downloaded_update,
+};
+use crate::webview_host::{
+    create_tab_webview, mobile_ctrl_key, read_process_memory_mb, split_ctrl_key, AppEvent,
+    EnvCache, TabSpawnParams, TabWebView, WM_APP_EVENT,
+};
+
+const TIMER_SUGGEST: usize = 101;
+const TIMER_HISTORY_FLUSH: usize = 102;
+const TIMER_SLEEP_TICK: usize = 103;
+const DRAWER_WIDTH_DIP: f32 = 390.0;
+
+#[derive(Clone)]
+enum HitAction {
+    TabSelect(usize),
+    TabClose(usize),
+    NewTab,
+    OverflowTabs,
+    WinMin,
+    WinMax,
+    WinClose,
+    NavBack,
+    NavFwd,
+    NavReload,
+    NavHome,
+    ActiveRolePill,
+    OmniboxZoom,
+    OmniboxGo,
+    UpdatePill,
+    ToggleDrawer(DrawerTab),
+    ToggleResponsiveSplit,
+    SplitCycleDesktop,
+    SplitCycleMobile,
+    SplitToggleSyncScroll,
+    SplitToggleSyncInput,
+    SplitToggleSyncClick,
+    SplitToggleMobileUa,
+    SplitClose,
+    DevTools,
+    FindNext,
+    FindClose,
+    WakeTab,
+    RecoverTab,
+    FocusOmnibox,
+    OpenTabInProfile { profile_id: String, is_ephemeral: bool },
+    OpenCreateProfileModal,
+}
+
+#[derive(Clone, Copy)]
+enum PendingWinCmd {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+#[derive(Clone, Copy)]
+struct NavLayout {
+    nav_y: f32,
+    nav_xs: [f32; 4],
+    role_rect: LogicalRect,
+    role_compact_icon_only: bool,
+    omnibox_rect: LogicalRect,
+    update_rect: Option<LogicalRect>,
+    tool_rects: [LogicalRect; 7],
+}
+
+#[derive(Clone, Copy)]
+struct SplitBarRects {
+    bar: LogicalRect,
+    desktop_lbl: Option<LogicalRect>,
+    desktop_btn: LogicalRect,
+    sync_scroll_btn: LogicalRect,
+    sync_input_btn: LogicalRect,
+    sync_click_btn: LogicalRect,
+    mobile_ua_btn: LogicalRect,
+    mobile_lbl: Option<LogicalRect>,
+    mobile_btn: LogicalRect,
+    close_btn: LogicalRect,
+}
+
+fn split_rect_to_logical(r: SplitRect) -> LogicalRect {
+    LogicalRect::new(r.x, r.y, r.w, r.h)
+}
+
+fn logical_to_px_rect(r: LogicalRect, dpi: u32) -> RECT {
+    RECT {
+        left: dip_to_px(r.x, dpi),
+        top: dip_to_px(r.y, dpi),
+        right: dip_to_px(r.x + r.w, dpi),
+        bottom: dip_to_px(r.y + r.h, dpi),
+    }
+}
+
+fn compute_split_bar_rects(bar_sr: SplitRect) -> SplitBarRects {
+    let bar = split_rect_to_logical(bar_sr);
+    let cy = bar.y + (bar.h - 24.0) * 0.5;
+    let right = bar.x + bar.w;
+    let close_btn = LogicalRect::new((right - 30.0).max(bar.x + 8.0), cy, 24.0, 24.0);
+    let mobile_btn = LogicalRect::new((close_btn.x - 66.0).max(bar.x + 8.0), cy, 60.0, 24.0);
+    let show_labels = bar.w >= 860.0;
+    let mobile_lbl = if show_labels {
+        Some(LogicalRect::new(mobile_btn.x - 46.0, bar.y, 42.0, bar.h))
+    } else {
+        None
+    };
+    let right_limit = mobile_lbl.map(|r| r.x).unwrap_or(mobile_btn.x) - 6.0;
+
+    let mut x = bar.x + 10.0;
+    let desktop_lbl = if show_labels {
+        let r = LogicalRect::new(x, bar.y, 48.0, bar.h);
+        x += 50.0;
+        Some(r)
+    } else {
+        None
+    };
+    let desktop_w: f32 = if bar.w >= 540.0 { 108.0 } else { 86.0 };
+    let desktop_btn = LogicalRect::new(x, cy, desktop_w.min((right_limit - x).max(40.0)), 24.0);
+    x = desktop_btn.x + desktop_btn.w + 6.0;
+
+    let take_slot = |cur_x: &mut f32, want: f32, min_vis: f32| -> LogicalRect {
+        let w = (right_limit - *cur_x).clamp(0.0, want);
+        if w < min_vis {
+            return LogicalRect::new(*cur_x, cy, 0.0, 24.0);
+        }
+        let r = LogicalRect::new(*cur_x, cy, w, 24.0);
+        *cur_x += w + 6.0;
+        r
+    };
+
+    let sync_scroll_btn = take_slot(&mut x, 88.0, 70.0);
+    let sync_input_btn = take_slot(&mut x, 86.0, 68.0);
+    let sync_click_btn = take_slot(&mut x, 84.0, 66.0);
+    let mobile_ua_btn = take_slot(&mut x, 84.0, 66.0);
+
+    SplitBarRects {
+        bar,
+        desktop_lbl,
+        desktop_btn,
+        sync_scroll_btn,
+        sync_input_btn,
+        sync_click_btn,
+        mobile_ua_btn,
+        mobile_lbl,
+        mobile_btn,
+        close_btn,
+    }
+}
+
+/// Draws hardware-styled Monitor (left) and Smartphone (right) mockup frames around the
+/// responsive split WebView viewports using native Direct2D primitives.
+fn draw_split_device_frames(rt: &ID2D1HwndRenderTarget, pal: &ThemePalette, sl: &SplitLayout) {
+    let stage_bg = if pal.is_dark {
+        d2d_rgb(19, 21, 26)
+    } else {
+        d2d_rgb(232, 236, 242)
+    };
+    let bezel_bg = if pal.is_dark {
+        d2d_rgb(33, 37, 46)
+    } else {
+        d2d_rgb(34, 38, 48)
+    };
+    let bezel_rim = if pal.is_dark {
+        d2d_rgb(66, 74, 92)
+    } else {
+        d2d_rgb(78, 86, 104)
+    };
+    let screen_rim = d2d_rgb(12, 14, 18);
+
+    // Unified studio backdrop
+    let mon_stage = split_rect_to_logical(sl.monitor.stage);
+    let div_r = split_rect_to_logical(sl.divider);
+    let ph_stage = split_rect_to_logical(sl.phone.stage);
+    fill_rect(rt, mon_stage, stage_bg);
+    fill_rect(rt, div_r, stage_bg);
+    fill_rect(rt, ph_stage, stage_bg);
+    let div_x = div_r.x + div_r.w * 0.5;
+    draw_line(rt, div_x, div_r.y, div_x, div_r.y + div_r.h, 1.0, pal.border);
+
+    // ---- Desktop Monitor Frame ----
+    let bezel = split_rect_to_logical(sl.monitor.bezel);
+    let chin = split_rect_to_logical(sl.monitor.chin);
+    let desktop_scr = split_rect_to_logical(sl.desktop);
+
+    // Outer monitor bezel (standless, flush-aligned with smartphone chassis)
+    fill_rounded(rt, bezel, 10.0, bezel_bg);
+    draw_rounded(rt, bezel, 10.0, 1.25, bezel_rim);
+
+    // Tiny webcam pinhole centered in top bezel
+    let cam_dot = LogicalRect::new(bezel.x + bezel.w * 0.5 - 2.0, bezel.y + 2.2, 4.0, 4.0);
+    fill_rounded(rt, cam_dot, 2.0, d2d_rgb(18, 22, 30));
+
+    // Inner display cutout stroke around desktop WebView
+    draw_rect_outline(rt, desktop_scr, screen_rim);
+
+    // Monitor bottom chin separator + brand mark + static power LED
+    draw_line(rt, bezel.x + 2.0, chin.y, bezel.x + bezel.w - 2.0, chin.y, 1.0, d2d_rgb(52, 58, 72));
+    let brand_bar = LogicalRect::new(bezel.x + bezel.w * 0.5 - 12.0, chin.y + chin.h * 0.5 - 1.25, 24.0, 2.5);
+    fill_rounded(rt, brand_bar, 1.25, d2d_rgb(76, 84, 102));
+    let power_led = LogicalRect::new(chin.x + chin.w - 14.0, chin.y + chin.h * 0.5 - 2.0, 4.0, 4.0);
+    fill_rounded(rt, power_led, 2.0, pal.ok);
+
+    // ---- Mobile Smartphone Frame ----
+    let chassis = split_rect_to_logical(sl.phone.chassis);
+    let mobile_scr = split_rect_to_logical(sl.mobile);
+    let island = split_rect_to_logical(sl.phone.island);
+    let home_bar = split_rect_to_logical(sl.phone.home_bar);
+    let side_pwr = split_rect_to_logical(sl.phone.side_power);
+    let side_vu = split_rect_to_logical(sl.phone.side_vol_up);
+    let side_vd = split_rect_to_logical(sl.phone.side_vol_dn);
+
+    let side_btn_col = d2d_rgb(68, 76, 94);
+    fill_rounded(rt, side_pwr, 1.25, side_btn_col);
+    fill_rounded(rt, side_vu, 1.25, side_btn_col);
+    fill_rounded(rt, side_vd, 1.25, side_btn_col);
+
+    // Phone chassis (radius 14px <= 15px limit)
+    fill_rounded(rt, chassis, 14.0, bezel_bg);
+    draw_rounded(rt, chassis, 14.0, 1.5, bezel_rim);
+
+    // Dynamic island + front camera lens
+    fill_rounded(rt, island, 4.5, d2d_rgb(13, 15, 20));
+    draw_rounded(rt, island, 4.5, 1.0, d2d_rgb(50, 56, 70));
+    let lens_outer = LogicalRect::new(sl.phone.camera_x - 2.4, sl.phone.camera_y - 2.4, 4.8, 4.8);
+    fill_rounded(rt, lens_outer, 2.4, d2d_rgb(30, 38, 56));
+    let lens_glint = LogicalRect::new(sl.phone.camera_x - 1.0, sl.phone.camera_y - 1.0, 2.0, 2.0);
+    fill_rounded(rt, lens_glint, 1.0, d2d_rgb(90, 118, 170));
+
+    // Inner display cutout stroke around mobile WebView
+    draw_rect_outline(rt, mobile_scr, screen_rim);
+
+    // Subtle bottom home gesture indicator bar
+    fill_rounded(rt, home_bar, 2.0, d2d_rgb(104, 114, 134));
+}
+
+fn draw_rect_outline(rt: &ID2D1HwndRenderTarget, r: LogicalRect, color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    draw_rounded(rt, r, 0.0, 1.0, color);
+}
+
+fn is_blank_url(url: &str) -> bool {
+    let s = url.trim();
+    s.is_empty() || s.eq_ignore_ascii_case("about:blank")
+}
+
+fn palette_bg_rgb(palette: &ThemePalette) -> (u8, u8, u8) {
+    (
+        (palette.toolbar_bg.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (palette.toolbar_bg.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (palette.toolbar_bg.b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn compute_nav_layout(
+    w_dip: f32,
+    tab_h: f32,
+    bar_h: f32,
+    role_name_w: f32,
+    has_update: bool,
+) -> NavLayout {
+    let tight = w_dip < 560.0;
+    let nav_y = tab_h + (bar_h - 28.0) * 0.5;
+    let nav_xs = if tight {
+        [6.0, 34.0, 62.0, 90.0]
+    } else {
+        [8.0, 38.0, 68.0, 98.0]
+    };
+    let role_x = if tight { 120.0 } else { 132.0 };
+    let role_compact_icon_only = w_dip < 500.0;
+    let role_w = if role_compact_icon_only {
+        28.0
+    } else if w_dip < 640.0 {
+        (role_name_w + 30.0).clamp(58.0, 86.0)
+    } else {
+        (role_name_w + 34.0).clamp(70.0, 128.0)
+    };
+    let role_rect = LogicalRect::new(role_x, nav_y + 2.0, role_w, 24.0);
+
+    let (tool_size, tool_step, right_margin) = if tight {
+        (24.0_f32, 26.0_f32, 6.0_f32)
+    } else {
+        (28.0_f32, 30.0_f32, 8.0_f32)
+    };
+    let tool_block_w = tool_step * 6.0 + tool_size + right_margin;
+    let rx_start = (w_dip - tool_block_w).max(role_x + role_w + 56.0);
+    let tool_y = tab_h + (bar_h - tool_size) * 0.5;
+    let mut tool_rects = [LogicalRect::new(0.0, 0.0, 0.0, 0.0); 7];
+    for (i, slot) in tool_rects.iter_mut().enumerate() {
+        *slot = LogicalRect::new(rx_start + i as f32 * tool_step, tool_y, tool_size, tool_size);
+    }
+
+    let (update_rect, right_edge) = if has_update && w_dip >= 680.0 {
+        (
+            Some(LogicalRect::new(rx_start - 74.0, nav_y + 2.0, 68.0, 24.0)),
+            rx_start - 80.0,
+        )
+    } else {
+        (None, rx_start - 6.0)
+    };
+
+    let omni_x = role_x + role_w + 8.0;
+    let omni_w = (right_edge - omni_x).max(48.0);
+    let omnibox_rect = LogicalRect::new(omni_x, nav_y, omni_w, 28.0);
+
+    NavLayout {
+        nav_y,
+        nav_xs,
+        role_rect,
+        role_compact_icon_only,
+        omnibox_rect,
+        update_rect,
+        tool_rects,
+    }
+}
+
+#[derive(Clone)]
+struct HitZone {
+    rect: LogicalRect,
+    action: HitAction,
+    in_caption_bar: bool,
+}
+
+#[derive(Clone)]
+struct TooltipZone {
+    rect: LogicalRect,
+    key: &'static str,
+    text: String,
+    warning_title: Option<&'static str>,
+}
+
+#[derive(Clone)]
+struct LocalTab {
+    entry: TabEntry,
+    data_dir: String,
+    proxy_url: Option<String>,
+    favicon: Option<ID2D1Bitmap>,
+    split: ResponsiveSplitConfig,
+    sync_guard: UrlSyncGuard,
+    last_mobile_emulation: Option<(u32, u32, bool)>,
+}
+
+enum MenuContext {
+    RolePicker(Vec<(String, String, bool)>),
+    TabOverflow,
+    TabContext(String),
+    ProfileActions(String),
+    PasswordPrompt(PendingPasswordSave),
+    DevToolsPicker(String),
+}
+
+#[derive(Clone)]
+struct PendingPasswordSave {
+    profile_id: String,
+    origin: String,
+    username: String,
+    password: String,
+}
+
+static REG_MAIN: OnceLock<()> = OnceLock::new();
+
+pub struct WindowBundle {
+    pub hwnd: HWND,
+    pub edit_colors: std::cell::Cell<(windows::Win32::Foundation::COLORREF, windows::Win32::Foundation::COLORREF, HBRUSH)>,
+    pub state: Rc<RefCell<BrowserWindow>>,
+}
+
+pub struct BrowserWindow {
+    hwnd: HWND,
+    core: Arc<CoreContext>,
+    webview2_version: String,
+    factories: Rc<D2dFactorySet>,
+    rt: RefCell<Option<ID2D1HwndRenderTarget>>,
+    app_icon: RefCell<Option<ID2D1Bitmap>>,
+    palette: ThemePalette,
+    edit_brush: std::cell::Cell<HBRUSH>,
+    edit_font: std::cell::Cell<HFONT>,
+    url_edit: HWND,
+    find_edit: HWND,
+    pub tx: Sender<AppEvent>,
+    rx: Receiver<AppEvent>,
+    env_cache: Rc<EnvCache>,
+    controllers: Rc<RefCell<HashMap<String, TabWebView>>>,
+    popup: Rc<FloatingPopup>,
+    drawer_win: Rc<FloatingDrawer>,
+    menu_ctx: Option<MenuContext>,
+
+    tabs: Vec<LocalTab>,
+    active_tab_id: Option<String>,
+    downloads: Vec<DownloadEntry>,
+    hits: Vec<HitZone>,
+    tab_rects: Vec<LogicalRect>,
+    omnibox_rect: LogicalRect,
+    viewport_rect_dip: LogicalRect,
+    hover_pt: Option<(f32, f32)>,
+    tooltips: Vec<TooltipZone>,
+    tooltip_key: Option<String>,
+    tab_scroll_x: f32,
+    dragging_tab_idx: Option<usize>,
+    drag_start_x: f32,
+    is_dragging_tab: bool,
+
+    url_dirty: bool,
+    suppress_edit: bool,
+    typed_query: String,
+    suggestions: Vec<Suggestion>,
+    suggest_sel: i32,
+
+    find_open: bool,
+    drawer: Option<DrawerTab>,
+    monitor_subtab: MonitorSubTab,
+    history_filter: String,
+    history_rows: Vec<HistoryEntry>,
+    update_result: Option<UpdateCheckResult>,
+    update_status: String,
+    update_percent: Option<u8>,
+    monitor_dns_profile_id: Option<String>,
+    revealed_password_id: Option<String>,
+    pending_dns_profiles: HashSet<String>,
+    pending_dns_respawns: Vec<(String, String, String)>,
+    pending_modal: Option<PendingModal>,
+    pending_win_cmd: Option<PendingWinCmd>,
+}
+
+#[derive(Clone)]
+enum PendingModal {
+    ClearHistory { profile_id: String, profile_name: String },
+    CreateProfile,
+    EditProfile(String),
+    EditProfileDns { profile_id: String, force_custom: bool },
+    AddCredential(String),
+    ImportProfile,
+    ExportProfile(String),
+    ClearProfileData(String),
+    DeleteProfile(String),
+    PickDownloadsDir,
+    ConfirmSyncClick(String),
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn create_browser_window(
+    core: Arc<CoreContext>,
+    webview2_version: String,
+    factories: Rc<D2dFactorySet>,
+    init_profile_key: String,
+    init_ephemeral: bool,
+    init_url: Option<String>,
+) -> Rc<WindowBundle> {
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+    REG_MAIN.get_or_init(|| unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(main_wnd_proc),
+            hInstance: hinst,
+            hCursor: arrow_cursor(),
+            lpszClassName: w!("BrowserinMainWindow"),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    });
+
+    let prefs = core.preferences.lock().unwrap().clone();
+    let palette = palette_for(&prefs.theme, prefs.accent_color.as_deref());
+    let (tx, rx) = mpsc::channel();
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            w!("BrowserinMainWindow"),
+            w!("Browserin"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
+            100,
+            60,
+            1360,
+            860,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .expect("Gagal membuat window Browserin")
+    };
+
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let edit_brush = unsafe { CreateSolidBrush(palette.omnibox_bg_ref) };
+    let edit_font = create_ui_font(dpi, 14.0);
+
+    let mk_edit = |subclass_id: usize| unsafe {
+        let ed = CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            0,
+            0,
+            10,
+            10,
+            Some(hwnd),
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap_or_default();
+        SendMessageW(ed, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+        let _ = SetWindowSubclass(ed, Some(edit_subclass_proc), subclass_id, hwnd.0 as usize);
+        ed
+    };
+
+    let url_edit = mk_edit(1);
+    let find_edit = mk_edit(2);
+    unsafe {
+        let _ = ShowWindow(url_edit, SW_SHOW);
+    }
+
+    let popup = FloatingPopup::new(hwnd, tx.clone(), factories.clone(), palette);
+    let drawer_win = FloatingDrawer::new(hwnd, tx.clone(), factories.clone(), palette);
+
+    let win = Rc::new(RefCell::new(BrowserWindow {
+        hwnd,
+        core,
+        webview2_version,
+        factories,
+        rt: RefCell::new(None),
+        app_icon: RefCell::new(None),
+        palette,
+        edit_brush: std::cell::Cell::new(edit_brush),
+        edit_font: std::cell::Cell::new(edit_font),
+        url_edit,
+        find_edit,
+        tx,
+        rx,
+        env_cache: Rc::new(EnvCache::new()),
+        controllers: Rc::new(RefCell::new(HashMap::new())),
+        popup,
+        drawer_win,
+        menu_ctx: None,
+        tabs: Vec::new(),
+        active_tab_id: None,
+        downloads: Vec::new(),
+        hits: Vec::new(),
+        tab_rects: Vec::new(),
+        omnibox_rect: LogicalRect::new(0.0, 0.0, 100.0, 30.0),
+        viewport_rect_dip: LogicalRect::new(0.0, 78.0, 1360.0, 782.0),
+        hover_pt: None,
+        tooltips: Vec::new(),
+        tooltip_key: None,
+        tab_scroll_x: 0.0,
+        dragging_tab_idx: None,
+        drag_start_x: 0.0,
+        is_dragging_tab: false,
+        url_dirty: false,
+        suppress_edit: false,
+        typed_query: String::new(),
+        suggestions: Vec::new(),
+        suggest_sel: -1,
+        find_open: false,
+        drawer: None,
+        monitor_subtab: MonitorSubTab::Info,
+        history_filter: String::new(),
+        history_rows: Vec::new(),
+        update_result: None,
+        update_status: "Siap memeriksa rilis terbaru".into(),
+        update_percent: None,
+        monitor_dns_profile_id: None,
+        revealed_password_id: None,
+        pending_dns_profiles: HashSet::new(),
+        pending_dns_respawns: Vec::new(),
+        pending_modal: None,
+        pending_win_cmd: None,
+    }));
+
+    let bundle = Rc::new(WindowBundle {
+        hwnd,
+        edit_colors: std::cell::Cell::new((palette.omnibox_bg_ref, palette.text_main_ref, edit_brush)),
+        state: win.clone(),
+    });
+    let raw_ptr = Rc::into_raw(bundle.clone()) as isize;
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr);
+        let margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 1,
+            cyBottomHeight: 0,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+        let _ = SetTimer(Some(hwnd), TIMER_SLEEP_TICK, 30_000, None);
+    }
+
+    {
+        let mut bw = win.borrow_mut();
+        bw.open_tab(init_profile_key, init_ephemeral, init_url.as_deref());
+        bw.layout_children();
+        let tx_u = bw.tx.clone();
+        check_github_release_async(env!("CARGO_PKG_VERSION").to_string(), hwnd, tx_u);
+    }
+
+    bundle
+}
+
+fn create_ui_font(dpi: u32, pt: f32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -dip_to_px(pt, dpi),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            FONT_OUTPUT_PRECISION(0),
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+fn get_edit_text(ed: HWND) -> String {
+    let mut buf = [0_u16; 2048];
+    let len = unsafe { GetWindowTextW(ed, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..len])
+}
+
+impl BrowserWindow {
+    pub fn open_tab(&mut self, profile_key: String, is_ephemeral: bool, target_url: Option<&str>) {
+        let tab_id = format!("tab-{}", uuid::Uuid::new_v4().simple());
+        let (prof_id, display_name, color, data_dir, proxy_url, default_url) = if is_ephemeral {
+            let dir = self.core.ephemeral_dir.join(&tab_id);
+            let _ = std::fs::create_dir_all(&dir);
+            (
+                format!("ephemeral-{tab_id}"),
+                "Ephemeral".to_string(),
+                EPHEMERAL_BADGE_COLOR.to_string(),
+                dir.display().to_string(),
+                None,
+                None,
+            )
+        } else {
+            let rec = match find_profile_record(
+                &self.core.profiles_dir,
+                &self.core.profiles_store_path,
+                &self.core.profile_names_path,
+                &profile_key,
+            ) {
+                Some(r) => r,
+                None => create_profile_record(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    &profile_key,
+                    None,
+                    None,
+                )
+                .unwrap_or_else(|_| create_profile_record(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    "Default",
+                    None,
+                    None,
+                ).unwrap()),
+            };
+            let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
+            let _ = std::fs::create_dir_all(&dir);
+            let proxy = build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
+                .ok()
+                .flatten()
+                .map(|u| u.to_string());
+            touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
+            (rec.id, rec.name, rec.color, dir.display().to_string(), proxy, rec.default_url)
+        };
+
+        let url = target_url
+            .and_then(|u| normalize_address_input(u).ok())
+            .map(|u| u.to_string())
+            .or(default_url)
+            .unwrap_or_else(|| "about:blank".to_string());
+
+        let entry = TabEntry {
+            id: tab_id.clone(),
+            window_label: "main".into(),
+            profile_id: prof_id.clone(),
+            profile_key: display_name.clone(),
+            profile_color: color.clone(),
+            is_ephemeral,
+            is_sleeping: false,
+            is_pinned: false,
+            is_playing_audio: false,
+            browser_pid: None,
+            memory_mb: None,
+            zoom_factor: 1.0,
+            crash_kind: None,
+            last_active_at: unix_now_secs(),
+            can_go_back: false,
+            can_go_forward: false,
+            is_loading: false,
+            has_cert_warning: false,
+            favicon_url: None,
+            title: "Tab Baru".into(),
+            url: url.clone(),
+        };
+
+        self.tabs.push(LocalTab {
+            entry,
+            data_dir: data_dir.clone(),
+            proxy_url: proxy_url.clone(),
+            favicon: None,
+            split: ResponsiveSplitConfig::default(),
+            sync_guard: UrlSyncGuard::default(),
+            last_mobile_emulation: None,
+        });
+        if !is_ephemeral && self.monitor_dns_profile_id.is_none() {
+            self.monitor_dns_profile_id = Some(prof_id.clone());
+        }
+        self.activate_tab_by_id(&tab_id);
+        if !is_ephemeral && self.pending_dns_profiles.contains(&prof_id) {
+            self.flush_pending_dns_and_spawn(&prof_id, &tab_id);
+        } else {
+            if !is_ephemeral && !self.env_cache.is_live(&data_dir) {
+                self.write_profile_dns_to_disk(&prof_id);
+            }
+            self.spawn_webview_for(&tab_id);
+        }
+    }
+
+    fn write_profile_dns_to_disk(&self, pid: &str) {
+        if let Some(rec) = find_profile_record(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            pid,
+        ) {
+            let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
+            let tpl = resolve_profile_dns_template(&rec.dns_mode, rec.dns_template.as_deref())
+                .ok()
+                .flatten();
+            let _ = write_profile_local_state_dns(&dir, tpl.as_deref());
+        }
+    }
+
+    fn apply_profile_dns_update(
+        &mut self,
+        pid: &str,
+        mode: DnsMode,
+        custom_tpl: Option<&str>,
+    ) -> Result<(), String> {
+        let updated = update_profile_dns_record(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            pid,
+            mode,
+            custom_tpl,
+        )?;
+        let dir = profile_data_dir(&self.core.profiles_dir, &updated.id)
+            .display()
+            .to_string();
+        let has_live_ctrl = self.tabs.iter().any(|t| {
+            !t.entry.is_ephemeral
+                && t.entry.profile_id == updated.id
+                && self.controllers.borrow().contains_key(&t.entry.id)
+        });
+        if !has_live_ctrl && !self.env_cache.is_live(&dir) {
+            self.env_cache.invalidate(&dir);
+            let tpl = resolve_profile_dns_template(&updated.dns_mode, updated.dns_template.as_deref())
+                .ok()
+                .flatten();
+            let _ = write_profile_local_state_dns(&PathBuf::from(&dir), tpl.as_deref());
+            self.pending_dns_profiles.remove(&updated.id);
+        } else {
+            self.pending_dns_profiles.insert(updated.id);
+        }
+        Ok(())
+    }
+
+    fn flush_pending_dns_and_spawn(&mut self, pid: &str, target_tab_id: &str) {
+        let dir = profile_data_dir(&self.core.profiles_dir, pid)
+            .display()
+            .to_string();
+        let mut affected_tabs = Vec::new();
+        for t in &mut self.tabs {
+            if !t.entry.is_ephemeral && t.entry.profile_id == pid {
+                affected_tabs.push(t.entry.id.clone());
+                if t.entry.id != target_tab_id {
+                    t.entry.is_sleeping = true;
+                    t.entry.is_loading = false;
+                    t.entry.is_playing_audio = false;
+                } else {
+                    t.entry.is_sleeping = false;
+                    t.entry.crash_kind = None;
+                }
+            }
+        }
+        {
+            let mut ctrls = self.controllers.borrow_mut();
+            for tid in affected_tabs {
+                if let Some(c) = ctrls.remove(&tid) {
+                    c.close();
+                }
+                if let Some(mc) = ctrls.remove(&mobile_ctrl_key(&tid)) {
+                    mc.close();
+                }
+            }
+        }
+        self.env_cache.invalidate(&dir);
+        if !self.env_cache.is_live(&dir) {
+            self.write_profile_dns_to_disk(pid);
+            self.pending_dns_profiles.remove(pid);
+            self.spawn_webview_for(target_tab_id);
+        } else if !self
+            .pending_dns_respawns
+            .iter()
+            .any(|(_, _, tid)| tid == target_tab_id)
+        {
+            self.pending_dns_respawns
+                .push((dir, pid.to_string(), target_tab_id.to_string()));
+        }
+        self.layout_children();
+        self.sync_drawer(false);
+        self.repaint();
+    }
+
+    fn is_tab_webview_visible(&self, entry: &TabEntry) -> bool {
+        self.active_tab_id.as_deref() == Some(entry.id.as_str())
+            && !entry.is_sleeping
+            && entry.crash_kind.is_none()
+            && !is_blank_url(&entry.url)
+    }
+
+    fn spawn_webview_for(&self, tab_id: &str) {
+        let Some(t) = self.tabs.iter().find(|x| x.entry.id == tab_id) else {
+            return;
+        };
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let (bounds, zoom_factor) = if let Some(sl) = self.active_split_layout(t) {
+            (
+                logical_to_px_rect(split_rect_to_logical(sl.desktop), dpi),
+                sl.desktop_zoom,
+            )
+        } else {
+            (self.viewport_px_rect(), t.entry.zoom_factor)
+        };
+        let core_dl = self.core.clone();
+        let downloads_dir_provider: Arc<dyn Fn() -> PathBuf> =
+            Arc::new(move || core_dl.effective_downloads_dir());
+        let core_ref = self.core.clone();
+        let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
+            let def = core_ref.preferences.lock().unwrap().default_profile.clone();
+            sync_profiles_store(
+                &core_ref.profiles_dir,
+                &core_ref.profiles_store_path,
+                &core_ref.profile_names_path,
+                def.as_deref(),
+            )
+            .into_iter()
+            .map(|p| (p.id, p.name, false))
+            .collect()
+        });
+
+        create_tab_webview(
+            self.hwnd,
+            self.tx.clone(),
+            self.env_cache.clone(),
+            self.controllers.clone(),
+            provider,
+            TabSpawnParams {
+                tab_id: t.entry.id.clone(),
+                profile_name: t.entry.profile_key.clone(),
+                profile_color: t.entry.profile_color.clone(),
+                data_dir: t.data_dir.clone(),
+                proxy_url: t.proxy_url.clone(),
+                initial_url: t.entry.url.clone(),
+                downloads_dir_provider,
+                bounds,
+                visible: self.is_tab_webview_visible(&t.entry),
+                zoom_factor,
+                bg_color: palette_bg_rgb(&self.palette),
+                mobile_emulation: None,
+            },
+        );
+
+        if t.split.enabled && !is_blank_url(&t.entry.url) {
+            self.spawn_mobile_webview_for(tab_id);
+        }
+    }
+
+    fn spawn_mobile_webview_for(&self, tab_id: &str) {
+        let Some(t) = self.tabs.iter().find(|x| x.entry.id == tab_id) else {
+            return;
+        };
+        if !t.split.enabled {
+            return;
+        }
+        let mobile_key = mobile_ctrl_key(&t.entry.id);
+        if self.controllers.borrow().contains_key(&mobile_key) {
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let sl = compute_split_layout(
+            self.viewport_rect_dip.x,
+            self.viewport_rect_dip.y,
+            self.viewport_rect_dip.w,
+            self.viewport_rect_dip.h,
+            &t.split,
+        );
+        let bounds = logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi);
+        let mw = sl.mobile.w.round().max(240.0) as u32;
+        let mh = sl.mobile.h.round().max(320.0) as u32;
+        let core_dl = self.core.clone();
+        let downloads_dir_provider: Arc<dyn Fn() -> PathBuf> =
+            Arc::new(move || core_dl.effective_downloads_dir());
+        let core_ref = self.core.clone();
+        let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
+            let def = core_ref.preferences.lock().unwrap().default_profile.clone();
+            sync_profiles_store(
+                &core_ref.profiles_dir,
+                &core_ref.profiles_store_path,
+                &core_ref.profile_names_path,
+                def.as_deref(),
+            )
+            .into_iter()
+            .map(|p| (p.id, p.name, false))
+            .collect()
+        });
+
+        create_tab_webview(
+            self.hwnd,
+            self.tx.clone(),
+            self.env_cache.clone(),
+            self.controllers.clone(),
+            provider,
+            TabSpawnParams {
+                tab_id: mobile_key,
+                profile_name: t.entry.profile_key.clone(),
+                profile_color: t.entry.profile_color.clone(),
+                data_dir: t.data_dir.clone(),
+                proxy_url: t.proxy_url.clone(),
+                initial_url: t.entry.url.clone(),
+                downloads_dir_provider,
+                bounds,
+                visible: self.is_tab_webview_visible(&t.entry),
+                zoom_factor: 1.0,
+                bg_color: palette_bg_rgb(&self.palette),
+                mobile_emulation: Some((mw, mh, t.split.mobile_ua)),
+            },
+        );
+    }
+
+    fn active_split_layout(&self, t: &LocalTab) -> Option<SplitLayout> {
+        if !t.split.enabled {
+            return None;
+        }
+        Some(compute_split_layout(
+            self.viewport_rect_dip.x,
+            self.viewport_rect_dip.y,
+            self.viewport_rect_dip.w,
+            self.viewport_rect_dip.h,
+            &t.split,
+        ))
+    }
+
+    fn set_active_split_enabled(&mut self, enable: bool) {
+        let Some(id) = self.active_tab_id.clone() else {
+            return;
+        };
+        let mut need_spawn_mobile = false;
+        let mut restore_zoom = None;
+        let mut current_url = None;
+        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == id) {
+            if t.split.enabled == enable {
+                return;
+            }
+            t.split.enabled = enable;
+            t.last_mobile_emulation = None;
+            t.sync_guard.reset();
+            if enable {
+                t.sync_guard.note_shared_navigation(&t.entry.url, unix_now_ms());
+                need_spawn_mobile = !is_blank_url(&t.entry.url)
+                    && !t.entry.is_sleeping
+                    && t.entry.crash_kind.is_none();
+                current_url = Some(t.entry.url.clone());
+            } else {
+                restore_zoom = Some(t.entry.zoom_factor);
+            }
+        }
+        if !enable {
+            let mobile_key = mobile_ctrl_key(&id);
+            if let Some(mc) = self.controllers.borrow_mut().remove(&mobile_key) {
+                mc.close();
+            }
+            if let Some(z) = restore_zoom {
+                if let Some(dc) = self.controllers.borrow().get(&id) {
+                    dc.set_zoom(z);
+                }
+            }
+        } else if need_spawn_mobile {
+            self.spawn_mobile_webview_for(&id);
+            let _ = current_url;
+        }
+        self.layout_children();
+        self.repaint();
+    }
+
+    fn active_tab(&self) -> Option<&LocalTab> {
+        let id = self.active_tab_id.as_deref()?;
+        self.tabs.iter().find(|t| t.entry.id == id)
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut LocalTab> {
+        let id = self.active_tab_id.clone()?;
+        self.tabs.iter_mut().find(|t| t.entry.id == id)
+    }
+
+    fn activate_tab_by_id(&mut self, tab_id: &str) {
+        self.popup.hide();
+        self.url_dirty = false;
+        self.active_tab_id = Some(tab_id.to_string());
+        let mut wake_pending_dns: Option<String> = None;
+        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == tab_id) {
+            t.entry.last_active_at = unix_now_secs();
+            if !t.entry.is_ephemeral {
+                self.monitor_dns_profile_id = Some(t.entry.profile_id.clone());
+            }
+            if t.entry.is_sleeping {
+                t.entry.is_sleeping = false;
+                let split_on = t.split.enabled && !is_blank_url(&t.entry.url);
+                if !t.entry.is_ephemeral && self.pending_dns_profiles.contains(&t.entry.profile_id) {
+                    wake_pending_dns = Some(t.entry.profile_id.clone());
+                } else if let Some(ctrl) = self.controllers.borrow().get(tab_id) {
+                    ctrl.resume();
+                    if split_on {
+                        if let Some(mctrl) = self.controllers.borrow().get(&mobile_ctrl_key(tab_id)) {
+                            mctrl.resume();
+                        } else {
+                            self.spawn_mobile_webview_for(tab_id);
+                        }
+                    }
+                } else {
+                    self.spawn_webview_for(tab_id);
+                }
+            }
+        }
+        if let Some(pid) = wake_pending_dns {
+            self.flush_pending_dns_and_spawn(&pid, tab_id);
+            return;
+        }
+        self.sync_url_edit();
+        self.layout_children();
+        if self.drawer == Some(DrawerTab::History) {
+            self.reload_history_rows();
+        }
+        if self.drawer.is_some() {
+            self.sync_drawer(false);
+        }
+        self.repaint();
+    }
+
+    fn close_tab_by_id(&mut self, tab_id: &str) {
+        let Some(idx) = self.tabs.iter().position(|t| t.entry.id == tab_id) else {
+            return;
+        };
+        let is_eph = self.tabs[idx].entry.is_ephemeral;
+        let data_dir = self.tabs[idx].data_dir.clone();
+        {
+            let mut ctrls = self.controllers.borrow_mut();
+            if let Some(ctrl) = ctrls.remove(tab_id) {
+                ctrl.close();
+            }
+            if let Some(mctrl) = ctrls.remove(&mobile_ctrl_key(tab_id)) {
+                mctrl.close();
+            }
+        }
+        self.tabs.remove(idx);
+
+        if is_eph {
+            std::thread::spawn(move || {
+                let _ = delete_dir_with_retry(&PathBuf::from(data_dir), 5, std::time::Duration::from_millis(80));
+            });
+        }
+
+        if self.tabs.is_empty() {
+            let def = self.core.preferences.lock().unwrap().default_profile.clone();
+            let list = sync_profiles_store(
+                &self.core.profiles_dir,
+                &self.core.profiles_store_path,
+                &self.core.profile_names_path,
+                def.as_deref(),
+            );
+            if let Some(p) = list.iter().find(|r| r.is_default).or(list.first()) {
+                self.open_tab(p.id.clone(), false, None);
+            } else {
+                self.open_tab("ephemeral".into(), true, None);
+            }
+            return;
+        }
+
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            let next_idx = idx.min(self.tabs.len() - 1);
+            let next_id = self.tabs[next_idx].entry.id.clone();
+            self.activate_tab_by_id(&next_id);
+        } else {
+            self.repaint();
+        }
+    }
+
+    fn sleep_tab(&mut self, tab_id: &str) {
+        let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == tab_id) else {
+            return;
+        };
+        if t.entry.is_sleeping {
+            return;
+        }
+        t.entry.is_sleeping = true;
+        t.entry.is_loading = false;
+        t.entry.is_playing_audio = false;
+        t.entry.memory_mb = None;
+        if let Some(ctrl) = self.controllers.borrow().get(tab_id) {
+            ctrl.try_suspend();
+        }
+        if let Some(mctrl) = self.controllers.borrow().get(&mobile_ctrl_key(tab_id)) {
+            mctrl.try_suspend();
+        }
+        self.layout_children();
+        self.repaint();
+    }
+
+    fn navigate_active(&mut self, raw: &str) {
+        let Ok(url) = normalize_address_input(raw) else {
+            return;
+        };
+        let url_str = url.to_string();
+        let Some(id) = self.active_tab_id.clone() else {
+            return;
+        };
+        let mut spawn_mobile_after = false;
+        let now_ms = unix_now_ms();
+        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == id) {
+            t.entry.url = url_str.clone();
+            t.entry.crash_kind = None;
+            t.sync_guard.note_shared_navigation(&url_str, now_ms);
+            if t.entry.is_sleeping {
+                t.entry.is_sleeping = false;
+                if let Some(ctrl) = self.controllers.borrow().get(&id) {
+                    ctrl.resume();
+                }
+                if t.split.enabled {
+                    if let Some(mctrl) = self.controllers.borrow().get(&mobile_ctrl_key(&id)) {
+                        mctrl.resume();
+                    }
+                }
+            }
+            if t.split.enabled && !is_blank_url(&url_str) {
+                spawn_mobile_after = true;
+            }
+        }
+        self.url_dirty = false;
+        self.popup.hide();
+        self.sync_url_edit();
+        self.layout_children();
+        if let Some(ctrl) = self.controllers.borrow().get(&id).cloned() {
+            ctrl.navigate(&url_str);
+            ctrl.focus();
+        }
+        if spawn_mobile_after {
+            let mkey = mobile_ctrl_key(&id);
+            if let Some(mctrl) = self.controllers.borrow().get(&mkey).cloned() {
+                mctrl.navigate(&url_str);
+            } else {
+                self.spawn_mobile_webview_for(&id);
+            }
+        }
+        self.repaint();
+    }
+
+    fn sync_url_edit(&mut self) {
+        if self.url_dirty {
+            return;
+        }
+        let text = match self.active_tab() {
+            Some(t) if t.entry.url != "about:blank" => t.entry.url.clone(),
+            _ => String::new(),
+        };
+        self.suppress_edit = true;
+        let w = HSTRING::from(text);
+        unsafe {
+            let _ = SetWindowTextW(self.url_edit, &w);
+        }
+        self.suppress_edit = false;
+    }
+
+    fn viewport_px_rect(&self) -> RECT {
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        RECT {
+            left: dip_to_px(self.viewport_rect_dip.x, dpi),
+            top: dip_to_px(self.viewport_rect_dip.y, dpi),
+            right: dip_to_px(self.viewport_rect_dip.x + self.viewport_rect_dip.w, dpi),
+            bottom: dip_to_px(self.viewport_rect_dip.y + self.viewport_rect_dip.h, dpi),
+        }
+    }
+
+    fn layout_children(&mut self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
+        let h_dip = px_to_dip((rc.bottom - rc.top).max(1), dpi);
+
+        let density = self.core.preferences.lock().unwrap().ui_density;
+        let (tab_h, bar_h) = shell_metrics(density);
+        let find_h = if self.find_open { 38.0 } else { 0.0 };
+        let top_h = tab_h + bar_h + find_h;
+        // Viewport always uses full client width (floating sidebar does not shrink WebView2)
+        self.viewport_rect_dip = LogicalRect::new(0.0, top_h, w_dip.max(100.0), (h_dip - top_h).max(80.0));
+
+        // Compute omnibox bounds in Row 2
+        let role_name = self.active_tab().map(|t| t.entry.profile_key.as_str()).unwrap_or("Role");
+        let role_name_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, role_name);
+        let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
+        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update);
+        self.omnibox_rect = nav.omnibox_rect;
+
+        let zoom_w = if self.active_tab().is_some_and(|t| !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01) {
+            48.0
+        } else {
+            0.0
+        };
+        let fallback_text_h = dip_to_px(18.0, dpi);
+        let text_h = measure_font_line_height_px(self.hwnd, self.edit_font.get(), fallback_text_h);
+        let omni_y_px = dip_to_px(self.omnibox_rect.y, dpi);
+        let omni_h_px = dip_to_px(self.omnibox_rect.h, dpi);
+        let ed_x = dip_to_px(self.omnibox_rect.x + 28.0, dpi);
+        let (ed_y, ed_h) = compute_centered_edit_box(omni_y_px, omni_h_px, text_h);
+        let ed_w = dip_to_px((self.omnibox_rect.w - 60.0 - zoom_w).max(40.0), dpi);
+        unsafe {
+            let _ = SetWindowPos(
+                self.url_edit,
+                None,
+                ed_x,
+                ed_y,
+                ed_w,
+                ed_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+
+        // Find bar edit
+        unsafe {
+            if self.find_open {
+                let fy = tab_h + bar_h + 7.0;
+                let _ = SetWindowPos(
+                    self.find_edit,
+                    None,
+                    dip_to_px((w_dip - 300.0).max(16.0), dpi),
+                    dip_to_px(fy, dpi),
+                    dip_to_px(210.0, dpi),
+                    dip_to_px(24.0, dpi),
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else {
+                let _ = ShowWindow(self.find_edit, SW_HIDE);
+            }
+        }
+
+        // Sync active WebView2 bounds, visibility, and responsive split viewport scaling
+        let vp_px = self.viewport_px_rect();
+        let ctrls = self.controllers.borrow();
+        let mut mobile_emu_updates: Vec<(String, u32, u32, bool)> = Vec::new();
+        for t in &mut self.tabs {
+            let vis = self.active_tab_id.as_deref() == Some(t.entry.id.as_str())
+                && !t.entry.is_sleeping
+                && t.entry.crash_kind.is_none()
+                && !is_blank_url(&t.entry.url);
+            let mkey = mobile_ctrl_key(&t.entry.id);
+            if t.split.enabled {
+                let sl = compute_split_layout(
+                    self.viewport_rect_dip.x,
+                    self.viewport_rect_dip.y,
+                    self.viewport_rect_dip.w,
+                    self.viewport_rect_dip.h,
+                    &t.split,
+                );
+                if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                    ctrl.set_bounds(logical_to_px_rect(split_rect_to_logical(sl.desktop), dpi), vis);
+                    ctrl.set_zoom(sl.desktop_zoom);
+                }
+                if let Some(mctrl) = ctrls.get(&mkey) {
+                    mctrl.set_bounds(logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi), vis);
+                    mctrl.set_zoom(1.0);
+                    let mw = sl.mobile.w.round().max(240.0) as u32;
+                    let mh = sl.mobile.h.round().max(320.0) as u32;
+                    let next_emu = (mw, mh, t.split.mobile_ua);
+                    if t.last_mobile_emulation != Some(next_emu) {
+                        t.last_mobile_emulation = Some(next_emu);
+                        mobile_emu_updates.push((mkey, mw, mh, t.split.mobile_ua));
+                    }
+                }
+            } else {
+                if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                    ctrl.set_bounds(vp_px, vis);
+                }
+                if let Some(mctrl) = ctrls.get(&mkey) {
+                    mctrl.set_bounds(vp_px, false);
+                }
+            }
+        }
+        for (mkey, mw, mh, use_ua) in mobile_emu_updates {
+            if let Some(mctrl) = ctrls.get(&mkey) {
+                mctrl.set_mobile_emulation(mw, mh, use_ua);
+            }
+        }
+        drop(ctrls);
+        self.sync_drawer(false);
+    }
+
+    fn sync_drawer(&self, reset_scroll: bool) {
+        let Some(active_drawer) = self.drawer else {
+            self.drawer_win.hide();
+            return;
+        };
+        if unsafe { IsIconic(self.hwnd).as_bool() } {
+            self.drawer_win.hide();
+            return;
+        }
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
+        let h_dip = px_to_dip((rc.bottom - rc.top).max(1), dpi);
+        let density = self.core.preferences.lock().unwrap().ui_density;
+        let (tab_h, bar_h) = shell_metrics(density);
+        let top_h = tab_h + bar_h + if self.find_open { 38.0 } else { 0.0 };
+        let drawer_w = DRAWER_WIDTH_DIP.min((w_dip - 16.0).max(260.0));
+        let drawer_h = (h_dip - top_h).max(160.0);
+        let x_dip = (w_dip - drawer_w).max(0.0);
+
+        let mut pt = POINT {
+            x: dip_to_px(x_dip, dpi),
+            y: dip_to_px(top_h, dpi),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+
+        let prefs = self.core.preferences.lock().unwrap().clone();
+        let open_entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
+        let summaries = roletab_core::profile::build_profile_summaries(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            &open_entries,
+            prefs.default_profile.as_deref(),
+        );
+        let workspaces = load_workspaces(&self.core.workspaces_path);
+        let total_mem = compute_dedup_memory_mb(&open_entries);
+        let is_eph = self
+            .active_tab()
+            .map(|t| t.entry.is_ephemeral)
+            .unwrap_or(true);
+        let effective_dl = self.core.effective_downloads_dir().display().to_string();
+        let has_custom_dl = prefs
+            .downloads_dir
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+        let active_pers_id = self
+            .active_tab()
+            .filter(|t| !t.entry.is_ephemeral)
+            .map(|t| t.entry.profile_id.clone());
+        let active_origin = self
+            .active_tab()
+            .and_then(|t| normalize_password_origin(&t.entry.url));
+        let monitor_dns_profile_id = self
+            .monitor_dns_profile_id
+            .clone()
+            .filter(|pid| summaries.iter().any(|p| &p.id == pid))
+            .or_else(|| active_pers_id.clone())
+            .or_else(|| summaries.iter().find(|p| p.is_default).map(|p| p.id.clone()))
+            .or_else(|| summaries.first().map(|p| p.id.clone()));
+
+        let mut passwords = monitor_dns_profile_id
+            .as_deref()
+            .map(|pid| self.core.passwords.list_for_profile(pid))
+            .unwrap_or_default();
+        if let Some(orig) = active_origin.as_deref() {
+            passwords.sort_by_key(|e| if e.origin == orig { 0_u8 } else { 1_u8 });
+        }
+        let password_never_count = monitor_dns_profile_id
+            .as_deref()
+            .map(|pid| self.core.passwords.never_count(pid))
+            .unwrap_or(0);
+
+        let snap = DrawerSnapshot {
+            active: active_drawer,
+            monitor_subtab: self.monitor_subtab,
+            is_ephemeral: is_eph,
+            active_tab_profile_id: active_pers_id,
+            active_origin,
+            monitor_dns_profile_id,
+            pending_dns_profiles: self.pending_dns_profiles.clone(),
+            passwords,
+            password_never_count,
+            revealed_password_id: self.revealed_password_id.clone(),
+            history: self.history_rows.clone(),
+            profiles: summaries,
+            downloads: self.downloads.clone(),
+            downloads_dir_display: effective_dl,
+            has_custom_downloads_dir: has_custom_dl,
+            workspaces,
+            tabs: open_entries,
+            total_memory_mb: total_mem,
+            prefs,
+            update_result: self.update_result.clone(),
+            update_status: self.update_status.clone(),
+            update_percent: self.update_percent,
+            webview2_version: self.webview2_version.clone(),
+        };
+        self.drawer_win.show_or_update(
+            pt.x,
+            pt.y,
+            dip_to_px(drawer_w, dpi),
+            dip_to_px(drawer_h, dpi),
+            reset_scroll,
+            snap,
+        );
+    }
+
+    fn repaint(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn paint(&mut self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let w_px = (rc.right - rc.left).max(1) as u32;
+        let h_px = (rc.bottom - rc.top).max(1) as u32;
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let w_dip = px_to_dip(w_px as i32, dpi);
+        let h_dip = px_to_dip(h_px as i32, dpi);
+
+        if self.rt.borrow().is_none() {
+            if let Ok(rt) = self.factories.create_hwnd_target(self.hwnd, w_px, h_px) {
+                *self.rt.borrow_mut() = Some(rt);
+            }
+        }
+        let Some(rt) = self.rt.borrow().clone() else {
+            return;
+        };
+
+        unsafe {
+            rt.SetDpi(dpi as f32, dpi as f32);
+            let _ = rt.Resize(&windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                width: w_px,
+                height: h_px,
+            });
+            rt.BeginDraw();
+        }
+
+        let pal = self.palette;
+        let f = &self.factories;
+        let density = self.core.preferences.lock().unwrap().ui_density;
+        let (tab_h, bar_h) = shell_metrics(density);
+        let hover = self.hover_pt;
+        let mut hits: Vec<HitZone> = Vec::new();
+        let mut tooltips: Vec<TooltipZone> = Vec::new();
+        let mut tab_rects: Vec<LogicalRect> = Vec::new();
+
+        // Background frame
+        fill_rect(&rt, LogicalRect::new(0.0, 0.0, w_dip, h_dip), pal.frame_bg);
+
+        // ---- Row 1: Tab Strip ----
+        let right_caption_w = 166.0_f32; // overflow + 3 window buttons
+        let add_controls_w = 34.0_f32;
+        let strip_max_w = (w_dip - right_caption_w - 8.0).max(120.0);
+        let avail_tabs_w = (strip_max_w - add_controls_w).max(60.0);
+        let tab_w = compute_tab_width(avail_tabs_w, self.tabs.len());
+        let total_tabs_w = tab_w * self.tabs.len() as f32;
+        let max_scroll = (total_tabs_w - avail_tabs_w).max(0.0);
+        self.tab_scroll_x = self.tab_scroll_x.clamp(0.0, max_scroll);
+
+        let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            a: 0.35,
+            ..pal.text_muted
+        };
+        let mut tx = 6.0 - self.tab_scroll_x;
+        unsafe {
+            rt.PushAxisAlignedClip(
+                &LogicalRect::new(6.0, 0.0, avail_tabs_w, tab_h).to_d2d(),
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+        for (i, t) in self.tabs.iter().enumerate() {
+            let tr = LogicalRect::new(tx, 5.0, tab_w - 2.0, tab_h - 5.0);
+            tab_rects.push(tr);
+            let is_active = self.active_tab_id.as_deref() == Some(t.entry.id.as_str());
+            let hovered = hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
+
+            if is_active {
+                fill_rounded(&rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), 8.0, pal.toolbar_bg);
+            } else if hovered {
+                fill_rounded(
+                    &rt,
+                    LogicalRect::new(tr.x + 1.0, tr.y + 1.0, (tr.w - 2.0).max(8.0), (tr.h - 5.0).max(16.0)),
+                    7.0,
+                    pal.tab_hover_bg,
+                );
+            } else if let Some(next_tab) = self.tabs.get(i + 1) {
+                let next_active = self.active_tab_id.as_deref() == Some(next_tab.entry.id.as_str());
+                let next_tr = LogicalRect::new(tx + tab_w, 5.0, tab_w - 2.0, tab_h - 5.0);
+                let next_hovered = hover.is_some_and(|(hx, hy)| next_tr.contains(hx, hy));
+                if !next_active && !next_hovered {
+                    let div_x = tr.x + tr.w + 0.5;
+                    let div_h = 16.0_f32;
+                    let div_y = tr.y + (tr.h - div_h) * 0.5;
+                    draw_line(&rt, div_x, div_y, div_x, div_y + div_h, 1.0, sep_col);
+                }
+            }
+
+            // Favicon or Globe
+            let fav_r = LogicalRect::new(tr.x + 9.0, tr.y + (tr.h - 15.0) * 0.5, 15.0, 15.0);
+            if let Some(bmp) = &t.favicon {
+                draw_bitmap_rect(&rt, bmp, fav_r);
+            } else {
+                draw_icon(f, &rt, IconKind::Globe, fav_r, 12.5, pal.text_muted);
+            }
+
+            // Compact Solid Role Badge
+            let badge_txt = if t.entry.is_ephemeral {
+                "Eph".to_string()
+            } else {
+                t.entry.profile_key.chars().take(6).collect()
+            };
+            let bw = (measure_text_width(&f.dwrite, &f.ui_10_bold, &badge_txt) + 8.0).clamp(24.0, 54.0);
+            let br = LogicalRect::new(tr.x + 28.0, tr.y + (tr.h - 15.0) * 0.5, bw, 15.0);
+            fill_rounded(&rt, br, 4.0, parse_hex_color(&t.entry.profile_color, pal.accent));
+            draw_text(&rt, &f.ui_10_bold, &badge_txt, br, d2d_rgb(255, 255, 255), TextAlign::Center);
+
+            // Title + status icons + Chrome-style close button
+            let show_close = is_active || hovered;
+            let close_r = LogicalRect::new(tr.x + tr.w - 22.0, tr.y + (tr.h - 16.0) * 0.5, 16.0, 16.0);
+            let mut right_edge = if show_close { close_r.x - 3.0 } else { tr.x + tr.w - 8.0 };
+            if t.entry.is_sleeping {
+                right_edge -= 14.0;
+                draw_icon(f, &rt, IconKind::Moon, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.text_muted);
+            }
+            if t.entry.is_playing_audio {
+                right_edge -= 14.0;
+                draw_icon(f, &rt, IconKind::Volume, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
+            }
+            if t.entry.is_pinned {
+                right_edge -= 14.0;
+                draw_icon(f, &rt, IconKind::Pin, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
+            }
+            let title_x = br.x + br.w + 6.0;
+            let title_w = (right_edge - title_x - 3.0).max(8.0);
+            let title_str = if t.entry.title.trim().is_empty() || t.entry.url == "about:blank" {
+                "Tab Baru"
+            } else {
+                t.entry.title.as_str()
+            };
+            let title_col = if t.entry.is_sleeping {
+                pal.text_muted
+            } else if show_close {
+                pal.text_main
+            } else {
+                windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    a: 0.85,
+                    ..pal.text_main
+                }
+            };
+            draw_text(&rt, &f.ui_tab, title_str, LogicalRect::new(title_x, tr.y, title_w, tr.h), title_col, TextAlign::Left);
+
+            if show_close {
+                if hover.is_some_and(|(hx, hy)| close_r.contains(hx, hy)) {
+                    fill_rounded(&rt, close_r, 8.0, pal.hover_overlay);
+                }
+                draw_icon(f, &rt, IconKind::Xmark, close_r, 9.5, pal.text_main);
+                hits.push(HitZone { rect: close_r, action: HitAction::TabClose(i), in_caption_bar: true });
+            }
+            hits.push(HitZone { rect: tr, action: HitAction::TabSelect(i), in_caption_bar: true });
+
+            tx += tab_w;
+        }
+        unsafe {
+            rt.PopAxisAlignedClip();
+        }
+
+        // '+' New Tab button glued right after last visible tab
+        let add_x = (6.0 + total_tabs_w - self.tab_scroll_x).min(6.0 + avail_tabs_w) + 4.0;
+        let new_tab_r = LogicalRect::new(add_x, (tab_h - 26.0) * 0.5 + 2.0, 26.0, 26.0);
+        if hover.is_some_and(|(hx, hy)| new_tab_r.contains(hx, hy)) {
+            fill_rounded(&rt, new_tab_r, 6.0, pal.hover_overlay);
+        }
+        draw_icon(f, &rt, IconKind::Plus, new_tab_r, 12.0, pal.text_main);
+        hits.push(HitZone { rect: new_tab_r, action: HitAction::NewTab, in_caption_bar: true });
+        tooltips.push(TooltipZone {
+            rect: new_tab_r,
+            key: "new_tab",
+            text: "Tab Baru (Ctrl+T)".into(),
+            warning_title: None,
+        });
+
+        // Overflow + Window Caption Buttons (Right)
+        let ovf_r = LogicalRect::new(w_dip - 166.0, (tab_h - 28.0) * 0.5, 28.0, 28.0);
+        let min_r = LogicalRect::new(w_dip - 132.0, 0.0, 44.0, tab_h);
+        let max_r = LogicalRect::new(w_dip - 88.0, 0.0, 44.0, tab_h);
+        let cls_r = LogicalRect::new(w_dip - 44.0, 0.0, 44.0, tab_h);
+
+        if hover.is_some_and(|(hx, hy)| ovf_r.contains(hx, hy)) {
+            fill_rounded(&rt, ovf_r, 6.0, pal.hover_overlay);
+        }
+        draw_icon(f, &rt, IconKind::ChevronDown, ovf_r, 11.0, pal.text_main);
+
+        if hover.is_some_and(|(hx, hy)| min_r.contains(hx, hy)) {
+            fill_rect(&rt, min_r, pal.hover_overlay);
+        }
+        draw_icon(f, &rt, IconKind::Minimize, min_r, 11.0, pal.text_main);
+
+        if hover.is_some_and(|(hx, hy)| max_r.contains(hx, hy)) {
+            fill_rect(&rt, max_r, pal.hover_overlay);
+        }
+        let max_ico = if unsafe { IsZoomed(self.hwnd).as_bool() } { IconKind::Restore } else { IconKind::Maximize };
+        draw_icon(f, &rt, max_ico, max_r, 11.0, pal.text_main);
+
+        if hover.is_some_and(|(hx, hy)| cls_r.contains(hx, hy)) {
+            fill_rect(&rt, cls_r, d2d_rgb(196, 43, 28));
+        }
+        draw_icon(f, &rt, IconKind::Xmark, cls_r, 12.0, pal.text_main);
+
+        hits.push(HitZone { rect: ovf_r, action: HitAction::OverflowTabs, in_caption_bar: true });
+        hits.push(HitZone { rect: min_r, action: HitAction::WinMin, in_caption_bar: true });
+        hits.push(HitZone { rect: max_r, action: HitAction::WinMax, in_caption_bar: true });
+        hits.push(HitZone { rect: cls_r, action: HitAction::WinClose, in_caption_bar: true });
+
+        // ---- Row 2: Navigation Toolbar + Omnibox ----
+        let bar_r = LogicalRect::new(0.0, tab_h, w_dip, bar_h);
+        fill_rect(&rt, bar_r, pal.toolbar_bg);
+        draw_line(&rt, 0.0, tab_h + bar_h, w_dip, tab_h + bar_h, 1.0, pal.border);
+
+        let (role_name, role_col) = self
+            .active_tab()
+            .map(|t| (t.entry.profile_key.clone(), parse_hex_color(&t.entry.profile_color, pal.accent)))
+            .unwrap_or_else(|| ("Role".into(), pal.accent));
+        let role_name_w = measure_text_width(&f.dwrite, &f.ui_11, &role_name);
+        let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
+        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update);
+        self.omnibox_rect = nav.omnibox_rect;
+
+        let is_loading = self.active_tab().is_some_and(|t| t.entry.is_loading);
+        let nav_btns = [
+            (nav.nav_xs[0], IconKind::ArrowLeft, HitAction::NavBack, self.active_tab().is_some_and(|t| t.entry.can_go_back), "nav_back", "Kembali"),
+            (nav.nav_xs[1], IconKind::ArrowRight, HitAction::NavFwd, self.active_tab().is_some_and(|t| t.entry.can_go_forward), "nav_fwd", "Maju"),
+            (nav.nav_xs[2], if is_loading { IconKind::Xmark } else { IconKind::Reload }, HitAction::NavReload, true, if is_loading { "nav_stop" } else { "nav_reload" }, if is_loading { "Hentikan Muat" } else { "Muat Ulang (F5)" }),
+            (nav.nav_xs[3], IconKind::House, HitAction::NavHome, true, "nav_home", "Beranda Profil"),
+        ];
+        for (nx, ico, act, enabled, tip_key, tip_text) in nav_btns {
+            let r = LogicalRect::new(nx, nav.nav_y, 28.0, 28.0);
+            if enabled && hover.is_some_and(|(hx, hy)| r.contains(hx, hy)) {
+                fill_rounded(&rt, r, 6.0, pal.hover_overlay);
+            }
+            let col = if enabled { pal.text_main } else { pal.text_muted };
+            draw_icon(f, &rt, ico, r, 15.5, col);
+            if enabled {
+                hits.push(HitZone { rect: r, action: act, in_caption_bar: false });
+            }
+            tooltips.push(TooltipZone {
+                rect: r,
+                key: tip_key,
+                text: tip_text.into(),
+                warning_title: None,
+            });
+        }
+
+        // Active Role Pill
+        let role_r = nav.role_rect;
+        fill_rounded(&rt, role_r, 8.0, role_col);
+        if nav.role_compact_icon_only {
+            draw_icon(f, &rt, IconKind::UserShield, role_r, 13.0, d2d_rgb(255, 255, 255));
+        } else {
+            draw_icon(f, &rt, IconKind::UserShield, LogicalRect::new(role_r.x + 6.0, role_r.y, 14.0, 24.0), 12.0, d2d_rgb(255, 255, 255));
+            draw_text(&rt, &f.ui_11, &role_name, LogicalRect::new(role_r.x + 22.0, role_r.y, (role_r.w - 28.0).max(8.0), 24.0), d2d_rgb(255, 255, 255), TextAlign::Left);
+        }
+        hits.push(HitZone { rect: role_r, action: HitAction::ActiveRolePill, in_caption_bar: false });
+        tooltips.push(TooltipZone {
+            rect: role_r,
+            key: "role_pill",
+            text: "Buka Tab di Profil Lain".into(),
+            warning_title: None,
+        });
+
+        // Omnibox background & focus border
+        fill_rounded(&rt, self.omnibox_rect, 8.0, pal.omnibox_bg);
+        let edit_focused = unsafe { GetFocus() == self.url_edit };
+        let omni_border = if edit_focused { pal.accent } else { pal.border };
+        draw_rounded(&rt, self.omnibox_rect, 8.0, 1.0, omni_border);
+
+        let (proto_ico, proto_col) = match self.active_tab() {
+            Some(t) if t.entry.has_cert_warning => (IconKind::Warning, pal.danger),
+            Some(t) if t.entry.url.starts_with("https://") => (IconKind::Lock, pal.ok),
+            _ => (IconKind::Compass, pal.text_muted),
+        };
+        draw_icon(
+            f,
+            &rt,
+            proto_ico,
+            LogicalRect::new(self.omnibox_rect.x + 6.0, self.omnibox_rect.y, 20.0, self.omnibox_rect.h),
+            13.5,
+            proto_col,
+        );
+
+        let go_r = LogicalRect::new(self.omnibox_rect.x + self.omnibox_rect.w - 26.0, self.omnibox_rect.y + 2.0, 24.0, 24.0);
+        if hover.is_some_and(|(hx, hy)| go_r.contains(hx, hy)) {
+            fill_rounded(&rt, go_r, 6.0, pal.hover_overlay);
+        }
+        draw_icon(f, &rt, IconKind::ArrowRight, go_r, 13.5, pal.text_main);
+        hits.push(HitZone { rect: go_r, action: HitAction::OmniboxGo, in_caption_bar: false });
+        tooltips.push(TooltipZone {
+            rect: go_r,
+            key: "omnibox_go",
+            text: "Buka Alamat".into(),
+            warning_title: None,
+        });
+
+        if let Some(t) = self.active_tab() {
+            if !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01 && self.omnibox_rect.w > 130.0 {
+                let zr = LogicalRect::new(go_r.x - 46.0, self.omnibox_rect.y + 4.0, 42.0, 20.0);
+                fill_rounded(&rt, zr, 6.0, pal.surface_bg);
+                draw_text(&rt, &f.ui_11, &format!("{}%", (t.entry.zoom_factor * 100.0).round()), zr, pal.text_main, TextAlign::Center);
+                hits.push(HitZone { rect: zr, action: HitAction::OmniboxZoom, in_caption_bar: false });
+                tooltips.push(TooltipZone {
+                    rect: zr,
+                    key: "omnibox_zoom",
+                    text: "Reset Zoom (Ctrl+0)".into(),
+                    warning_title: None,
+                });
+            }
+        }
+
+        // Right Toolbar Icons (always clamped inside window bounds)
+        if let (Some(ur), Some(up)) = (nav.update_rect, &self.update_result) {
+            fill_rounded(&rt, ur, 8.0, pal.surface_bg);
+            draw_rounded(&rt, ur, 8.0, 1.0, pal.ok);
+            draw_icon(f, &rt, IconKind::Update, LogicalRect::new(ur.x + 6.0, ur.y, 14.0, 24.0), 12.0, pal.ok);
+            let u_txt = self
+                .update_percent
+                .map(|p| format!("{p}%"))
+                .unwrap_or_else(|| format!("v{}", up.latest_version.as_deref().unwrap_or("")));
+            draw_text(&rt, &f.ui_11, &u_txt, LogicalRect::new(ur.x + 22.0, ur.y, ur.w - 26.0, 24.0), pal.ok, TextAlign::Left);
+            hits.push(HitZone { rect: ur, action: HitAction::UpdatePill, in_caption_bar: false });
+            tooltips.push(TooltipZone {
+                rect: ur,
+                key: "update_pill",
+                text: "Pembaruan Tersedia".into(),
+                warning_title: None,
+            });
+        }
+
+        let split_active = self.active_tab().is_some_and(|t| t.split.enabled);
+        let tool_btns = [
+            (IconKind::History, HitAction::ToggleDrawer(DrawerTab::History), self.drawer == Some(DrawerTab::History), "tool_history", "Riwayat Penelusuran (Ctrl+H)"),
+            (IconKind::Download, HitAction::ToggleDrawer(DrawerTab::Downloads), self.drawer == Some(DrawerTab::Downloads), "tool_downloads", "Unduhan"),
+            (IconKind::Layers, HitAction::ToggleDrawer(DrawerTab::Workspaces), self.drawer == Some(DrawerTab::Workspaces), "tool_workspaces", "Workspace Sesi"),
+            (IconKind::Users, HitAction::ToggleDrawer(DrawerTab::Profiles), self.drawer == Some(DrawerTab::Profiles), "tool_profiles", "Kelola Profil"),
+            (IconKind::Sliders, HitAction::ToggleDrawer(DrawerTab::Monitor), self.drawer == Some(DrawerTab::Monitor), "tool_monitor", "Monitor & Setelan"),
+            (IconKind::ResponsiveSplit, HitAction::ToggleResponsiveSplit, split_active, "tool_split", "Split Desktop & Mobile"),
+            (IconKind::Code, HitAction::DevTools, false, "tool_devtools", "Buka DevTools (F12)"),
+        ];
+        for (i, (ico, act, active, tip_key, tip_text)) in tool_btns.into_iter().enumerate() {
+            let r = nav.tool_rects[i];
+            if active || hover.is_some_and(|(hx, hy)| r.contains(hx, hy)) {
+                fill_rounded(&rt, r, 6.0, pal.hover_overlay);
+            }
+            let col = if active { pal.accent } else { pal.text_main };
+            draw_icon(f, &rt, ico, r, if r.w < 26.0 { 13.5 } else { 15.5 }, col);
+            hits.push(HitZone { rect: r, action: act, in_caption_bar: false });
+            tooltips.push(TooltipZone {
+                rect: r,
+                key: tip_key,
+                text: tip_text.into(),
+                warning_title: None,
+            });
+        }
+
+        // ---- Row 3: Find Bar ----
+        if self.find_open {
+            let fy = tab_h + bar_h;
+            fill_rect(&rt, LogicalRect::new(0.0, fy, w_dip, 38.0), pal.toolbar_bg);
+            draw_line(&rt, 0.0, fy + 38.0, w_dip, fy + 38.0, 1.0, pal.border);
+            let f_box = LogicalRect::new((w_dip - 308.0).max(8.0), fy + 4.0, 224.0, 30.0);
+            fill_rounded(&rt, f_box, 8.0, pal.omnibox_bg);
+            draw_rounded(&rt, f_box, 8.0, 1.0, pal.border);
+            let nxt = LogicalRect::new(f_box.x + f_box.w + 6.0, fy + 5.0, 46.0, 28.0);
+            let cls = LogicalRect::new(nxt.x + 50.0, fy + 5.0, 28.0, 28.0);
+            fill_rounded(&rt, nxt, 8.0, pal.surface_bg);
+            draw_rounded(&rt, nxt, 8.0, 1.0, pal.border);
+            draw_text(&rt, &f.ui_11, "Cari", nxt, pal.text_main, TextAlign::Center);
+            draw_icon(f, &rt, IconKind::Xmark, cls, 12.0, pal.text_main);
+            hits.push(HitZone { rect: nxt, action: HitAction::FindNext, in_caption_bar: false });
+            hits.push(HitZone { rect: cls, action: HitAction::FindClose, in_caption_bar: false });
+        }
+
+        // ---- Viewport overlays (split bar, sleeping, crashed, or clean Start Screen when blank) ----
+        if let Some(t) = self.active_tab() {
+            let mut vp = self.viewport_rect_dip;
+            if !t.entry.is_sleeping && t.entry.crash_kind.is_none() {
+                if let Some(sl) = self.active_split_layout(t) {
+                    let sbr = compute_split_bar_rects(sl.bar);
+                    if sbr.sync_click_btn.w > 0.0 {
+                        tooltips.push(TooltipZone {
+                            rect: sbr.sync_click_btn,
+                            key: "sync_click",
+                            text: "Meniru klik ke pane kedua berisiko memicu double POST, double upload file, atau popup ganda.".into(),
+                            warning_title: Some("Peringatan Sync Click"),
+                        });
+                    }
+                    fill_rect(&rt, sbr.bar, pal.toolbar_bg);
+                    draw_line(&rt, sbr.bar.x, sbr.bar.y + sbr.bar.h, sbr.bar.x + sbr.bar.w, sbr.bar.y + sbr.bar.h, 1.0, pal.border);
+
+                    if let Some(lbl) = sbr.desktop_lbl {
+                        draw_text(&rt, &f.ui_11, "Desktop", lbl, pal.text_muted, TextAlign::Left);
+                    }
+                    let d_hov = hover.is_some_and(|(hx, hy)| sbr.desktop_btn.contains(hx, hy));
+                    fill_rounded(&rt, sbr.desktop_btn, 6.0, if d_hov { pal.hover_overlay } else { pal.surface_bg });
+                    draw_rounded(&rt, sbr.desktop_btn, 6.0, 1.0, pal.border);
+                    let d_txt = format!("{} - {}%", t.split.desktop_preset.label(), (sl.desktop_zoom * 100.0).round());
+                    draw_text(&rt, &f.ui_11, &d_txt, sbr.desktop_btn, pal.text_main, TextAlign::Center);
+                    hits.push(HitZone { rect: sbr.desktop_btn, action: HitAction::SplitCycleDesktop, in_caption_bar: false });
+
+                    for (cb_rect, checked, label, act) in [
+                        (sbr.sync_scroll_btn, t.split.sync_scroll, "Sync Scroll", HitAction::SplitToggleSyncScroll),
+                        (sbr.sync_input_btn, t.split.sync_input, "Sync Input", HitAction::SplitToggleSyncInput),
+                        (sbr.sync_click_btn, t.split.sync_click, "Sync Click", HitAction::SplitToggleSyncClick),
+                        (sbr.mobile_ua_btn, t.split.mobile_ua, "Mobile UA", HitAction::SplitToggleMobileUa),
+                    ] {
+                        if cb_rect.w <= 0.0 {
+                            continue;
+                        }
+                        if hover.is_some_and(|(hx, hy)| cb_rect.contains(hx, hy)) {
+                            fill_rounded(&rt, cb_rect, 6.0, pal.hover_overlay);
+                        }
+                        let box_r = LogicalRect::new(cb_rect.x + 4.0, cb_rect.y + 5.0, 14.0, 14.0);
+                        if checked {
+                            fill_rounded(&rt, box_r, 4.0, pal.accent);
+                            draw_icon(f, &rt, IconKind::Check, box_r, 11.0, d2d_rgb(17, 24, 39));
+                        } else {
+                            fill_rounded(&rt, box_r, 4.0, pal.omnibox_bg);
+                            draw_rounded(&rt, box_r, 4.0, 1.0, pal.border);
+                        }
+                        let lbl_r = LogicalRect::new(box_r.x + 18.0, cb_rect.y, (cb_rect.w - 22.0).max(0.0), cb_rect.h);
+                        draw_text(&rt, &f.ui_11, label, lbl_r, pal.text_main, TextAlign::Left);
+                        hits.push(HitZone { rect: cb_rect, action: act, in_caption_bar: false });
+                    }
+
+                    if let Some(lbl) = sbr.mobile_lbl {
+                        draw_text(&rt, &f.ui_11, "Mobile", lbl, pal.text_muted, TextAlign::Right);
+                    }
+                    let m_hov = hover.is_some_and(|(hx, hy)| sbr.mobile_btn.contains(hx, hy));
+                    fill_rounded(&rt, sbr.mobile_btn, 6.0, if m_hov { pal.hover_overlay } else { pal.surface_bg });
+                    draw_rounded(&rt, sbr.mobile_btn, 6.0, 1.0, pal.border);
+                    draw_text(&rt, &f.ui_11, t.split.mobile_preset.label(), sbr.mobile_btn, pal.text_main, TextAlign::Center);
+                    hits.push(HitZone { rect: sbr.mobile_btn, action: HitAction::SplitCycleMobile, in_caption_bar: false });
+
+                    if hover.is_some_and(|(hx, hy)| sbr.close_btn.contains(hx, hy)) {
+                        fill_rounded(&rt, sbr.close_btn, 6.0, pal.hover_overlay);
+                    }
+                    draw_icon(f, &rt, IconKind::Xmark, sbr.close_btn, 12.0, pal.text_main);
+                    hits.push(HitZone { rect: sbr.close_btn, action: HitAction::SplitClose, in_caption_bar: false });
+
+                    if !is_blank_url(&t.entry.url) {
+                        draw_split_device_frames(&rt, &pal, &sl);
+                    } else {
+                        vp = LogicalRect::new(vp.x, sbr.bar.y + sbr.bar.h, vp.w, (vp.h - sbr.bar.h).max(40.0));
+                    }
+                }
+            }
+            if t.entry.is_sleeping {
+                fill_rect(&rt, vp, pal.frame_bg);
+                let cx = vp.x + vp.w * 0.5;
+                let cy = vp.y + vp.h * 0.5 - 30.0;
+                draw_icon(f, &rt, IconKind::Moon, LogicalRect::new(cx - 24.0, cy - 36.0, 48.0, 36.0), 28.0, pal.text_muted);
+                draw_text(&rt, &f.ui_14_bold, "Tab dalam mode Sleep", LogicalRect::new(cx - 160.0, cy + 8.0, 320.0, 24.0), pal.text_main, TextAlign::Center);
+                let wake_r = LogicalRect::new(cx - 64.0, cy + 44.0, 128.0, 32.0);
+                fill_rounded(&rt, wake_r, 8.0, pal.accent);
+                draw_text(&rt, &f.ui_12_bold, "Bangunkan Tab", wake_r, d2d_rgb(17, 24, 39), TextAlign::Center);
+                hits.push(HitZone { rect: wake_r, action: HitAction::WakeTab, in_caption_bar: false });
+            } else if let Some(kind) = &t.entry.crash_kind {
+                fill_rect(&rt, vp, pal.frame_bg);
+                let cx = vp.x + vp.w * 0.5;
+                let cy = vp.y + vp.h * 0.5 - 30.0;
+                draw_icon(f, &rt, IconKind::Warning, LogicalRect::new(cx - 24.0, cy - 36.0, 48.0, 36.0), 28.0, pal.warn);
+                draw_text(&rt, &f.ui_14_bold, "Halaman berhenti merespons", LogicalRect::new(cx - 180.0, cy + 8.0, 360.0, 24.0), pal.text_main, TextAlign::Center);
+                draw_text(&rt, &f.ui_11, &format!("{kind:?}"), LogicalRect::new(cx - 180.0, cy + 32.0, 360.0, 20.0), pal.text_muted, TextAlign::Center);
+                let rec_r = LogicalRect::new(cx - 64.0, cy + 60.0, 128.0, 32.0);
+                fill_rounded(&rt, rec_r, 8.0, pal.accent);
+                draw_text(&rt, &f.ui_12_bold, "Pulihkan Tab", rec_r, d2d_rgb(17, 24, 39), TextAlign::Center);
+                hits.push(HitZone { rect: rec_r, action: HitAction::RecoverTab, in_caption_bar: false });
+            } else if is_blank_url(&t.entry.url) {
+                fill_rect(&rt, vp, pal.toolbar_bg);
+                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                let profiles = sync_profiles_store(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    def.as_deref(),
+                );
+                let active_prof_id = t.entry.profile_id.clone();
+                let active_is_eph = t.entry.is_ephemeral;
+                let active_name = t.entry.profile_key.clone();
+
+                let cw = (vp.w - 40.0).clamp(240.0, 580.0);
+                let cx = vp.x + vp.w * 0.5;
+                let cols = if cw >= 480.0 { 3 } else if cw >= 320.0 { 2 } else { 1 };
+                let shown_profiles = profiles.len().min(9);
+                let grid_rows = shown_profiles.div_ceil(cols).max(1);
+                let total_h = 200.0 + grid_rows as f32 * 52.0;
+                let top_y = (vp.y + (vp.h - total_h) * 0.4).max(vp.y + 20.0);
+
+                if self.app_icon.borrow().is_none() {
+                    *self.app_icon.borrow_mut() = decode_png_bitmap(f, &rt, APP_ICON_PNG);
+                }
+                if let Some(icon_bmp) = &*self.app_icon.borrow() {
+                    draw_bitmap_rect(&rt, icon_bmp, LogicalRect::new(cx - 28.0, top_y, 56.0, 56.0));
+                }
+                draw_text(
+                    &rt,
+                    &f.ui_20_bold,
+                    "Browserin",
+                    LogicalRect::new(cx - 140.0, top_y + 62.0, 280.0, 28.0),
+                    pal.text_main,
+                    TextAlign::Center,
+                );
+                let role_meta = if active_is_eph {
+                    "Mode Ephemeral | Sesi sementara".to_string()
+                } else {
+                    format!("Profil aktif: {active_name} | Sesi terisolasi")
+                };
+                draw_text(
+                    &rt,
+                    &f.ui_12,
+                    &role_meta,
+                    LogicalRect::new(cx - cw * 0.5, top_y + 92.0, cw, 20.0),
+                    pal.text_muted,
+                    TextAlign::Center,
+                );
+
+                // Quick actions row (<= 3 words each)
+                let gap = 8.0_f32;
+                let btn_w = ((cw - gap * 2.0) / 3.0).clamp(84.0, 134.0);
+                let row_w = btn_w * 3.0 + gap * 2.0;
+                let btn_x0 = cx - row_w * 0.5;
+                let btn_y = top_y + 124.0;
+                let actions = [
+                    ("Fokus Omnibox", true, HitAction::FocusOmnibox),
+                    ("Tab Ephemeral", false, HitAction::OpenTabInProfile { profile_id: "ephemeral".into(), is_ephemeral: true }),
+                    ("Buat Profil", false, HitAction::OpenCreateProfileModal),
+                ];
+                for (bi, (label, primary, act)) in actions.into_iter().enumerate() {
+                    let br = LogicalRect::new(btn_x0 + bi as f32 * (btn_w + gap), btn_y, btn_w, 32.0);
+                    let hov = hover.is_some_and(|(hx, hy)| br.contains(hx, hy));
+                    if primary {
+                        fill_rounded(&rt, br, 8.0, pal.accent);
+                        if hov {
+                            fill_rounded(&rt, br, 8.0, pal.hover_overlay);
+                        }
+                        let fg = if pal.is_dark { d2d_rgb(17, 24, 39) } else { d2d_rgb(255, 255, 255) };
+                        draw_text(&rt, &f.ui_12_bold, label, br, fg, TextAlign::Center);
+                    } else {
+                        fill_rounded(&rt, br, 8.0, if hov { pal.hover_overlay } else { pal.surface_bg });
+                        draw_rounded(&rt, br, 8.0, 1.0, pal.border);
+                        draw_text(&rt, &f.ui_12, label, br, pal.text_main, TextAlign::Center);
+                    }
+                    hits.push(HitZone { rect: br, action: act, in_caption_bar: false });
+                }
+
+                // Real Profile Picker Grid
+                let grid_top = btn_y + 46.0;
+                draw_text(
+                    &rt,
+                    &f.ui_11,
+                    "Pilih Profil",
+                    LogicalRect::new(cx - cw * 0.5, grid_top, cw, 18.0),
+                    pal.text_muted,
+                    TextAlign::Center,
+                );
+                let cell_gap = 10.0_f32;
+                let cell_w = (cw - cell_gap * (cols as f32 - 1.0)) / cols as f32;
+                let grid_y0 = grid_top + 24.0;
+                for (pi, prof) in profiles.into_iter().take(shown_profiles).enumerate() {
+                    let row = pi / cols;
+                    let col = pi % cols;
+                    let cr = LogicalRect::new(
+                        cx - cw * 0.5 + col as f32 * (cell_w + cell_gap),
+                        grid_y0 + row as f32 * 52.0,
+                        cell_w,
+                        42.0,
+                    );
+                    if cr.y + cr.h > vp.y + vp.h - 8.0 {
+                        break;
+                    }
+                    let is_cur = !active_is_eph && prof.id == active_prof_id;
+                    let hov = hover.is_some_and(|(hx, hy)| cr.contains(hx, hy));
+                    let pcol = parse_hex_color(&prof.color, pal.accent);
+                    fill_rounded(&rt, cr, 10.0, if hov { pal.hover_overlay } else { pal.surface_bg });
+                    draw_rounded(&rt, cr, 10.0, if is_cur { 1.5 } else { 1.0 }, if is_cur { pcol } else { pal.border });
+                    fill_rounded(&rt, LogicalRect::new(cr.x + 12.0, cr.y + 16.0, 10.0, 10.0), 5.0, pcol);
+                    let tag = if is_cur { "Aktif" } else { "Buka Tab" };
+                    let tag_w = if cell_w >= 148.0 { 56.0 } else { 0.0 };
+                    draw_text(
+                        &rt,
+                        &f.ui_12_bold,
+                        &prof.name,
+                        LogicalRect::new(cr.x + 28.0, cr.y, (cr.w - 36.0 - tag_w).max(30.0), cr.h),
+                        pal.text_main,
+                        TextAlign::Left,
+                    );
+                    if tag_w > 0.0 {
+                        draw_text(
+                            &rt,
+                            &f.ui_10_bold,
+                            tag,
+                            LogicalRect::new(cr.x + cr.w - tag_w - 8.0, cr.y, tag_w, cr.h),
+                            if is_cur { pcol } else { pal.text_muted },
+                            TextAlign::Right,
+                        );
+                    }
+                    let action = if is_cur {
+                        HitAction::FocusOmnibox
+                    } else {
+                        HitAction::OpenTabInProfile { profile_id: prof.id, is_ephemeral: false }
+                    };
+                    hits.push(HitZone { rect: cr, action, in_caption_bar: false });
+                }
+            }
+        }
+
+        self.hits = hits;
+        self.tooltips = tooltips;
+        self.tab_rects = tab_rects;
+
+        unsafe {
+            if rt.EndDraw(None, None).is_err() {
+                *self.rt.borrow_mut() = None;
+                *self.app_icon.borrow_mut() = None;
+            }
+        }
+    }
+
+    fn hit_at(&self, px: f32, py: f32) -> Option<HitAction> {
+        self.hits.iter().find(|h| h.rect.contains(px, py)).map(|h| h.action.clone())
+    }
+
+    fn reload_history_rows(&mut self) {
+        let Some(t) = self.active_tab() else {
+            self.history_rows.clear();
+            return;
+        };
+        if t.entry.is_ephemeral {
+            self.history_rows.clear();
+            return;
+        }
+        self.history_rows = self.core.history.list(
+            &t.entry.profile_id,
+            &self.history_filter,
+            0,
+            200,
+            unix_now_ms(),
+        );
+    }
+
+    fn refresh_suggestions(&mut self) {
+        let Some(t) = self.active_tab() else {
+            return;
+        };
+        let hist = if t.entry.is_ephemeral {
+            Vec::new()
+        } else {
+            self.core.history.search(&t.entry.profile_id, &self.typed_query, 7, unix_now_ms())
+        };
+        self.suggestions = build_suggestions(&self.typed_query, hist);
+        self.suggest_sel = -1;
+        if self.suggestions.is_empty() {
+            self.popup.hide();
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let mut pt = POINT {
+            x: dip_to_px(self.omnibox_rect.x, dpi),
+            y: dip_to_px(self.omnibox_rect.y + self.omnibox_rect.h + 2.0, dpi),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        self.popup
+            .show_suggestions(pt.x, pt.y, self.omnibox_rect.w, self.suggestions.clone(), -1);
+    }
+
+    fn show_role_picker_menu(&mut self) {
+        if self.popup.is_visible() && matches!(self.menu_ctx, Some(MenuContext::RolePicker(_))) {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let profiles = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        );
+        let mut rows = Vec::new();
+        let mut ctx = Vec::new();
+        for p in profiles {
+            let id = format!("role:{}", p.id);
+            ctx.push((id.clone(), p.id.clone(), false));
+            rows.push(MenuRow {
+                id,
+                label: p.name,
+                badge_color: Some(p.color),
+                is_separator: false,
+            });
+        }
+        rows.push(MenuRow {
+            id: "sep".into(),
+            label: "".into(),
+            badge_color: None,
+            is_separator: true,
+        });
+        rows.push(MenuRow {
+            id: "eph".into(),
+            label: "Tab Ephemeral Baru".into(),
+            badge_color: Some(EPHEMERAL_BADGE_COLOR.into()),
+            is_separator: false,
+        });
+        rows.push(MenuRow {
+            id: "create".into(),
+            label: "Buat Profil".into(),
+            badge_color: None,
+            is_separator: false,
+        });
+        self.menu_ctx = Some(MenuContext::RolePicker(ctx));
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let mut pt = POINT {
+            x: dip_to_px(132.0, dpi),
+            y: dip_to_px(72.0, dpi),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        self.popup.show_menu(pt.x, pt.y, 210.0, rows);
+    }
+
+    fn show_overflow_menu(&mut self) {
+        if self.popup.is_visible() && matches!(self.menu_ctx, Some(MenuContext::TabOverflow)) {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let mut rows = Vec::new();
+        for t in &self.tabs {
+            let title = if t.entry.title.trim().is_empty() { &t.entry.url } else { &t.entry.title };
+            rows.push(MenuRow {
+                id: format!("ovf:{}", t.entry.id),
+                label: format!("[{}] {}", t.entry.profile_key, title),
+                badge_color: Some(t.entry.profile_color.clone()),
+                is_separator: false,
+            });
+        }
+        self.menu_ctx = Some(MenuContext::TabOverflow);
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let w_dip = px_to_dip(rc.right - rc.left, dpi);
+        let mut pt = POINT {
+            x: dip_to_px((w_dip - 260.0).max(20.0), dpi),
+            y: dip_to_px(38.0, dpi),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        self.popup.show_menu(pt.x, pt.y, 250.0, rows);
+    }
+
+    fn show_tab_context_menu(&mut self, tab_id: String, screen_pt: POINT) {
+        let pinned = self
+            .tabs
+            .iter()
+            .find(|t| t.entry.id == tab_id)
+            .is_some_and(|t| t.entry.is_pinned);
+        let rows = vec![
+            MenuRow {
+                id: "ctx:pin".into(),
+                label: if pinned { "Lepas Sematan" } else { "Sematkan Tab" }.into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "ctx:sleep".into(),
+                label: "Sleep Tab".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "ctx:close".into(),
+                label: "Tutup Tab".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "ctx:others".into(),
+                label: "Tutup Lainnya".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+        ];
+        self.menu_ctx = Some(MenuContext::TabContext(tab_id));
+        self.popup.show_menu(screen_pt.x, screen_pt.y, 170.0, rows);
+    }
+
+    fn show_devtools_picker_menu(&mut self, tab_id: String) {
+        if self.popup.is_visible()
+            && matches!(&self.menu_ctx, Some(MenuContext::DevToolsPicker(cur)) if cur == &tab_id)
+        {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let rows = vec![
+            MenuRow {
+                id: "dt:desktop".into(),
+                label: "DevTools Desktop".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "dt:mobile".into(),
+                label: "DevTools Mobile".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "dt:both".into(),
+                label: "Buka Keduanya".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+        ];
+        self.menu_ctx = Some(MenuContext::DevToolsPicker(tab_id));
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
+        let density = self.core.preferences.lock().unwrap().ui_density;
+        let (tab_h, bar_h) = shell_metrics(density);
+        let mut pt = POINT {
+            x: dip_to_px((w_dip - 188.0).max(12.0), dpi),
+            y: dip_to_px(tab_h + bar_h + 2.0, dpi),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        self.popup.show_menu(pt.x, pt.y, 178.0, rows);
+    }
+
+    fn show_profile_actions_menu(&mut self, pid: String, screen_x: i32, screen_y: i32) {
+        if self.popup.is_visible()
+            && matches!(&self.menu_ctx, Some(MenuContext::ProfileActions(cur)) if cur == &pid)
+        {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let is_default = find_profile_record(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            &pid,
+        )
+        .is_some_and(|r| r.is_default);
+        let rows = vec![
+            MenuRow {
+                id: "pa:open".into(),
+                label: "Tab Baru".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "pa:edit".into(),
+                label: "Edit Profil".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "pa:dns".into(),
+                label: "Atur DNS".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "pa:default".into(),
+                label: if is_default { "Hapus Default" } else { "Set Profil Default" }.into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "pa:export".into(),
+                label: "Ekspor Zip".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "pa:clear".into(),
+                label: "Bersihkan Data".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "sep".into(),
+                label: String::new(),
+                badge_color: None,
+                is_separator: true,
+            },
+            MenuRow {
+                id: "pa:delete".into(),
+                label: "Hapus Profil".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+        ];
+        self.menu_ctx = Some(MenuContext::ProfileActions(pid));
+        self.popup.show_menu(screen_x, screen_y, 190.0, rows);
+    }
+
+    fn handle_action(&mut self, action: HitAction) {
+        match action {
+            HitAction::TabSelect(i) => {
+                if let Some(t) = self.tabs.get(i) {
+                    let id = t.entry.id.clone();
+                    self.activate_tab_by_id(&id);
+                }
+            }
+            HitAction::TabClose(i) => {
+                if let Some(t) = self.tabs.get(i) {
+                    let id = t.entry.id.clone();
+                    self.close_tab_by_id(&id);
+                }
+            }
+            HitAction::NewTab => {
+                if let Some(t) = self.active_tab() {
+                    let key = if t.entry.is_ephemeral { "ephemeral".into() } else { t.entry.profile_id.clone() };
+                    let eph = t.entry.is_ephemeral;
+                    self.open_tab(key, eph, None);
+                }
+            }
+            HitAction::ActiveRolePill => self.show_role_picker_menu(),
+            HitAction::OverflowTabs => self.show_overflow_menu(),
+            HitAction::WinMin => { self.pending_win_cmd = Some(PendingWinCmd::Minimize); },
+            HitAction::WinMax => { self.pending_win_cmd = Some(PendingWinCmd::ToggleMaximize); },
+            HitAction::WinClose => { self.pending_win_cmd = Some(PendingWinCmd::Close); },
+            HitAction::NavBack => {
+                if let Some(id) = &self.active_tab_id {
+                    if let Some(c) = self.controllers.borrow().get(id) { c.go_back(); }
+                }
+            }
+            HitAction::NavFwd => {
+                if let Some(id) = &self.active_tab_id {
+                    if let Some(c) = self.controllers.borrow().get(id) { c.go_forward(); }
+                }
+            }
+            HitAction::NavReload => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    let info = self.tabs.iter().find(|t| t.entry.id == id).map(|t| {
+                        (
+                            t.entry.is_loading,
+                            t.entry.is_ephemeral,
+                            t.entry.profile_id.clone(),
+                            t.split.enabled,
+                        )
+                    });
+                    if let Some((loading, is_eph, pid, split_on)) = info {
+                        let ctrls = self.controllers.borrow();
+                        if loading {
+                            if let Some(c) = ctrls.get(&id) {
+                                c.stop();
+                            }
+                            if split_on {
+                                if let Some(mc) = ctrls.get(&mobile_ctrl_key(&id)) {
+                                    mc.stop();
+                                }
+                            }
+                        } else if !is_eph && self.pending_dns_profiles.contains(&pid) {
+                            drop(ctrls);
+                            self.flush_pending_dns_and_spawn(&pid, &id);
+                        } else {
+                            if let Some(c) = ctrls.get(&id) {
+                                c.reload();
+                            }
+                            if split_on {
+                                if let Some(mc) = ctrls.get(&mobile_ctrl_key(&id)) {
+                                    mc.reload();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HitAction::NavHome => {
+                let target = self
+                    .active_tab()
+                    .filter(|t| !t.entry.is_ephemeral)
+                    .and_then(|t| {
+                        find_profile_record(
+                            &self.core.profiles_dir,
+                            &self.core.profiles_store_path,
+                            &self.core.profile_names_path,
+                            &t.entry.profile_id,
+                        )
+                    })
+                    .and_then(|r| r.default_url)
+                    .unwrap_or_else(|| "about:blank".to_string());
+                self.navigate_active(&target);
+            }
+            HitAction::OmniboxZoom => self.adjust_active_zoom(None),
+            HitAction::OmniboxGo => {
+                let text = get_edit_text(self.url_edit);
+                self.navigate_active(&text);
+            }
+            HitAction::UpdatePill => {
+                self.monitor_subtab = MonitorSubTab::Info;
+                self.toggle_drawer(DrawerTab::Monitor);
+            }
+            HitAction::ToggleDrawer(dt) => self.toggle_drawer(dt),
+            HitAction::ToggleResponsiveSplit => {
+                let cur = self.active_tab().is_some_and(|t| t.split.enabled);
+                self.set_active_split_enabled(!cur);
+            }
+            HitAction::SplitCycleDesktop => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.split.desktop_preset = t.split.desktop_preset.cycle();
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::SplitCycleMobile => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.split.mobile_preset = t.split.mobile_preset.cycle();
+                    t.last_mobile_emulation = None;
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::SplitToggleSyncScroll => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.split.sync_scroll = !t.split.sync_scroll;
+                }
+                self.repaint();
+            }
+            HitAction::SplitToggleSyncInput => {
+                if let Some(t) = self.active_tab_mut() {
+                    t.split.sync_input = !t.split.sync_input;
+                }
+                self.repaint();
+            }
+            HitAction::SplitToggleSyncClick => {
+                self.tooltip_key = None;
+                self.popup.hide();
+                let mut ask_id = None;
+                if let Some(t) = self.active_tab_mut() {
+                    if t.split.sync_click {
+                        t.split.sync_click = false;
+                    } else {
+                        ask_id = Some(t.entry.id.clone());
+                    }
+                }
+                if let Some(tid) = ask_id {
+                    self.pending_modal = Some(PendingModal::ConfirmSyncClick(tid));
+                }
+                self.repaint();
+            }
+            HitAction::SplitToggleMobileUa => {
+                let mut reload_mobile_key = None;
+                if let Some(t) = self.active_tab_mut() {
+                    t.split.mobile_ua = !t.split.mobile_ua;
+                    t.last_mobile_emulation = None;
+                    if t.split.enabled {
+                        reload_mobile_key = Some(mobile_ctrl_key(&t.entry.id));
+                    }
+                }
+                self.layout_children();
+                if let Some(mkey) = reload_mobile_key {
+                    if let Some(mc) = self.controllers.borrow().get(&mkey) {
+                        mc.reload();
+                    }
+                }
+                self.repaint();
+            }
+            HitAction::SplitClose => self.set_active_split_enabled(false),
+            HitAction::DevTools => {
+                if let Some(t) = self.active_tab() {
+                    let id = t.entry.id.clone();
+                    if t.split.enabled && !is_blank_url(&t.entry.url) {
+                        self.show_devtools_picker_menu(id);
+                    } else if let Some(c) = self.controllers.borrow().get(&id) {
+                        c.open_devtools();
+                    }
+                }
+            }
+            HitAction::FindNext => {
+                let q = get_edit_text(self.find_edit);
+                if let Some(id) = &self.active_tab_id {
+                    if let Some(c) = self.controllers.borrow().get(id) { c.find_in_page(&q); }
+                }
+            }
+            HitAction::FindClose => {
+                self.find_open = false;
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::WakeTab | HitAction::RecoverTab => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    let pending_pid = self
+                        .tabs
+                        .iter()
+                        .find(|x| x.entry.id == id)
+                        .filter(|x| !x.entry.is_ephemeral && self.pending_dns_profiles.contains(&x.entry.profile_id))
+                        .map(|x| x.entry.profile_id.clone());
+                    if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == id) {
+                        t.entry.crash_kind = None;
+                        t.entry.is_sleeping = false;
+                    }
+                    if let Some(pid) = pending_pid {
+                        self.flush_pending_dns_and_spawn(&pid, &id);
+                        return;
+                    }
+                    if !self.controllers.borrow().contains_key(&id) {
+                        self.spawn_webview_for(&id);
+                    } else {
+                        let split_on = self
+                            .tabs
+                            .iter()
+                            .find(|x| x.entry.id == id)
+                            .is_some_and(|x| x.split.enabled && !is_blank_url(&x.entry.url));
+                        if let Some(c) = self.controllers.borrow().get(&id) {
+                            c.resume();
+                            c.reload();
+                        }
+                        if split_on {
+                            let mkey = mobile_ctrl_key(&id);
+                            if let Some(mc) = self.controllers.borrow().get(&mkey) {
+                                mc.resume();
+                                mc.reload();
+                            } else {
+                                self.spawn_mobile_webview_for(&id);
+                            }
+                        }
+                    }
+                    self.layout_children();
+                    self.repaint();
+                }
+            }
+            HitAction::FocusOmnibox => unsafe {
+                let _ = SetFocus(Some(self.url_edit));
+                SendMessageW(self.url_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
+            },
+            HitAction::OpenTabInProfile { profile_id, is_ephemeral } => {
+                self.open_tab(profile_id, is_ephemeral, None);
+            }
+            HitAction::OpenCreateProfileModal => {
+                self.pending_modal = Some(PendingModal::CreateProfile);
+            }
+        }
+    }
+
+    fn target_monitor_profile_id(&self) -> Option<String> {
+        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let list = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        );
+        self.monitor_dns_profile_id
+            .clone()
+            .filter(|pid| list.iter().any(|p| &p.id == pid))
+            .or_else(|| {
+                self.active_tab()
+                    .filter(|t| !t.entry.is_ephemeral)
+                    .map(|t| t.entry.profile_id.clone())
+            })
+            .or_else(|| list.iter().find(|p| p.is_default).map(|p| p.id.clone()))
+            .or_else(|| list.first().map(|p| p.id.clone()))
+    }
+
+    fn toggle_drawer(&mut self, dt: DrawerTab) {
+        if self.drawer == Some(dt) {
+            self.drawer = None;
+            self.drawer_win.hide();
+        } else {
+            self.drawer = Some(dt);
+            self.history_filter.clear();
+            if dt == DrawerTab::History {
+                self.reload_history_rows();
+            }
+            self.sync_drawer(true);
+        }
+        self.repaint();
+    }
+
+    fn handle_drawer_action(&mut self, da: DrawerAction) {
+        match da {
+            DrawerAction::Close => {
+                self.drawer = None;
+                self.drawer_win.hide();
+                self.repaint();
+            }
+            DrawerAction::SelectMonitorTab(sub) => {
+                self.monitor_subtab = sub;
+                self.revealed_password_id = None;
+                self.sync_drawer(true);
+            }
+            DrawerAction::ClearHistory => {
+                if let Some(t) = self.active_tab() {
+                    if !t.entry.is_ephemeral {
+                        self.pending_modal = Some(PendingModal::ClearHistory {
+                            profile_id: t.entry.profile_id.clone(),
+                            profile_name: t.entry.profile_key.clone(),
+                        });
+                    }
+                }
+            }
+            DrawerAction::HistoryOpen(url) => self.navigate_active(&url),
+            DrawerAction::HistoryDelete(url) => {
+                if let Some(t) = self.active_tab() {
+                    self.core.history.delete(&t.entry.profile_id, &url, unix_now_ms());
+                    self.reload_history_rows();
+                    self.sync_drawer(false);
+                }
+            }
+            DrawerAction::CreateProfile => {
+                self.pending_modal = Some(PendingModal::CreateProfile);
+            }
+            DrawerAction::ImportProfile => {
+                self.pending_modal = Some(PendingModal::ImportProfile);
+            }
+            DrawerAction::ProfileMenu(_) => {}
+            DrawerAction::DownloadOpen(path) => {
+                let w = HSTRING::from(path);
+                unsafe { let _ = ShellExecuteW(None, w!("open"), &w, None, None, SW_SHOWNORMAL); }
+            }
+            DrawerAction::DownloadReveal(path) => {
+                let _ = roletab_core::downloads::reveal_in_explorer(&PathBuf::from(path));
+            }
+            DrawerAction::DownloadsPickFolder => {
+                self.pending_modal = Some(PendingModal::PickDownloadsDir);
+            }
+            DrawerAction::DownloadsResetFolder => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.downloads_dir = None;
+                    p.group_downloads_by_profile = false;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::WorkspaceCreate => {
+                let name = self.drawer_win.read_edit_text();
+                let entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
+                let specs = specs_from_open_tabs(&entries);
+                if create_workspace_preset(&self.core.workspaces_path, &name, specs, None).is_ok() {
+                    self.drawer_win.clear_edit();
+                    self.sync_drawer(false);
+                }
+            }
+            DrawerAction::WorkspaceLaunch(ws_id) => {
+                if let Some(ws) = load_workspaces(&self.core.workspaces_path).into_iter().find(|w| w.id == ws_id) {
+                    for s in ws.tabs {
+                        let key = if s.is_ephemeral { "ephemeral".into() } else { s.profile_id };
+                        self.open_tab(key, s.is_ephemeral, Some(&s.url));
+                    }
+                }
+            }
+            DrawerAction::WorkspaceDelete(ws_id) => {
+                let _ = delete_workspace_preset(&self.core.workspaces_path, &ws_id);
+                self.sync_drawer(false);
+            }
+            DrawerAction::TabSleep(tid) => {
+                self.sleep_tab(&tid);
+                self.sync_drawer(false);
+            }
+            DrawerAction::CycleTheme => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.cycle_theme();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    self.palette = palette_for(&p.theme, p.accent_color.as_deref());
+                }
+                self.apply_theme_to_controls();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::CycleDensity => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.cycle_density();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            DrawerAction::CycleSleepMinutes => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.cycle_sleep_idle_minutes();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::ToggleSaveHistory => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.save_history = !p.save_history;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::CycleHistoryRetention => {
+                let next = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    let val = p.cycle_history_retention_days();
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    val
+                };
+                self.core.history.set_retention_days(u64::from(next), unix_now_ms());
+                self.reload_history_rows();
+                self.sync_drawer(false);
+            }
+            DrawerAction::ToggleSavePasswords => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.save_passwords = !p.save_passwords;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::MonitorCycleProfile => {
+                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                let list = sync_profiles_store(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    def.as_deref(),
+                );
+                if !list.is_empty() {
+                    let cur = self.monitor_dns_profile_id.as_deref();
+                    let next_idx = cur
+                        .and_then(|cid| list.iter().position(|p| p.id == cid))
+                        .map(|i| (i + 1) % list.len())
+                        .unwrap_or(0);
+                    self.monitor_dns_profile_id = Some(list[next_idx].id.clone());
+                    self.revealed_password_id = None;
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::ProfileSetDnsPreset(pid, mode) => {
+                let _ = self.apply_profile_dns_update(&pid, mode, None);
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::ProfileEditDnsCustom(pid) => {
+                self.pending_modal = Some(PendingModal::EditProfileDns {
+                    profile_id: pid,
+                    force_custom: true,
+                });
+            }
+            DrawerAction::PasswordAddOpen(pid) => {
+                self.pending_modal = Some(PendingModal::AddCredential(pid));
+            }
+            DrawerAction::PasswordFill(entry_id) => {
+                if let (Some(pid), Some(tab)) = (self.target_monitor_profile_id(), self.active_tab()) {
+                    let tab_id = tab.entry.id.clone();
+                    if !tab.entry.is_ephemeral && tab.entry.profile_id == pid {
+                        if let Some(entry) = self
+                            .core
+                            .passwords
+                            .list_for_profile(&pid)
+                            .into_iter()
+                            .find(|e| e.id == entry_id)
+                        {
+                            if let Some(ctrl) = self.controllers.borrow().get(&tab_id) {
+                                ctrl.fill_credentials(&entry.origin, &entry.username, &entry.password);
+                            }
+                        }
+                    }
+                }
+            }
+            DrawerAction::PasswordToggleReveal(entry_id) => {
+                if self.revealed_password_id.as_deref() == Some(entry_id.as_str()) {
+                    self.revealed_password_id = None;
+                } else {
+                    self.revealed_password_id = Some(entry_id);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::PasswordCopy(entry_id) => {
+                if let Some(pid) = self.target_monitor_profile_id() {
+                    if let Some(entry) = self
+                        .core
+                        .passwords
+                        .list_for_profile(&pid)
+                        .into_iter()
+                        .find(|e| e.id == entry_id)
+                    {
+                        copy_text_to_clipboard(self.hwnd, &entry.password);
+                    }
+                }
+            }
+            DrawerAction::PasswordDelete(pid, entry_id) => {
+                let _ = self.core.passwords.delete_entry(&pid, &entry_id);
+                if self.revealed_password_id.as_deref() == Some(entry_id.as_str()) {
+                    self.revealed_password_id = None;
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::PasswordResetNever(pid) => {
+                let _ = self.core.passwords.clear_never_origins(&pid);
+                self.sync_drawer(false);
+            }
+            DrawerAction::CheckUpdate => {
+                self.update_status = "Memeriksa pembaruan...".into();
+                self.update_percent = None;
+                check_github_release_async(env!("CARGO_PKG_VERSION").into(), self.hwnd, self.tx.clone());
+                self.sync_drawer(false);
+            }
+            DrawerAction::InstallUpdate => {
+                if let Some(up) = &self.update_result {
+                    if let Some(url) = &up.download_url {
+                        let name = up.asset_name.clone().unwrap_or_else(|| "Browserin-update.zip".into());
+                        self.update_status = "Mengunduh pembaruan...".into();
+                        self.update_percent = Some(0);
+                        download_update_async(url.clone(), name, self.hwnd, self.tx.clone());
+                        self.sync_drawer(false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_edit_font_for_dpi(&self, dpi: u32) {
+        let new_font = create_ui_font(dpi.max(96), 14.0);
+        let old_font = self.edit_font.get();
+        self.edit_font.set(new_font);
+        unsafe {
+            for ed in [self.url_edit, self.find_edit] {
+                SendMessageW(
+                    ed,
+                    WM_SETFONT,
+                    Some(WPARAM(new_font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+            if !old_font.is_invalid() {
+                let _ = DeleteObject(old_font.into());
+            }
+        }
+    }
+
+    fn apply_theme_to_controls(&mut self) {
+        self.popup.set_palette(self.palette);
+        self.drawer_win.set_palette(self.palette);
+        let (r, g, b) = palette_bg_rgb(&self.palette);
+        for ctrl in self.controllers.borrow().values() {
+            ctrl.set_background_color(r, g, b);
+        }
+        unsafe {
+            let _ = DeleteObject(self.edit_brush.get().into());
+        }
+        let b = unsafe { CreateSolidBrush(self.palette.omnibox_bg_ref) };
+        self.edit_brush.set(b);
+        for ed in [self.url_edit, self.find_edit] {
+            unsafe {
+                let _ = InvalidateRect(Some(ed), None, true);
+            }
+        }
+    }
+
+    fn sync_bundle_edit_colors(bundle: &WindowBundle) {
+        if let Ok(bw) = bundle.state.try_borrow() {
+            bundle.edit_colors.set((
+                bw.palette.omnibox_bg_ref,
+                bw.palette.text_main_ref,
+                bw.edit_brush.get(),
+            ));
+        }
+    }
+
+    fn adjust_active_zoom(&mut self, delta: Option<f64>) {
+        let Some(t) = self.active_tab_mut() else {
+            return;
+        };
+        if t.split.enabled {
+            return;
+        }
+        t.entry.zoom_factor = compute_next_zoom(t.entry.zoom_factor, delta);
+        let z = t.entry.zoom_factor;
+        let id = t.entry.id.clone();
+        if let Some(c) = self.controllers.borrow().get(&id) {
+            c.set_zoom(z);
+        }
+        self.layout_children();
+        self.repaint();
+    }
+
+    fn handle_shortcut(&mut self, action: &str) {
+        match action {
+            "new_tab" => self.handle_action(HitAction::NewTab),
+            "close_tab" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    self.close_tab_by_id(&id);
+                }
+            }
+            "new_ephemeral_tab" => self.open_tab("ephemeral".into(), true, None),
+            "focus_address_bar" => unsafe {
+                let _ = SetFocus(Some(self.url_edit));
+                SendMessageW(self.url_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
+            },
+            "reload_tab" => self.handle_action(HitAction::NavReload),
+            "toggle_devtools" => self.handle_action(HitAction::DevTools),
+            "find_in_page" => {
+                self.find_open = true;
+                self.layout_children();
+                unsafe {
+                    let _ = SetFocus(Some(self.find_edit));
+                    SendMessageW(self.find_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
+                }
+                self.repaint();
+            }
+            "open_history" => self.toggle_drawer(DrawerTab::History),
+            "next_tab" | "prev_tab" if self.tabs.len() > 1 => {
+                let cur = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|id| self.tabs.iter().position(|t| t.entry.id == id))
+                    .unwrap_or(0);
+                let next = if action == "next_tab" {
+                    (cur + 1) % self.tabs.len()
+                } else {
+                    (cur + self.tabs.len() - 1) % self.tabs.len()
+                };
+                let nid = self.tabs[next].entry.id.clone();
+                self.activate_tab_by_id(&nid);
+            }
+            "zoom_in" => self.adjust_active_zoom(Some(0.1)),
+            "zoom_out" => self.adjust_active_zoom(Some(-0.1)),
+            "zoom_reset" => self.adjust_active_zoom(None),
+            _ => {}
+        }
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                AppEvent::WebViewCreated { tab_id, pid } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.browser_pid = Some(pid);
+                            t.entry.memory_mb = read_process_memory_mb(pid);
+                        }
+                    }
+                    self.layout_children();
+                    self.repaint();
+                }
+                AppEvent::WebViewInitFailed { tab_id, error } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.crash_kind = Some(TabCrashKind::BrowserProcessExited);
+                            t.entry.title = error;
+                        }
+                    }
+                    self.layout_children();
+                    self.repaint();
+                }
+                AppEvent::NavStarting { tab_id } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.is_loading = true;
+                            t.entry.has_cert_warning = false;
+                            t.entry.crash_kind = None;
+                        }
+                    }
+                    self.repaint();
+                }
+                AppEvent::SourceChanged { tab_id, url, can_back, can_fwd } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    let base_id = base_id.to_string();
+                    let now_ms = unix_now_ms();
+                    let mut sync_target: Option<(PaneRole, String)> = None;
+                    if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                        if pane == PaneRole::Desktop {
+                            t.entry.url = url.clone();
+                            t.entry.can_go_back = can_back;
+                            t.entry.can_go_forward = can_fwd;
+                        }
+                        if t.split.enabled {
+                            sync_target = t.sync_guard.on_source_changed(pane, &url, now_ms);
+                            if let Some((PaneRole::Desktop, ref target_url)) = sync_target {
+                                t.entry.url = target_url.clone();
+                            }
+                        }
+                    }
+                    if let Some((target_pane, target_url)) = sync_target {
+                        if !is_blank_url(&target_url) {
+                            let target_key = match target_pane {
+                                PaneRole::Desktop => base_id.clone(),
+                                PaneRole::Mobile => mobile_ctrl_key(&base_id),
+                            };
+                            if let Some(ctrl) = self.controllers.borrow().get(&target_key) {
+                                ctrl.navigate(&target_url);
+                            }
+                        }
+                    }
+                    if self.active_tab_id.as_deref() == Some(base_id.as_str()) {
+                        self.sync_url_edit();
+                    }
+                    self.repaint();
+                }
+                AppEvent::HistoryChanged { tab_id, can_back, can_fwd } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.can_go_back = can_back;
+                            t.entry.can_go_forward = can_fwd;
+                        }
+                    }
+                    self.repaint();
+                }
+                AppEvent::NavCompleted { tab_id, url, can_back, can_fwd, pid, success, cert_warning } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    let mut record = None;
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.is_loading = false;
+                            if !url.is_empty() { t.entry.url = url; }
+                            t.entry.can_go_back = can_back;
+                            t.entry.can_go_forward = can_fwd;
+                            t.entry.has_cert_warning = cert_warning;
+                            if pid > 0 {
+                                t.entry.browser_pid = Some(pid);
+                                t.entry.memory_mb = read_process_memory_mb(pid);
+                            }
+                            if success && !cert_warning && !t.entry.is_ephemeral {
+                                record = Some((t.entry.profile_id.clone(), t.entry.url.clone(), t.entry.title.clone()));
+                            }
+                        }
+                    }
+                    if let Some((pid_str, rec_url, rec_title)) = record {
+                        if self.core.preferences.lock().unwrap().save_history {
+                            self.core.history.record_visit(&pid_str, &rec_url, &rec_title, unix_now_ms());
+                            unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_HISTORY_FLUSH, 2000, None); }
+                        }
+                    }
+                    if self.active_tab_id.as_deref() == Some(base_id) {
+                        self.sync_url_edit();
+                    }
+                    self.repaint();
+                }
+                AppEvent::TitleChanged { tab_id, title } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    let mut rec = None;
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.title = title.clone();
+                            if !t.entry.is_ephemeral {
+                                rec = Some((t.entry.profile_id.clone(), t.entry.url.clone()));
+                            }
+                        }
+                    }
+                    if let Some((pid_str, rec_url)) = rec {
+                        if self.core.preferences.lock().unwrap().save_history {
+                            self.core.history.update_title(&pid_str, &rec_url, &title, unix_now_ms());
+                        }
+                    }
+                    self.repaint();
+                }
+                AppEvent::FaviconBytes { tab_id, uri, png } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        let bmp = self.rt.borrow().as_ref().and_then(|rt| decode_png_bitmap(&self.factories, rt, &png));
+                        let mut rec = None;
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.favicon_url = uri.clone();
+                            if let Some(b) = bmp { t.favicon = Some(b); }
+                            if !t.entry.is_ephemeral {
+                                if let Some(u) = uri {
+                                    rec = Some((t.entry.profile_id.clone(), t.entry.url.clone(), u));
+                                }
+                            }
+                        }
+                        if let Some((pid_str, rec_url, fav)) = rec {
+                            self.core.history.update_favicon(&pid_str, &rec_url, &fav, unix_now_ms());
+                        }
+                        self.repaint();
+                    }
+                }
+                AppEvent::AudioChanged { tab_id, playing } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.is_playing_audio = playing;
+                        }
+                        self.repaint();
+                    }
+                }
+                AppEvent::ProcessFailed { tab_id, kind } => {
+                    let (base_id, pane) = split_ctrl_key(&tab_id);
+                    if pane == PaneRole::Desktop {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.entry.crash_kind = Some(kind);
+                            t.entry.is_loading = false;
+                            t.entry.is_playing_audio = false;
+                        }
+                        self.layout_children();
+                        self.repaint();
+                    }
+                }
+                AppEvent::EnvProcessExited { data_dir } => {
+                    self.env_cache.mark_exited(&data_dir);
+                    let mut ready_tabs = Vec::new();
+                    let mut flushed_pids = HashSet::new();
+                    let mut remaining = Vec::with_capacity(self.pending_dns_respawns.len());
+                    for (dd, pid, tid) in self.pending_dns_respawns.drain(..) {
+                        if dd == data_dir {
+                            flushed_pids.insert(pid);
+                            ready_tabs.push(tid);
+                        } else {
+                            remaining.push((dd, pid, tid));
+                        }
+                    }
+                    self.pending_dns_respawns = remaining;
+
+                    let orphan_pids: Vec<String> = self
+                        .pending_dns_profiles
+                        .iter()
+                        .filter(|pid| {
+                            profile_data_dir(&self.core.profiles_dir, pid)
+                                .display()
+                                .to_string()
+                                == data_dir
+                        })
+                        .cloned()
+                        .collect();
+                    for pid in flushed_pids.into_iter().chain(orphan_pids.into_iter()) {
+                        self.write_profile_dns_to_disk(&pid);
+                        self.pending_dns_profiles.remove(&pid);
+                    }
+                    for tid in ready_tabs {
+                        self.spawn_webview_for(&tid);
+                    }
+                    if self.drawer.is_some() {
+                        self.sync_drawer(false);
+                    }
+                    self.repaint();
+                }
+                AppEvent::PasswordCaptured {
+                    tab_id,
+                    origin,
+                    username,
+                    password,
+                } => {
+                    let save_enabled = self.core.preferences.lock().unwrap().save_passwords;
+                    let Some(tab) = self.tabs.iter().find(|t| t.entry.id == tab_id) else {
+                        return;
+                    };
+                    let pid = tab.entry.profile_id.clone();
+                    let pname = tab.entry.profile_key.clone();
+                    let pcol = tab.entry.profile_color.clone();
+                    let Some(norm_origin) = should_prompt_password_save(
+                        &self.core.passwords,
+                        save_enabled,
+                        tab.entry.is_ephemeral,
+                        &pid,
+                        &origin,
+                        &username,
+                        &password,
+                    ) else {
+                        return;
+                    };
+
+                    let mut rc = RECT::default();
+                    unsafe {
+                        let _ = GetClientRect(self.hwnd, &mut rc);
+                    }
+                    let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+                    let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
+                    let density = self.core.preferences.lock().unwrap().ui_density;
+                    let (tab_h, bar_h) = shell_metrics(density);
+                    let top_h = tab_h + bar_h + if self.find_open { 38.0 } else { 0.0 };
+                    let mut pt = POINT {
+                        x: dip_to_px((w_dip - 356.0).max(8.0), dpi),
+                        y: dip_to_px(top_h + 6.0, dpi),
+                    };
+                    unsafe {
+                        let _ = ClientToScreen(self.hwnd, &mut pt);
+                    }
+                    self.menu_ctx = Some(MenuContext::PasswordPrompt(PendingPasswordSave {
+                        profile_id: pid,
+                        origin: norm_origin.clone(),
+                        username: username.clone(),
+                        password,
+                    }));
+                    self.popup.show_save_password(
+                        pt.x,
+                        pt.y,
+                        pname,
+                        pcol,
+                        norm_origin,
+                        username,
+                    );
+                }
+                AppEvent::NewTabRequested { source_tab_id, url } => {
+                    let (base_id, _) = split_ctrl_key(&source_tab_id);
+                    if let Some(src) = self.tabs.iter().find(|t| t.entry.id == base_id) {
+                        let key = if src.entry.is_ephemeral { "ephemeral".into() } else { src.entry.profile_id.clone() };
+                        let eph = src.entry.is_ephemeral;
+                        self.open_tab(key, eph, Some(&url));
+                    }
+                }
+                AppEvent::OpenLinkInProfile { profile_id, is_ephemeral, url } => {
+                    self.open_tab(profile_id, is_ephemeral, Some(&url));
+                }
+                AppEvent::DownloadStarted { dl_id, tab_id, profile_name, profile_color, url, file_name, path, total_bytes } => {
+                    let _ = total_bytes;
+                    self.downloads.insert(0, DownloadEntry {
+                        id: dl_id,
+                        tab_id,
+                        profile_name,
+                        profile_color,
+                        url,
+                        file_name,
+                        path,
+                        status: DownloadStatus::InProgress,
+                        started_at: unix_now_secs(),
+                        finished_at: None,
+                    });
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::DownloadProgress { dl_id, received, total } => {
+                    let _ = (dl_id, received, total);
+                    if self.drawer == Some(DrawerTab::Downloads) {
+                        self.sync_drawer(false);
+                    }
+                }
+                AppEvent::DownloadFinished { dl_id, completed } => {
+                    if let Some(dl) = self.downloads.iter_mut().find(|d| d.id == dl_id) {
+                        dl.status = if completed { DownloadStatus::Completed } else { DownloadStatus::Failed };
+                        dl.finished_at = Some(unix_now_secs());
+                    }
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::Accelerator { action } => self.handle_shortcut(&action),
+                AppEvent::SuggestPicked { index } => {
+                    if let Some(item) = self.suggestions.get(index).cloned() {
+                        self.navigate_active(&item.url);
+                    }
+                }
+                AppEvent::MenuPicked { id } => {
+                    self.popup.hide();
+                    let ctx = self.menu_ctx.take();
+                    match ctx {
+                        Some(MenuContext::RolePicker(map)) => {
+                            if id == "eph" {
+                                self.open_tab("ephemeral".into(), true, None);
+                            } else if id == "create" {
+                                self.pending_modal = Some(PendingModal::CreateProfile);
+                            } else if let Some((_, pid, eph)) = map.into_iter().find(|(k, _, _)| k == &id) {
+                                self.open_tab(pid, eph, None);
+                            }
+                        }
+                        Some(MenuContext::TabOverflow) => {
+                            if let Some(tid) = id.strip_prefix("ovf:") {
+                                self.activate_tab_by_id(tid);
+                            }
+                        }
+                        Some(MenuContext::TabContext(tid)) => match id.as_str() {
+                            "ctx:pin" => {
+                                if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == tid) {
+                                    t.entry.is_pinned = !t.entry.is_pinned;
+                                }
+                                self.repaint();
+                            }
+                            "ctx:sleep" => self.sleep_tab(&tid),
+                            "ctx:close" => self.close_tab_by_id(&tid),
+                            "ctx:others" => {
+                                let drop_ids: Vec<String> = self
+                                    .tabs
+                                    .iter()
+                                    .filter(|t| t.entry.id != tid && !t.entry.is_pinned)
+                                    .map(|t| t.entry.id.clone())
+                                    .collect();
+                                for d in drop_ids {
+                                    self.close_tab_by_id(&d);
+                                }
+                            }
+                            _ => {}
+                        },
+                        Some(MenuContext::ProfileActions(pid)) => match id.as_str() {
+                            "pa:open" => self.open_tab(pid, false, None),
+                            "pa:edit" => {
+                                self.pending_modal = Some(PendingModal::EditProfile(pid));
+                            }
+                            "pa:dns" => {
+                                self.pending_modal = Some(PendingModal::EditProfileDns {
+                                    profile_id: pid,
+                                    force_custom: false,
+                                });
+                            }
+                            "pa:default" => {
+                                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                                let next = if def.as_deref() == Some(pid.as_str()) {
+                                    None
+                                } else {
+                                    Some(pid)
+                                };
+                                let _ = set_default_profile_record(
+                                    &self.core.profiles_dir,
+                                    &self.core.profiles_store_path,
+                                    &self.core.profile_names_path,
+                                    next.as_deref(),
+                                );
+                                {
+                                    let mut prefs = self.core.preferences.lock().unwrap();
+                                    prefs.default_profile = next;
+                                    let _ = save_preferences(&self.core.prefs_path, &prefs);
+                                }
+                                self.sync_drawer(false);
+                                self.repaint();
+                            }
+                            "pa:export" => {
+                                self.pending_modal = Some(PendingModal::ExportProfile(pid));
+                            }
+                            "pa:clear" => {
+                                self.pending_modal = Some(PendingModal::ClearProfileData(pid));
+                            }
+                            "pa:delete" => {
+                                self.pending_modal = Some(PendingModal::DeleteProfile(pid));
+                            }
+                            _ => {}
+                        },
+                        Some(MenuContext::PasswordPrompt(cap)) => {
+                            match id.as_str() {
+                                "pw:save" => {
+                                    let _ = self.core.passwords.upsert_credential(
+                                        &cap.profile_id,
+                                        &cap.origin,
+                                        &cap.username,
+                                        &cap.password,
+                                        unix_now_secs(),
+                                    );
+                                    self.sync_drawer(false);
+                                }
+                                "pw:never" => {
+                                    let _ = self
+                                        .core
+                                        .passwords
+                                        .mark_origin_never_save(&cap.profile_id, &cap.origin);
+                                    self.sync_drawer(false);
+                                }
+                                _ => {}
+                            }
+                        }
+                        Some(MenuContext::DevToolsPicker(tid)) => {
+                            let ctrls = self.controllers.borrow();
+                            match id.as_str() {
+                                "dt:desktop" => {
+                                    if let Some(c) = ctrls.get(&tid) {
+                                        c.open_devtools();
+                                    }
+                                }
+                                "dt:mobile" => {
+                                    if let Some(mc) = ctrls.get(&mobile_ctrl_key(&tid)) {
+                                        mc.open_devtools();
+                                    }
+                                }
+                                "dt:both" => {
+                                    if let Some(c) = ctrls.get(&tid) {
+                                        c.open_devtools();
+                                    }
+                                    if let Some(mc) = ctrls.get(&mobile_ctrl_key(&tid)) {
+                                        mc.open_devtools();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                AppEvent::PopupDismissed => {
+                    self.popup.hide();
+                    self.menu_ctx = None;
+                }
+                AppEvent::DrawerAction { action, anchor_x, anchor_y } => {
+                    if let DrawerAction::ProfileMenu(pid) = action {
+                        self.show_profile_actions_menu(pid, anchor_x, anchor_y);
+                    } else {
+                        self.popup.hide();
+                        self.menu_ctx = None;
+                        self.handle_drawer_action(action);
+                    }
+                }
+                AppEvent::DrawerHistoryQuery(q) => {
+                    self.history_filter = q;
+                    self.reload_history_rows();
+                    self.sync_drawer(false);
+                }
+                AppEvent::UpdateChecked(res) => {
+                    self.update_status = if let Some(err) = &res.error {
+                        format!("Gagal cek: {err}")
+                    } else if res.available {
+                        format!("Tersedia v{}", res.latest_version.as_deref().unwrap_or(""))
+                    } else {
+                        format!("Sudah versi terbaru ({})", res.current_version)
+                    };
+                    self.update_result = Some(res);
+                    self.layout_children();
+                    self.repaint();
+                }
+                AppEvent::UpdateDownloadProgress { percent, bytes, total } => {
+                    let _ = total;
+                    self.update_percent = percent;
+                    self.update_status = percent
+                        .map(|p| format!("Mengunduh... {p}%"))
+                        .unwrap_or_else(|| format!("Mengunduh {} KB", bytes / 1024));
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::UpdateReadyToInstall(path) => {
+                    self.update_percent = Some(100);
+                    self.update_status = "Menjalankan paket pembaruan...".into();
+                    self.sync_drawer(false);
+                    self.repaint();
+                    launch_downloaded_update(&path);
+                }
+                AppEvent::UpdateError(err) => {
+                    self.update_percent = None;
+                    self.update_status = format!("Error: {err}");
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::ScrollSynced { tab_id, pane, ratio } => {
+                    let sync_enabled = self
+                        .tabs
+                        .iter()
+                        .find(|x| x.entry.id == tab_id)
+                        .is_some_and(|x| x.split.enabled && x.split.sync_scroll);
+                    if sync_enabled {
+                        let target_key = match pane.other() {
+                            PaneRole::Desktop => tab_id,
+                            PaneRole::Mobile => mobile_ctrl_key(&tab_id),
+                        };
+                        if let Some(ctrl) = self.controllers.borrow().get(&target_key) {
+                            ctrl.apply_scroll_ratio(ratio);
+                        }
+                    }
+                }
+                AppEvent::InputSynced {
+                    tab_id,
+                    pane,
+                    payload_json,
+                } => {
+                    let sync_enabled = self
+                        .tabs
+                        .iter()
+                        .find(|x| x.entry.id == tab_id)
+                        .is_some_and(|x| x.split.enabled && x.split.sync_input);
+                    if sync_enabled {
+                        let target_key = match pane.other() {
+                            PaneRole::Desktop => tab_id,
+                            PaneRole::Mobile => mobile_ctrl_key(&tab_id),
+                        };
+                        if let Some(ctrl) = self.controllers.borrow().get(&target_key) {
+                            ctrl.apply_input_sync(&payload_json);
+                        }
+                    }
+                }
+                AppEvent::ClickSynced {
+                    tab_id,
+                    pane,
+                    payload_json,
+                } => {
+                    let sync_enabled = self
+                        .tabs
+                        .iter()
+                        .find(|x| x.entry.id == tab_id)
+                        .is_some_and(|x| x.split.enabled && x.split.sync_click);
+                    if sync_enabled {
+                        let target_key = match pane.other() {
+                            PaneRole::Desktop => tab_id,
+                            PaneRole::Mobile => mobile_ctrl_key(&tab_id),
+                        };
+                        if let Some(ctrl) = self.controllers.borrow().get(&target_key) {
+                            ctrl.apply_click_sync(&payload_json);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_sleep_tick(&mut self) {
+        for t in &mut self.tabs {
+            if let Some(pid) = t.entry.browser_pid {
+                if !t.entry.is_sleeping {
+                    t.entry.memory_mb = read_process_memory_mb(pid);
+                }
+            }
+        }
+        let mins = self.core.preferences.lock().unwrap().sleep_idle_minutes;
+        let threshold = if mins == 0 { None } else { Some(u64::from(mins) * 60) };
+        let entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
+        let active_ids: Vec<String> = self.active_tab_id.iter().cloned().collect();
+        let sleep_ids = compute_idle_sleep_candidates(
+            &entries,
+            &active_ids,
+            &self.downloads,
+            unix_now_secs(),
+            threshold,
+        );
+        for id in sleep_ids {
+            self.sleep_tab(&id);
+        }
+        if self.drawer == Some(DrawerTab::Monitor) {
+            self.sync_drawer(false);
+        }
+    }
+}
+
+pub fn compute_tab_width(avail_width_dip: f32, count: usize) -> f32 {
+    if count == 0 {
+        return 190.0;
+    }
+    (avail_width_dip / count as f32).clamp(112.0, 214.0)
+}
+
+unsafe extern "system" fn edit_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    ref_data: usize,
+) -> LRESULT {
+    let parent = HWND(ref_data as *mut _);
+    let ptr = GetWindowLongPtrW(parent, GWLP_USERDATA) as *const WindowBundle;
+    if !ptr.is_null() {
+        let bundle = &*ptr;
+        match (subclass_id, msg) {
+            (1, WM_LBUTTONDOWN) => {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    if bw.menu_ctx.is_some() {
+                        bw.popup.hide();
+                        bw.menu_ctx = None;
+                    }
+                }
+                if GetFocus() != hwnd {
+                    let _ = SetFocus(Some(hwnd));
+                    SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
+                    if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                        if get_edit_text(hwnd).trim().is_empty() {
+                            bw.typed_query.clear();
+                            bw.refresh_suggestions();
+                        }
+                    }
+                    return LRESULT(0);
+                }
+            }
+            (1, WM_SETFOCUS) => {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    if bw.menu_ctx.is_some() {
+                        bw.popup.hide();
+                        bw.menu_ctx = None;
+                    }
+                }
+            }
+            (1, WM_KILLFOCUS) => {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.url_dirty = false;
+                    bw.popup.hide();
+                    bw.repaint();
+                }
+            }
+            (1, WM_KEYDOWN) => {
+                let vk = wparam.0 as u32;
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                if vk == 0x0D {
+                    if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                        let target = if bw.popup.is_visible() && bw.suggest_sel >= 0 {
+                            bw.suggestions
+                                .get(bw.suggest_sel as usize)
+                                .map(|s| s.url.clone())
+                                .unwrap_or_else(|| get_edit_text(hwnd))
+                        } else {
+                            get_edit_text(hwnd)
+                        };
+                        bw.navigate_active(&target);
+                    }
+                    return LRESULT(0);
+                } else if vk == 0x1B {
+                    if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                        if bw.popup.is_visible() {
+                            bw.popup.hide();
+                            bw.suppress_edit = true;
+                            let w = HSTRING::from(bw.typed_query.as_str());
+                            let _ = SetWindowTextW(hwnd, &w);
+                            bw.suppress_edit = false;
+                        } else {
+                            bw.url_dirty = false;
+                            bw.sync_url_edit();
+                            bw.repaint();
+                            let ctrl = bw
+                                .active_tab_id
+                                .as_ref()
+                                .and_then(|id| bw.controllers.borrow().get(id).cloned());
+                            drop(bw);
+                            if let Some(c) = ctrl {
+                                c.focus();
+                            }
+                        }
+                    }
+                    return LRESULT(0);
+                } else if vk == 0x28 || vk == 0x26 {
+                    if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                        if bw.popup.is_visible() && !bw.suggestions.is_empty() {
+                            let n = bw.suggestions.len() as i32;
+                            bw.suggest_sel = if vk == 0x28 {
+                                if bw.suggest_sel + 1 >= n { -1 } else { bw.suggest_sel + 1 }
+                            } else if bw.suggest_sel < 0 {
+                                n - 1
+                            } else {
+                                bw.suggest_sel - 1
+                            };
+                            let preview = if bw.suggest_sel >= 0 {
+                                bw.suggestions[bw.suggest_sel as usize].url.clone()
+                            } else {
+                                bw.typed_query.clone()
+                            };
+                            bw.suppress_edit = true;
+                            let w = HSTRING::from(preview.as_str());
+                            let _ = SetWindowTextW(hwnd, &w);
+                            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(preview.len())), Some(LPARAM(preview.len() as isize)));
+                            bw.suppress_edit = false;
+                            let dpi = GetDpiForWindow(parent).max(96);
+                            let mut pt = POINT {
+                                x: dip_to_px(bw.omnibox_rect.x, dpi),
+                                y: dip_to_px(bw.omnibox_rect.y + bw.omnibox_rect.h + 2.0, dpi),
+                            };
+                            let _ = ClientToScreen(parent, &mut pt);
+                            bw.popup.show_suggestions(
+                                pt.x,
+                                pt.y,
+                                bw.omnibox_rect.w,
+                                bw.suggestions.clone(),
+                                bw.suggest_sel,
+                            );
+                            return LRESULT(0);
+                        }
+                    }
+                } else if vk == 0x2E && shift {
+                    if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                        if bw.popup.is_visible() && bw.suggest_sel >= 0 {
+                            if let Some(item) = bw.suggestions.get(bw.suggest_sel as usize).cloned() {
+                                if item.kind == "history" {
+                                    if let Some(t) = bw.active_tab() {
+                                        bw.core.history.delete(&t.entry.profile_id, &item.url, unix_now_ms());
+                                        bw.refresh_suggestions();
+                                    }
+                                }
+                            }
+                            return LRESULT(0);
+                        }
+                    }
+                }
+            }
+            (2, WM_KEYDOWN) if wparam.0 == 0x0D => {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.handle_action(HitAction::FindNext);
+                }
+                return LRESULT(0);
+            }
+            (2, WM_KEYDOWN) if wparam.0 == 0x1B => {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.handle_action(HitAction::FindClose);
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+fn exec_pending_modal(bundle: &WindowBundle) {
+    let modal = {
+        let mut bw = bundle.state.borrow_mut();
+        bw.pending_modal.take()
+    };
+    let Some(modal) = modal else {
+        return;
+    };
+    let (hwnd, factories, palette, core) = {
+        let bw = bundle.state.borrow();
+        (bw.hwnd, bw.factories.clone(), bw.palette, bw.core.clone())
+    };
+    match modal {
+        PendingModal::ClearHistory { profile_id, profile_name } => {
+            if show_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Bersihkan Riwayat",
+                &format!("Hapus seluruh riwayat penjelajahan profil \"{profile_name}\"?"),
+                "Bersihkan",
+            ) {
+                core.history.clear(&profile_id, ClearRange::All, unix_now_ms());
+                core.history.flush_dirty();
+                let mut bw = bundle.state.borrow_mut();
+                bw.reload_history_rows();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::CreateProfile => {
+            let presets: Vec<String> = PROFILE_COLOR_PRESETS.iter().map(|s| (*s).to_string()).collect();
+            let mut init_name = String::new();
+            let mut init_col = presets[1].clone();
+            let mut init_url = String::new();
+            let mut err: Option<String> = None;
+            while let Some(res) = show_profile_form_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                "Buat Profil",
+                "Buat Profil",
+                presets.clone(),
+                &init_name,
+                &init_col,
+                &init_url,
+                err.as_deref(),
+            ) {
+                let opt_url = if res.default_url.trim().is_empty() {
+                    None
+                } else {
+                    Some(res.default_url.as_str())
+                };
+                match create_profile_record(
+                    &core.profiles_dir,
+                    &core.profiles_store_path,
+                    &core.profile_names_path,
+                    &res.name,
+                    Some(&res.color),
+                    opt_url,
+                ) {
+                    Ok(rec) => {
+                        let mut bw = bundle.state.borrow_mut();
+                        bw.open_tab(rec.id, false, None);
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        return;
+                    }
+                    Err(msg) => {
+                        init_name = res.name;
+                        init_col = res.color;
+                        init_url = res.default_url;
+                        err = Some(msg);
+                    }
+                }
+            }
+        }
+        PendingModal::EditProfile(pid) => {
+            let Some(rec) = find_profile_record(
+                &core.profiles_dir,
+                &core.profiles_store_path,
+                &core.profile_names_path,
+                &pid,
+            ) else {
+                return;
+            };
+            let presets: Vec<String> = PROFILE_COLOR_PRESETS.iter().map(|s| (*s).to_string()).collect();
+            let mut init_name = rec.name;
+            let mut init_col = rec.color;
+            let mut init_url = rec.default_url.unwrap_or_default();
+            let mut err: Option<String> = None;
+            while let Some(res) = show_profile_form_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                "Edit Profil",
+                "Simpan",
+                presets.clone(),
+                &init_name,
+                &init_col,
+                &init_url,
+                err.as_deref(),
+            ) {
+                match update_profile_record(
+                    &core.profiles_dir,
+                    &core.profiles_store_path,
+                    &core.profile_names_path,
+                    &pid,
+                    &res.name,
+                    Some(&res.color),
+                    Some(Some(&res.default_url)),
+                    None,
+                    None,
+                ) {
+                    Ok(updated) => {
+                        let mut bw = bundle.state.borrow_mut();
+                        for t in &mut bw.tabs {
+                            if !t.entry.is_ephemeral && t.entry.profile_id == updated.id {
+                                t.entry.profile_key = updated.name.clone();
+                                t.entry.profile_color = updated.color.clone();
+                            }
+                        }
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        return;
+                    }
+                    Err(msg) => {
+                        init_name = res.name;
+                        init_col = res.color;
+                        init_url = res.default_url;
+                        err = Some(msg);
+                    }
+                }
+            }
+        }
+        PendingModal::EditProfileDns {
+            profile_id,
+            force_custom,
+        } => {
+            let Some(rec) = find_profile_record(
+                &core.profiles_dir,
+                &core.profiles_store_path,
+                &core.profile_names_path,
+                &profile_id,
+            ) else {
+                return;
+            };
+            let mut init_mode = if force_custom {
+                DnsMode::Custom
+            } else {
+                rec.dns_mode
+            };
+            let mut init_tpl = rec.dns_template.unwrap_or_default();
+            let mut err: Option<String> = None;
+            while let Some(res) = show_profile_dns_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &rec.name,
+                init_mode.clone(),
+                &init_tpl,
+                err.as_deref(),
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                match bw.apply_profile_dns_update(&profile_id, res.mode.clone(), Some(&res.template)) {
+                    Ok(()) => {
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        return;
+                    }
+                    Err(msg) => {
+                        init_mode = res.mode;
+                        init_tpl = res.template;
+                        err = Some(msg);
+                    }
+                }
+            }
+        }
+        PendingModal::AddCredential(pid) => {
+            let Some(rec) = find_profile_record(
+                &core.profiles_dir,
+                &core.profiles_store_path,
+                &core.profile_names_path,
+                &pid,
+            ) else {
+                return;
+            };
+            let mut init_origin = {
+                let bw = bundle.state.borrow();
+                bw.active_tab()
+                    .and_then(|t| normalize_password_origin(&t.entry.url))
+                    .unwrap_or_default()
+            };
+            let mut init_user = String::new();
+            let mut err: Option<String> = None;
+            while let Some(res) = show_credential_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &rec.name,
+                &init_origin,
+                &init_user,
+                err.as_deref(),
+            ) {
+                match core.passwords.upsert_credential(
+                    &pid,
+                    &res.origin,
+                    &res.username,
+                    &res.password,
+                    unix_now_secs(),
+                ) {
+                    Ok(_) => {
+                        let bw = bundle.state.borrow();
+                        bw.sync_drawer(false);
+                        return;
+                    }
+                    Err(msg) => {
+                        init_origin = res.origin;
+                        init_user = res.username;
+                        err = Some(msg);
+                    }
+                }
+            }
+        }
+        PendingModal::PickDownloadsDir => {
+            let cur = core.effective_downloads_dir();
+            if let Some(dir) = pick_folder(hwnd, Some(&cur)) {
+                {
+                    let mut p = core.preferences.lock().unwrap();
+                    p.downloads_dir = Some(dir.display().to_string());
+                    p.group_downloads_by_profile = false;
+                    let _ = save_preferences(&core.prefs_path, &p);
+                }
+                bundle.state.borrow().sync_drawer(false);
+            }
+        }
+        PendingModal::ImportProfile => {
+            if let Some(src) = pick_open_zip(hwnd) {
+                let _ = import_profile_zip_to_dir(
+                    &src,
+                    &core.profiles_dir,
+                    &core.profiles_store_path,
+                    &core.profile_names_path,
+                );
+                let bw = bundle.state.borrow();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::ExportProfile(pid) => {
+            if let Some(rec) = find_profile_record(
+                &core.profiles_dir,
+                &core.profiles_store_path,
+                &core.profile_names_path,
+                &pid,
+            ) {
+                if let Some(dest) = pick_save_zip(hwnd, &rec.name) {
+                    let _ = export_profile_dir_to_zip(
+                        &rec,
+                        &profile_data_dir(&core.profiles_dir, &rec.id),
+                        &dest,
+                    );
+                }
+            }
+        }
+        PendingModal::ClearProfileData(pid) => {
+            if show_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Bersihkan Data",
+                "Bersihkan cookie, cache, dan riwayat profil ini?",
+                "Bersihkan",
+            ) {
+                let bw = bundle.state.borrow();
+                let mut cleared_live = false;
+                let ctrls = bw.controllers.borrow();
+                for t in &bw.tabs {
+                    if !t.entry.is_ephemeral && t.entry.profile_id == pid {
+                        if let Some(c) = ctrls.get(&t.entry.id) {
+                            if !cleared_live {
+                                c.clear_browsing_data();
+                                cleared_live = true;
+                            }
+                            c.reload();
+                        }
+                        if let Some(mc) = ctrls.get(&mobile_ctrl_key(&t.entry.id)) {
+                            mc.reload();
+                        }
+                    }
+                }
+                drop(ctrls);
+                if !cleared_live {
+                    let _ = clear_closed_profile_disk_data(&profile_data_dir(&core.profiles_dir, &pid));
+                }
+                core.history.clear(&pid, ClearRange::All, unix_now_ms());
+                core.history.flush_dirty();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::DeleteProfile(pid) => {
+            if show_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Hapus Profil",
+                "Hapus permanen profil beserta seluruh data sesinya?",
+                "Hapus Profil",
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                let matching: Vec<String> = bw
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.entry.is_ephemeral && t.entry.profile_id == pid)
+                    .map(|t| t.entry.id.clone())
+                    .collect();
+                for tid in matching {
+                    bw.close_tab_by_id(&tid);
+                }
+                let dir = profile_data_dir(&core.profiles_dir, &pid);
+                bw.pending_dns_profiles.remove(&pid);
+                bw.pending_dns_respawns.retain(|(_, p, _)| p != &pid);
+                bw.env_cache.invalidate(&dir.display().to_string());
+                let _ = delete_dir_with_retry(&dir, 15, std::time::Duration::from_millis(120));
+                let _ = remove_profile_record(&core.profiles_store_path, &pid);
+                core.history.remove_profile(&pid);
+                core.passwords.remove_profile(&pid);
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::ConfirmSyncClick(tid) => {
+            let warning_msg = concat!(
+                "Aktifkan Sync Click hanya saat menguji UI aman (tab, modal, drawer).\n\n",
+                "Risiko jika tombol aksi diklik saat fitur ini aktif:\n",
+                "- Double POST / mutasi API ganda (simpan, bayar, atau hapus terkirim 2 kali).\n",
+                "- Double upload file / pemilih berkas (<input type=\"file\">) terbuka 2 kali.\n",
+                "- Unduhan, tab baru, atau aksi DOM tidak sinkron jika struktur Mobile & Desktop berbeda.\n\n",
+                "Matikan kembali Sync Click sebelum menekan tombol submit atau transaksi."
+            );
+            if show_warning_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Aktifkan Sync Click?",
+                warning_msg,
+                "Aktifkan",
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                if let Some(t) = bw.tabs.iter_mut().find(|x| x.entry.id == tid) {
+                    t.split.sync_click = true;
+                }
+                bw.repaint();
+            }
+        }
+    }
+}
+
+impl BrowserWindow {
+    fn sync_hover_tooltip(&mut self) {
+        if self.menu_ctx.is_some() {
+            self.tooltip_key = None;
+            return;
+        }
+        let target = self
+            .hover_pt
+            .and_then(|(hx, hy)| self.tooltips.iter().find(|tz| tz.rect.contains(hx, hy)).cloned());
+
+        if let Some(tz) = target {
+            if self.tooltip_key.as_deref() == Some(tz.key) {
+                return;
+            }
+            let mut rc = RECT::default();
+            unsafe {
+                let _ = GetClientRect(self.hwnd, &mut rc);
+            }
+            let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+            let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
+
+            if let Some(warn_title) = tz.warning_title {
+                let tip_w = 316.0_f32;
+                let mut pt = POINT {
+                    x: dip_to_px(tz.rect.x.min((w_dip - tip_w - 8.0).max(8.0)), dpi),
+                    y: dip_to_px(tz.rect.y + tz.rect.h + 4.0, dpi),
+                };
+                unsafe {
+                    let _ = ClientToScreen(self.hwnd, &mut pt);
+                }
+                self.tooltip_key = Some(tz.key.to_string());
+                self.popup.show_warning_tooltip(
+                    pt.x,
+                    pt.y,
+                    tip_w,
+                    warn_title.into(),
+                    tz.text,
+                );
+            } else {
+                let text_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, &tz.text);
+                let tip_w = (text_w + 18.0).clamp(54.0, 260.0);
+                let raw_x = tz.rect.x + (tz.rect.w - tip_w) * 0.5;
+                let mut pt = POINT {
+                    x: dip_to_px(raw_x.clamp(8.0, (w_dip - tip_w - 8.0).max(8.0)), dpi),
+                    y: dip_to_px(tz.rect.y + tz.rect.h + 4.0, dpi),
+                };
+                unsafe {
+                    let _ = ClientToScreen(self.hwnd, &mut pt);
+                }
+                self.tooltip_key = Some(tz.key.to_string());
+                self.popup.show_tooltip(pt.x, pt.y, tip_w, tz.text);
+            }
+        } else if self.tooltip_key.take().is_some() {
+            self.popup.hide();
+        }
+    }
+}
+
+fn exec_pending_win_cmd(bundle: &WindowBundle) {
+    let cmd = {
+        let Ok(mut bw) = bundle.state.try_borrow_mut() else {
+            return;
+        };
+        bw.pending_win_cmd.take()
+    };
+    let Some(cmd) = cmd else {
+        return;
+    };
+    unsafe {
+        match cmd {
+            PendingWinCmd::Minimize => { let _ = ShowWindow(bundle.hwnd, SW_MINIMIZE); }
+            PendingWinCmd::ToggleMaximize => {
+                let sw = if IsZoomed(bundle.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
+                let _ = ShowWindow(bundle.hwnd, sw);
+            }
+            PendingWinCmd::Close => { let _ = DestroyWindow(bundle.hwnd); }
+        }
+    }
+}
+
+unsafe extern "system" fn main_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+        if IsZoomed(hwnd).as_bool() {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let pad = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+            params.rgrc[0].left += pad;
+            params.rgrc[0].top += pad;
+            params.rgrc[0].right -= pad;
+            params.rgrc[0].bottom -= pad;
+        }
+        return LRESULT(0);
+    }
+
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowBundle;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let bundle = &*ptr;
+
+    match msg {
+        WM_SETCURSOR => {
+            if wparam.0 != hwnd.0 as usize || (lparam.0 & 0xFFFF) as u32 != HTCLIENT {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let px = px_to_dip(pt.x, dpi);
+            let py = px_to_dip(pt.y, dpi);
+            let clickable = bundle
+                .state
+                .try_borrow()
+                .ok()
+                .is_some_and(|bw| bw.hit_at(px, py).is_some());
+            set_pointer_cursor(clickable);
+            LRESULT(1)
+        }
+        WM_PARENTNOTIFY => {
+            if (wparam.0 & 0xFFFF) as u32 == WM_LBUTTONDOWN {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.popup.hide();
+                    bw.menu_ctx = None;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let edge = dip_to_px(6.0, dpi);
+            if !IsZoomed(hwnd).as_bool() {
+                let left = pt.x < edge;
+                let right = pt.x >= rc.right - edge;
+                let top = pt.y < edge;
+                let bottom = pt.y >= rc.bottom - edge;
+                match (left, top, right, bottom) {
+                    (true, true, _, _) => return LRESULT(HTTOPLEFT as isize),
+                    (_, true, true, _) => return LRESULT(HTTOPRIGHT as isize),
+                    (true, _, _, true) => return LRESULT(HTBOTTOMLEFT as isize),
+                    (_, _, true, true) => return LRESULT(HTBOTTOMRIGHT as isize),
+                    (true, _, _, _) => return LRESULT(HTLEFT as isize),
+                    (_, _, true, _) => return LRESULT(HTRIGHT as isize),
+                    (_, true, _, _) => return LRESULT(HTTOP as isize),
+                    (_, _, _, true) => return LRESULT(HTBOTTOM as isize),
+                    _ => {}
+                }
+            }
+
+            let px = px_to_dip(pt.x, dpi);
+            let py = px_to_dip(pt.y, dpi);
+            let Ok(bw) = bundle.state.try_borrow() else {
+                return LRESULT(HTCLIENT as isize);
+            };
+            let density = bw.core.preferences.lock().unwrap().ui_density;
+            let (tab_h, _) = shell_metrics(density);
+            if py < tab_h {
+                if bw.hits.iter().any(|h| h.in_caption_bar && h.rect.contains(px, py)) {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                return LRESULT(HTCAPTION as isize);
+            }
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == 0 {
+                if let Ok(bw) = bundle.state.try_borrow() {
+                    bw.popup.hide();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = dip_to_px(460.0, dpi);
+            mmi.ptMinTrackSize.y = dip_to_px(320.0, dpi);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+            let suggested = &*(lparam.0 as *const RECT);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.update_edit_font_for_dpi(new_dpi);
+                bw.layout_children();
+                bw.repaint();
+            }
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            if let Ok(bw) = bundle.state.try_borrow() {
+                bw.popup.hide();
+                bw.sync_drawer(false);
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.popup.hide();
+                bw.layout_children();
+                bw.repaint();
+            }
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as *mut _);
+            let (bg, fg, br) = bundle.edit_colors.get();
+            SetBkColor(hdc, bg);
+            SetTextColor(hdc, fg);
+            LRESULT(br.0 as isize)
+        }
+        WM_COMMAND => {
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            let ctrl = HWND(lparam.0 as *mut _);
+            if code == EN_CHANGE {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    if ctrl == bw.url_edit && !bw.suppress_edit {
+                        bw.url_dirty = true;
+                        bw.typed_query = get_edit_text(bw.url_edit);
+                        let _ = SetTimer(Some(hwnd), TIMER_SUGGEST, 80, None);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            let tid = wparam.0;
+            if tid == TIMER_SUGGEST {
+                let _ = KillTimer(Some(hwnd), TIMER_SUGGEST);
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.refresh_suggestions();
+                }
+            } else if tid == TIMER_HISTORY_FLUSH {
+                let _ = KillTimer(Some(hwnd), TIMER_HISTORY_FLUSH);
+                if let Ok(bw) = bundle.state.try_borrow() {
+                    let core = bw.core.clone();
+                    std::thread::spawn(move || core.history.flush_dirty());
+                }
+            } else if tid == TIMER_SLEEP_TICK {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.run_sleep_tick();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_EVENT => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.drain_events();
+            }
+            BrowserWindow::sync_bundle_edit_colors(bundle);
+            exec_pending_modal(bundle);
+            exec_pending_win_cmd(bundle);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let px = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, dpi);
+            let py = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, dpi);
+
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.hover_pt = Some((px, py));
+                bw.sync_hover_tooltip();
+                if let Some(drag_i) = bw.dragging_tab_idx {
+                    if (px - bw.drag_start_x).abs() > 8.0 {
+                        bw.is_dragging_tab = true;
+                        if let Some(target_i) = bw.tab_rects.iter().position(|r| px >= r.x && px <= r.x + r.w) {
+                            if target_i != drag_i && target_i < bw.tabs.len() {
+                                let item = bw.tabs.remove(drag_i);
+                                bw.tabs.insert(target_i, item);
+                                bw.dragging_tab_idx = Some(target_i);
+                            }
+                        }
+                    }
+                }
+                bw.repaint();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.hover_pt = None;
+                bw.sync_hover_tooltip();
+                bw.repaint();
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let px = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, dpi);
+            let py = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, dpi);
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                let hit = bw.hit_at(px, py);
+                let is_toggle_menu = matches!(
+                    hit,
+                    Some(HitAction::ActiveRolePill) | Some(HitAction::OverflowTabs)
+                );
+                if !is_toggle_menu {
+                    bw.tooltip_key = None;
+                    bw.popup.hide();
+                    bw.menu_ctx = None;
+                }
+                if let Some(HitAction::TabSelect(i)) = hit {
+                    bw.dragging_tab_idx = Some(i);
+                    bw.drag_start_x = px;
+                    bw.is_dragging_tab = false;
+                    bw.handle_action(HitAction::TabSelect(i));
+                } else if let Some(act) = hit {
+                    bw.handle_action(act);
+                }
+            }
+            BrowserWindow::sync_bundle_edit_colors(bundle);
+            exec_pending_modal(bundle);
+            exec_pending_win_cmd(bundle);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.dragging_tab_idx = None;
+                bw.is_dragging_tab = false;
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN => {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let px = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, dpi);
+            let py = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, dpi);
+            let close_idx = bundle
+                .state
+                .try_borrow()
+                .ok()
+                .and_then(|bw| match bw.hit_at(px, py) {
+                    Some(HitAction::TabSelect(i)) => Some(i),
+                    _ => None,
+                });
+            if let Some(i) = close_idx {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.handle_action(HitAction::TabClose(i));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let pt_client = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let px = px_to_dip(pt_client.x, dpi);
+            let py = px_to_dip(pt_client.y, dpi);
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                if let Some(HitAction::TabSelect(i)) = bw.hit_at(px, py) {
+                    if let Some(t) = bw.tabs.get(i) {
+                        let tid = t.entry.id.clone();
+                        let mut pt_scr = pt_client;
+                        let _ = ClientToScreen(hwnd, &mut pt_scr);
+                        bw.show_tab_context_menu(tid, pt_scr);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let mut pt = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let py = px_to_dip(pt.y, dpi);
+                let density = bw.core.preferences.lock().unwrap().ui_density;
+                let (tab_h, _) = shell_metrics(density);
+                if py < tab_h {
+                    bw.tab_scroll_x = (bw.tab_scroll_x - delta * 0.4).max(0.0);
+                    bw.repaint();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            if let Some(act) = crate::webview_host::map_accelerator_key(vk, ctrl, shift) {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.handle_shortcut(act);
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.paint();
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let _ = KillTimer(Some(hwnd), TIMER_SLEEP_TICK);
+            {
+                let bw = bundle.state.borrow();
+                bw.core.history.flush_dirty();
+                for c in bw.controllers.borrow().values() {
+                    c.close();
+                }
+                bw.controllers.borrow_mut().clear();
+                bw.env_cache.clear_all();
+                let _ = DeleteObject(bw.edit_brush.get().into());
+                let _ = DeleteObject(bw.edit_font.get().into());
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Rc::from_raw(ptr));
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn measure_font_line_height_px(hwnd: HWND, font: HFONT, fallback_px: i32) -> i32 {
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        if hdc.is_invalid() {
+            return fallback_px;
+        }
+        let old = SelectObject(hdc, font.into());
+        let mut tm = TEXTMETRICW::default();
+        let ok = GetTextMetricsW(hdc, &mut tm).as_bool();
+        let _ = SelectObject(hdc, old);
+        let _ = ReleaseDC(Some(hwnd), hdc);
+        if ok && tm.tmHeight > 0 {
+            tm.tmHeight + 2
+        } else {
+            fallback_px
+        }
+    }
+}
+
+pub fn compute_centered_edit_box(omni_y_px: i32, omni_h_px: i32, text_h_px: i32) -> (i32, i32) {
+    let max_h = (omni_h_px - 4).max(16);
+    let ed_h = text_h_px.clamp(16, max_h);
+    let ed_y = omni_y_px + ((omni_h_px - ed_h) / 2);
+    (ed_y, ed_h)
+}
+
+#[allow(dead_code)]
+fn _unused_helpers() {
+    let _ = (IsIconic, WM_APP);
+}
+
+fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+        if SetClipboardData(13, Some(HANDLE(hmem.0))).is_err() {
+            let _ = GlobalFree(Some(hmem));
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roletab_core::state::UiDensity;
+
+    #[test]
+    fn computes_chrome_tab_widths_within_bounds() {
+        assert_eq!(compute_tab_width(1000.0, 0), 190.0);
+        assert_eq!(compute_tab_width(1000.0, 2), 214.0);
+        assert_eq!(compute_tab_width(1000.0, 20), 112.0);
+        assert!((compute_tab_width(1000.0, 6) - 166.666).abs() < 1.0);
+    }
+
+    #[test]
+    fn computes_shell_density_heights_cleanly() {
+        assert_eq!(shell_metrics(UiDensity::Comfortable), (38.0, 40.0));
+        assert_eq!(shell_metrics(UiDensity::Compact), (34.0, 36.0));
+    }
+
+    #[test]
+    fn computes_responsive_nav_layout_without_overlap_or_overflow() {
+        for (w, has_upd) in [(460.0, true), (540.0, false), (800.0, true), (1920.0, true)] {
+            let nav = compute_nav_layout(w, 38.0, 40.0, 72.0, has_upd);
+            let omni_right = nav.omnibox_rect.x + nav.omnibox_rect.w;
+            let first_tool = nav.tool_rects[0].x;
+            let last_tool = nav.tool_rects[6];
+            assert!(omni_right <= first_tool + 0.1, "omnibox overlapped right tools at w={w}");
+            assert!(last_tool.x + last_tool.w <= w + 0.1, "right tools overflowed window at w={w}");
+            assert!(nav.nav_xs[3] + 28.0 <= nav.role_rect.x, "nav buttons overlapped role pill at w={w}");
+        }
+    }
+
+    #[test]
+    fn computes_split_bar_controls_within_bounds() {
+        let cfg = ResponsiveSplitConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        for vw in [520.0, 760.0, 1280.0, 1920.0] {
+            let sl = compute_split_layout(0.0, 78.0, vw, 800.0, &cfg);
+            let rects = compute_split_bar_rects(sl.bar);
+            assert!(rects.desktop_btn.x + rects.desktop_btn.w <= rects.mobile_btn.x);
+            for slot in [
+                rects.sync_scroll_btn,
+                rects.sync_input_btn,
+                rects.sync_click_btn,
+                rects.mobile_ua_btn,
+            ] {
+                if slot.w > 0.0 {
+                    assert!(slot.x >= rects.desktop_btn.x + rects.desktop_btn.w);
+                    assert!(slot.x + slot.w <= rects.mobile_btn.x);
+                }
+            }
+            if vw >= 760.0 {
+                assert!(rects.sync_input_btn.w > 0.0);
+                assert!(rects.sync_click_btn.w > 0.0);
+                assert!(rects.mobile_ua_btn.w > 0.0);
+            }
+            assert!(rects.mobile_btn.x + rects.mobile_btn.w <= rects.close_btn.x);
+            assert!(rects.close_btn.x + rects.close_btn.w <= sl.bar.x + sl.bar.w);
+            assert!(sl.monitor.bezel.x + sl.monitor.bezel.w <= sl.divider.x + 0.1);
+            assert!(sl.divider.x + sl.divider.w <= sl.phone.chassis.x + 0.1);
+            assert!(sl.desktop.w > 120.0 && sl.mobile.w >= 240.0);
+        }
+    }
+
+    #[test]
+    fn detects_blank_tab_urls_accurately() {
+        assert!(is_blank_url(""));
+        assert!(is_blank_url("   "));
+        assert!(is_blank_url("about:blank"));
+        assert!(is_blank_url("ABOUT:BLANK"));
+        assert!(!is_blank_url("https://google.com"));
+    }
+
+    #[test]
+    fn centers_url_edit_with_descender_headroom_across_dpis() {
+        // 100% DPI (96): 28px omnibox, 20px font line height -> centered 20px box
+        assert_eq!(compute_centered_edit_box(40, 28, 20), (44, 20));
+        // 150% DPI (144): 42px omnibox, 31px font line height -> full 31px fits inside 42px box
+        assert_eq!(compute_centered_edit_box(60, 42, 31), (65, 31));
+        // 200% DPI (192): 56px omnibox, 40px font line height -> full 40px fits cleanly
+        assert_eq!(compute_centered_edit_box(80, 56, 40), (88, 40));
+    }
+}

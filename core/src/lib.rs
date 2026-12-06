@@ -1,0 +1,18 @@
+//! Platform-neutral core engine for RoleTab:
+//! profile isolation store, per-profile history, address parsing, downloads routing,
+//! zip export/import, workspaces, tab sleep heuristics, and updater manifest evaluation.
+
+pub mod downloads;
+pub mod ffi;
+pub mod history;
+pub mod omnibox;
+pub mod passwords;
+pub mod profile;
+pub mod profile_transfer;
+pub mod responsive;
+pub mod runtime_check;
+pub mod state;
+pub mod updater;
+pub mod workspace;
+
+pub use ffi::{roletab_core_dispatch, roletab_core_free};

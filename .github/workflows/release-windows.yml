@@ -1,4 +1,4 @@
-name: Release Windows (NSIS & Auto-Updater)
+name: Release Windows (Native Rust + Direct2D)
 
 on:
   push:
@@ -11,17 +11,9 @@ jobs:
     permissions:
       contents: write
     runs-on: windows-latest
-    env:
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CODE_SIGNING_ENDPOINT: ${{ secrets.AZURE_CODE_SIGNING_ENDPOINT }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -29,41 +21,25 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
-      - name: Install Tauri CLI
-        run: npm ci
+      - name: Run full workspace test suite
+        run: cargo test --workspace
 
-      - name: Run full unit & QA verification suite
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Build Browserin Windows release executable
+        run: |
+          cargo build --release -p browserin
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/browserin.exe dist/Browserin-win-x64.exe -Force
+          Compress-Archive -Path dist/Browserin-win-x64.exe -DestinationPath dist/Browserin-win-x64.zip -Force
 
-      - name: Build Windows NSIS installer & updater artifacts
-        uses: tauri-apps/tauri-action@v0
+      - name: Create GitHub Draft Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            dist/Browserin-win-x64.exe
+            dist/Browserin-win-x64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: .
-          tagName: v__VERSION__
-          releaseName: 'RoleTab v__VERSION__'
-          releaseBody: 'RoleTab MultiRole Browser Windows release (NSIS + signed updater artifacts).'
-          releaseDraft: true
-          prerelease: false
-
-      # Optional Azure Trusted Signing / EV Code Signing step when signing secrets are configured:
-      - name: Sign Windows NSIS installer with Azure Trusted Signing
-        if: ${{ env.AZURE_TENANT_ID != '' && env.AZURE_CODE_SIGNING_ENDPOINT != '' }}
-        uses: azure/trusted-signing-action@v0.5.0
-        with:
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-          endpoint: ${{ secrets.AZURE_CODE_SIGNING_ENDPOINT }}
-          certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
-          code-signing-account-name: ${{ secrets.AZURE_CODE_SIGNING_ACCOUNT_NAME }}
-          files-folder: src-tauri/target/release/bundle/nsis
-          files-folder-filter: '*.exe'
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256

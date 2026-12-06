@@ -1,28 +1,28 @@
 <div align="center">
 
-<img src="assets/roletab-logo.svg" alt="RoleTab Logo" width="96" height="96" />
+<img src="assets/icon.png" alt="Browserin Logo" width="96" height="96" />
 
-# RoleTab — MultiRole Browser
+# Browserin — Multi-Role & Dual-View Browser
 
 **Satu jendela browser, banyak identitas role secara bersamaan tanpa bentrok sesi.**
 
-[![Halaman Releases](https://img.shields.io/github/v/release/insansimple/roletab?style=for-the-badge&label=Releases&color=0f766e)](https://github.com/insansimple/roletab/releases)
+[![Halaman Releases](https://img.shields.io/github/v/release/insansimple/browserin?style=for-the-badge&label=Releases&color=0f766e)](https://github.com/insansimple/browserin/releases)
 
 </div>
 
 ---
 
-## Apa Itu RoleTab?
+## Apa Itu Browserin?
 
 Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela *Incognito*, atau memasang tiga browser berbeda hanya untuk menguji akun **Admin**, **Kasir**, dan **User** di aplikasi web yang sama?
 
-**RoleTab** adalah browser desktop ringan untuk **Windows 10 & Windows 11** di mana **setiap tab dapat terikat ke profil peran (role) yang berbeda**. Cookies, LocalStorage, dan sesi login setiap profil terpisah 100%, namun tetap tersusun rapi dalam satu jendela tab seperti Chrome atau Edge.
+**Browserin** adalah browser desktop ringan untuk **Windows 10 & Windows 11** di mana **setiap tab dapat terikat ke profil peran (role) yang berbeda**. Cookies, LocalStorage, dan sesi login setiap profil terpisah 100%, namun tetap tersusun rapi dalam satu jendela tab seperti Chrome atau Edge.
 
 ---
 
-## Mengapa Pakai RoleTab? (Kegunaan Nyata)
+## Mengapa Pakai Browserin? (Kegunaan Nyata)
 
-| Masalah di Browser Biasa | Solusi di RoleTab |
+| Masalah di Browser Biasa | Solusi di Browserin |
 | --- | --- |
 | Login akun baru menimpa sesi akun lama di tab sebelah | Setiap profil punya ruang data terisolasi (`.data_directory()`); buka **Admin** dan **User** berdampingan tanpa saling ganggu |
 | Menguji 2–3 akun anonim baru berulang kali merepotkan | Mode **Ephemeral** membuat ruang sesi sekali pakai yang terpisah per tab dan otomatis bersih saat ditutup |
@@ -39,12 +39,14 @@ Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela 
 
 ## Fitur Unggulan
 
+- **Dual-View Responsive (Desktop + Mobile):** Uji tampilan desktop (bingkai monitor berskala proporsional) dan smartphone (`360 px` / `390 px` / `430 px` skala `1:1`) bersebelahan dalam satu sesi login dan navigasi, lengkap dengan *Mobile UA*, opsi *Sync Scroll* / *Sync Input* / *Sync Click*, dan pemilih *DevTools*.
 - **Profil Role Berwarna & Terisolasi:** Bedakan setiap tab secara instan lewat badge warna role (`adm`, `usr`, `eph`, dll.).
+- **DNS over HTTPS (DoH) & Kata Sandi per Profil:** Atur DNS khusus (`System`, preset DoH, atau Custom) serta kelola simpan/autofill kredensial terenkripsi lokal (DPAPI) terisolasi per profil.
 - **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan ulang kapan saja.
 - **Klik Kanan Tautan ke Profil Lain:** Klik kanan link di halaman Admin $\rightarrow$ *Buka Link di Profil* $\rightarrow$ langsung buka di tab User atau Ephemeral.
-- **Export & Import Profil (`.zip`):** Pindahkan profil beserta sesi login dan pengaturan proxy antar komputer tim dengan aman.
+- **Export & Import Profil (`.zip`):** Pindahkan profil beserta sesi login, proxy, dan pengaturan DNS antar komputer tim dengan aman.
 - **Task Monitor & Crash Recovery:** Pantau pemakaian RAM & PID per profil, dan pulihkan tab yang crash tanpa mematikan tab lainnya.
-- **Download Manager per Profil:** File unduhan otomatis dapat dirapikan ke folder `Downloads\RoleTab\<NamaProfil>\`.
+- **Download Manager per Profil:** File unduhan otomatis dapat dirapikan ke folder `Downloads\Browserin\<NamaProfil>\`.
 - **Zoom & Find-in-Page (`Ctrl+F`) per Tab:** Atur zoom independen (`25%`–`300%`) dan cari teks di halaman dengan cepat.
 - **OAuth / SSO Popup Friendly & Auto-Updater:** Login Google/Microsoft/Auth0 via `window.open()` berjalan normal sesuai sesi tab pemanggil, lengkap dengan pemeriksaan pembaruan otomatis dari halaman rilis GitHub.
 
@@ -52,8 +54,8 @@ Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela 
 
 ## Cara Mulai Cepat
 
-1. Unduh installer terbaru (`RoleTab_..._x64-setup.exe`) dari halaman **[Releases](https://github.com/insansimple/roletab/releases/latest)**.
-2. Jalankan installer (tidak memerlukan hak Administrator; terpasang bersih di akun pengguna Windows).
+1. Unduh file rilis terbaru (`Browserin-win-x64.exe` atau `.zip`) dari halaman **[Releases](https://github.com/insansimple/browserin/releases/latest)**.
+2. Jalankan langsung `Browserin-win-x64.exe` (portabel, tanpa hak Administrator, dengan migrasi otomatis bila sebelumnya memakai data lokal lama).
 3. Buat profil pertama Anda (misal `Admin` merah dan `User` biru), buka tab berdampingan, dan mulai bekerja tanpa bentrok login.
 
 ---
@@ -76,8 +78,8 @@ Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela 
 
 ## Keamanan & Privasi
 
-- **100% Lokal:** Seluruh sesi login, cookies, preferensi, dan workspace hanya tersimpan di direktori lokal Windows Anda (`%LOCALAPPDATA%` & `%APPDATA%`).
-- **Isolasi IPC Ketat:** Situs web yang dibuka di dalam tab berjalan tanpa akses ke API desktop internal (`window.__TAURI__`), sesuai konfigurasi pada [src-tauri/capabilities/default.json](src-tauri/capabilities/default.json).
+- **100% Lokal:** Seluruh sesi login, cookies, preferensi, DNS profil, kata sandi terenkripsi (Windows DPAPI), dan workspace hanya tersimpan di direktori lokal Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
+- **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan kontrol jembatan tervalidasi tanpa membuka API sistem host secara bebas.
 
 ---
 
@@ -86,20 +88,17 @@ Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela 
 
 ### Prasyarat
 - Windows 10 / 11 (x64) dengan Microsoft Edge WebView2 Runtime
-- Rust (stable) & Node.js v22+
+- Rust (stable)
 
 ```powershell
-# 1. Pasang Tauri CLI lokal
-npm ci
+# 1. Jalankan seluruh unit & QA suite workspace (core & desktop)
+cargo test --workspace
 
-# 2. Jalankan seluruh unit & QA suite Rust
-cargo test --manifest-path src-tauri/Cargo.toml
+# 2. Jalankan mode development
+cargo run -p browserin
 
-# 3. Jalankan mode development
-npx tauri dev
-
-# 4. Build installer Windows (.exe NSIS)
-npx tauri build --bundles nsis
+# 3. Build binary release Windows (target/release/browserin.exe)
+cargo build --release -p browserin
 ```
 
 </details>
