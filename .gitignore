@@ -2,6 +2,7 @@
 target/
 core/target/
 desktop/target/
+dist/
 
 # Secrets & signing keys (never commit private keys)
 *.key

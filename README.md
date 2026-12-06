@@ -54,9 +54,10 @@ Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela 
 
 ## Cara Mulai Cepat
 
-1. Unduh file rilis terbaru (`Browserin-win-x64.exe` atau `.zip`) dari halaman **[Releases](https://github.com/insansimple/browserin/releases/latest)**.
-2. Jalankan langsung `Browserin-win-x64.exe` (portabel, tanpa hak Administrator, dengan migrasi otomatis bila sebelumnya memakai data lokal lama).
-3. Buat profil pertama Anda (misal `Admin` merah dan `User` biru), buka tab berdampingan, dan mulai bekerja tanpa bentrok login.
+1. Unduh paket rilis terbaru dari halaman **[Releases](https://github.com/insansimple/browserin/releases/latest)**:
+   - **Installer (`Browserin-win-x64-setup.exe`):** Pemasangan resmi per akun pengguna tanpa hak Administrator (lengkap dengan shortcut Start Menu/Desktop & uninstaller).
+   - **Portable (`Browserin-win-x64.exe` atau `.zip`):** File tunggal siap dijalankan langsung tanpa instalasi.
+2. Jalankan **Browserin**, buat profil pertama Anda (misal `Admin` merah dan `User` biru), lalu buka tab berdampingan tanpa bentrok login.
 
 ---
 
@@ -99,6 +100,9 @@ cargo run -p browserin
 
 # 3. Build binary release Windows (target/release/browserin.exe)
 cargo build --release -p browserin
+
+# 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
+iscc "/DAppVersion=1.0.0" packaging/windows/browserin.iss
 ```
 
 </details>

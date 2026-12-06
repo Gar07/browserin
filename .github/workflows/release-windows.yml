@@ -26,12 +26,33 @@ jobs:
       - name: Run full workspace test suite
         run: cargo test --workspace
 
-      - name: Build Browserin Windows release executable
+      - name: Build Browserin Windows portable & installer artifacts
         run: |
           cargo build --release -p browserin
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/browserin.exe dist/Browserin-win-x64.exe -Force
           Compress-Archive -Path dist/Browserin-win-x64.exe -DestinationPath dist/Browserin-win-x64.zip -Force
+
+          $ver = (Select-String -Path 'desktop/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+          if (-not $iscc -and (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          & $iscc "/DAppVersion=$ver" packaging/windows/browserin.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Browserin-win-x64-artifacts
+          path: |
+            dist/Browserin-win-x64-setup.exe
+            dist/Browserin-win-x64.exe
+            dist/Browserin-win-x64.zip
 
       - name: Create GitHub Draft Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -39,6 +60,7 @@ jobs:
         with:
           draft: true
           files: |
+            dist/Browserin-win-x64-setup.exe
             dist/Browserin-win-x64.exe
             dist/Browserin-win-x64.zip
         env:

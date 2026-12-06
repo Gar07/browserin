@@ -87,6 +87,43 @@ pub fn evaluate_github_release(current_version: &str, release_json: &str) -> Upd
     evaluate_github_release_for_os(current_version, release_json, current_target_os())
 }
 
+fn asset_priority_for_os(name: &str, target_os: TargetOs) -> u8 {
+    let n = name.to_ascii_lowercase();
+    match target_os {
+        TargetOs::Windows => {
+            if n.ends_with("-setup.exe") || n.ends_with("_setup.exe") {
+                3
+            } else if n.ends_with(".exe") {
+                2
+            } else if n.ends_with("-win-x64.zip") || n.ends_with(".zip") {
+                1
+            } else {
+                0
+            }
+        }
+        TargetOs::MacOs => {
+            if n.ends_with(".dmg") {
+                2
+            } else if n.contains("macos") || n.contains("darwin") {
+                1
+            } else {
+                0
+            }
+        }
+        TargetOs::Linux => {
+            if n.ends_with(".appimage") {
+                3
+            } else if n.ends_with(".deb") {
+                2
+            } else if n.contains("linux") {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
 /// Evaluates a GitHub `/releases/latest` JSON payload selecting the matching installer/archive for `target_os`.
 pub fn evaluate_github_release_for_os(
     current_version: &str,
@@ -115,18 +152,8 @@ pub fn evaluate_github_release_for_os(
     let preferred = rel
         .assets
         .iter()
-        .find(|a| {
-            let n = a.name.to_ascii_lowercase();
-            match target_os {
-                TargetOs::Windows => n.ends_with(".exe") || n.ends_with("-win-x64.zip"),
-                TargetOs::MacOs => {
-                    n.ends_with(".dmg") || n.contains("macos") || n.contains("darwin")
-                }
-                TargetOs::Linux => {
-                    n.ends_with(".appimage") || n.ends_with(".deb") || n.contains("linux")
-                }
-            }
-        })
+        .filter(|a| asset_priority_for_os(&a.name, target_os) > 0)
+        .max_by_key(|a| asset_priority_for_os(&a.name, target_os))
         .or_else(|| rel.assets.first());
 
     UpdateCheckResult {
@@ -178,6 +205,19 @@ mod tests {
         assert_eq!(
             evaluate_github_release_for_os("2.1.0", multi, TargetOs::Linux).asset_name.as_deref(),
             Some("Browserin-2.3.0-x86_64.AppImage")
+        );
+
+        let dual_win = r#"{
+            "tag_name": "v1.1.0",
+            "assets": [
+                { "name": "Browserin-win-x64.exe", "browser_download_url": "https://example.test/portable.exe" },
+                { "name": "Browserin-win-x64.zip", "browser_download_url": "https://example.test/portable.zip" },
+                { "name": "Browserin-win-x64-setup.exe", "browser_download_url": "https://example.test/setup.exe" }
+            ]
+        }"#;
+        assert_eq!(
+            evaluate_github_release_for_os("1.0.0", dual_win, TargetOs::Windows).asset_name.as_deref(),
+            Some("Browserin-win-x64-setup.exe")
         );
     }
 
