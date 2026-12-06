@@ -133,8 +133,9 @@ fn stream_https_internal(
     };
 
     unsafe {
+        let ua_w = HSTRING::from(format!("Browserin/{}", env!("CARGO_PKG_VERSION")));
         let session = WinHttpOpen(
-            w!("RoleTab/2.1.0"),
+            &ua_w,
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
             None,
             None,

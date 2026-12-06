@@ -10,7 +10,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "browserin"
-version = "2.1.0"
+version = "1.0.0"
 dependencies = [
  "roletab_core",
  "serde_json",
@@ -351,7 +351,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "roletab_core"
-version = "2.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
