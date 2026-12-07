@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use roletab_core::downloads::{
     compute_eta_secs, format_bytes_human, format_eta_human, format_speed_human,
 };
-use roletab_core::history::HistoryEntry;
+use roletab_core::history::{group_history_entries, HistoryEntry};
 use roletab_core::passwords::SavedPasswordEntry;
 use roletab_core::profile::{DnsMode, ProfileSummary, ProxyMode};
 use roletab_core::responsive::ResponsiveSplitConfig;
@@ -91,6 +91,7 @@ pub enum DropdownKind {
     HistoryRetention,
     SavePasswords,
     AdblockEnabled,
+    AdblockLevel,
     AdblockCosmetic,
     DownloadsDir,
     GroupDownloads,
@@ -118,10 +119,12 @@ pub enum DrawerAction {
     Close,
     SelectMonitorTab(MonitorSubTab),
     ClearHistory,
+    HistoryClearQuery,
     HistoryOpen(String),
     HistoryDelete(String),
     CreateProfile,
     ImportProfile,
+    ProfileClearQuery,
     ProfileMenu(String),
     DownloadOpen(String),
     DownloadReveal(String),
@@ -204,7 +207,11 @@ pub struct DrawerSnapshot {
     pub password_never_count: usize,
     pub revealed_password_id: Option<String>,
     pub history: Vec<HistoryEntry>,
+    pub history_query: String,
+    pub local_tz_offset_secs: i64,
+    pub now_ms: u64,
     pub profiles: Vec<ProfileSummary>,
+    pub profile_query: String,
     pub downloads: Vec<DownloadEntry>,
     pub torrents: Vec<TorrentTaskEntry>,
     pub download_filter: DownloadFilter,
@@ -223,6 +230,7 @@ pub struct DrawerSnapshot {
     pub webview2_version: String,
     pub dev_query: String,
     pub dev_dual_view_active: bool,
+    pub dev_mobile_sim_active: bool,
     pub dev_split_config: ResponsiveSplitConfig,
     pub dev_desktop_zoom_pct: u32,
     pub dev_active_config_tab: DevToolId,
@@ -242,6 +250,30 @@ impl<'a> UnifiedDownloadRow<'a> {
             Self::Torrent(t) => t.added_at_secs,
         }
     }
+}
+
+fn filter_profiles<'a>(profiles: &'a [ProfileSummary], query: &str) -> Vec<&'a ProfileSummary> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return profiles.iter().collect();
+    }
+    profiles
+        .iter()
+        .filter(|p| {
+            let dns_s = p.dns_mode.label().to_ascii_lowercase();
+            let px_s = match p.proxy_mode {
+                ProxyMode::Direct => "direct",
+                ProxyMode::Http => "http",
+                ProxyMode::Socks5 => "socks5",
+            };
+            p.name.to_ascii_lowercase().contains(&q)
+                || p.default_url
+                    .as_deref()
+                    .is_some_and(|u| u.to_ascii_lowercase().contains(&q))
+                || dns_s.contains(&q)
+                || px_s.contains(&q)
+        })
+        .collect()
 }
 
 fn filter_unified_downloads<'a>(
@@ -496,6 +528,125 @@ fn draw_anchor_link(
         windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: 0.45, ..fg }
     };
     draw_line(rt, ux, uy, ux + tw, uy, 1.0, line_col);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_empty_state_card(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: ThemePalette,
+    card: LogicalRect,
+    ico: IconKind,
+    heading: &str,
+    subtitle: &str,
+) {
+    fill_rounded(rt, card, 8.0, pal.surface_bg);
+    draw_rounded(rt, card, 8.0, 1.0, pal.border);
+    draw_icon(
+        f,
+        rt,
+        ico,
+        LogicalRect::new(card.x + (card.w - 30.0) * 0.5, card.y + 16.0, 30.0, 30.0),
+        21.0,
+        pal.text_muted,
+    );
+    draw_text(
+        rt,
+        &f.ui_12_bold,
+        heading,
+        LogicalRect::new(card.x + 14.0, card.y + 52.0, card.w - 28.0, 20.0),
+        pal.text_main,
+        TextAlign::Center,
+    );
+    draw_text(
+        rt,
+        &f.ui_11,
+        subtitle,
+        LogicalRect::new(card.x + 14.0, card.y + 74.0, card.w - 28.0, 32.0),
+        pal.text_muted,
+        TextAlign::Center,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_search_box(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: ThemePalette,
+    x: f32,
+    sub_y: f32,
+    w: f32,
+    query: &str,
+    clear_act: DrawerAction,
+    hover: Option<(f32, f32)>,
+    hits: &mut Vec<DrawerHit>,
+) {
+    let search_box = LogicalRect::new(x, sub_y, w, 32.0);
+    fill_rounded(rt, search_box, 8.0, pal.omnibox_bg);
+    draw_rounded(rt, search_box, 8.0, 1.0, pal.border);
+    draw_icon(
+        f,
+        rt,
+        IconKind::Search,
+        LogicalRect::new(search_box.x + 6.0, sub_y + 4.0, 22.0, 24.0),
+        12.5,
+        pal.text_muted,
+    );
+    if !query.is_empty() {
+        let clr_q_r = LogicalRect::new(
+            search_box.x + search_box.w - 28.0,
+            sub_y + 3.0,
+            26.0,
+            26.0,
+        );
+        if hover.is_some_and(|(hx, hy)| clr_q_r.contains(hx, hy)) {
+            fill_rounded(rt, clr_q_r, 6.0, pal.hover_overlay);
+        }
+        draw_icon(f, rt, IconKind::Xmark, clr_q_r, 11.0, pal.text_muted);
+        hits.push(DrawerHit {
+            rect: clr_q_r,
+            action: clear_act,
+        });
+    }
+}
+
+fn draw_subtle_remove_btn(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: ThemePalette,
+    r: LogicalRect,
+    ico: IconKind,
+    hover: Option<(f32, f32)>,
+) {
+    let hov = hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+    if hov {
+        fill_rounded(rt, r, 6.0, pal.hover_overlay);
+    }
+    draw_icon(
+        f,
+        rt,
+        ico,
+        r,
+        12.0,
+        if hov { pal.danger } else { pal.text_muted },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_small_pill(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    r: LogicalRect,
+    label: &str,
+    bg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    fg: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    border: Option<windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F>,
+) {
+    fill_rounded(rt, r, 5.0, bg);
+    if let Some(bc) = border {
+        draw_rounded(rt, r, 5.0, 1.0, bc);
+    }
+    draw_text(rt, &f.ui_10_bold, label, r, fg, TextAlign::Center);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -822,19 +973,45 @@ pub fn paint_drawer(
     };
     let close_r = LogicalRect::new(area.x + area.w - 38.0, area.y + 7.0, 30.0, 30.0);
     let title_w = if data.active == DrawerTab::Downloads {
-        let tor_r = LogicalRect::new(close_r.x - 102.0, area.y + 9.0, 96.0, 26.0);
-        let url_r = LogicalRect::new(tor_r.x - 82.0, area.y + 9.0, 76.0, 26.0);
-        draw_btn(rt, f, pal, url_r, "Unduh URL", true, false, hover);
-        draw_btn(rt, f, pal, tor_r, "Unduh Torrent", false, false, hover);
+        let has_clearable = data
+            .downloads
+            .iter()
+            .any(|d| !matches!(d.status, DownloadStatus::InProgress | DownloadStatus::Paused))
+            || data
+                .torrents
+                .iter()
+                .any(|t| matches!(t.state, TorrentState::Completed | TorrentState::Error));
+        if has_clearable {
+            let clr_w = measure_text_width(&f.dwrite, &f.ui_11, "Bersihkan").clamp(60.0, 84.0);
+            let clr_r = LogicalRect::new(close_r.x - clr_w - 10.0, area.y + 11.0, clr_w, 22.0);
+            draw_anchor_link(rt, f, pal, clr_r, "Bersihkan", true, hover, TextAlign::Right);
+            hits.push(DrawerHit {
+                rect: clr_r,
+                action: DrawerAction::DownloadConfirmClear,
+            });
+            tooltips.push(DrawerTooltip {
+                rect: clr_r,
+                key: "dl_clear",
+                text: "Bersihkan daftar unduhan yang selesai atau gagal.".into(),
+            });
+            (clr_r.x - area.x - 18.0).max(52.0)
+        } else {
+            area.w - 54.0
+        }
+    } else if data.active == DrawerTab::History && !data.is_ephemeral && !data.history.is_empty() {
+        let clr_w = measure_text_width(&f.dwrite, &f.ui_11, "Bersihkan").clamp(60.0, 84.0);
+        let clr_r = LogicalRect::new(close_r.x - clr_w - 10.0, area.y + 11.0, clr_w, 22.0);
+        draw_anchor_link(rt, f, pal, clr_r, "Bersihkan", true, hover, TextAlign::Right);
         hits.push(DrawerHit {
-            rect: url_r,
-            action: DrawerAction::DownloadPromptUrl,
+            rect: clr_r,
+            action: DrawerAction::ClearHistory,
         });
-        hits.push(DrawerHit {
-            rect: tor_r,
-            action: DrawerAction::DownloadPromptTorrent,
+        tooltips.push(DrawerTooltip {
+            rect: clr_r,
+            key: "hist_clear",
+            text: "Hapus seluruh riwayat profil ini.".into(),
         });
-        (url_r.x - area.x - 20.0).max(52.0)
+        (clr_r.x - area.x - 18.0).max(52.0)
     } else if data.active == DrawerTab::Monitor && data.prefs.app_mode == AppMode::Developer {
         let tw = measure_text_width(&f.dwrite, &f.ui_14_bold, title);
         let badge_x = (area.x + 14.0 + tw + 8.0).min(close_r.x - 42.0);
@@ -878,45 +1055,45 @@ pub fn paint_drawer(
     // Pinned top sub-bar for search/create controls (stays anchored while scrolling below)
     match data.active {
         DrawerTab::History => {
-            let sub_y = scroll_top + 10.0;
-            let search_box = LogicalRect::new(x, sub_y, card_w - 116.0, 32.0);
-            fill_rounded(rt, search_box, 8.0, pal.omnibox_bg);
-            draw_rounded(rt, search_box, 8.0, 1.0, pal.border);
-            let clear_r = LogicalRect::new(x + card_w - 108.0, sub_y, 108.0, 32.0);
-            draw_btn(rt, f, pal, clear_r, "Bersihkan", false, true, hover);
-            if !data.is_ephemeral {
-                hits.push(DrawerHit {
-                    rect: clear_r,
-                    action: DrawerAction::ClearHistory,
-                });
-            }
+            draw_search_box(
+                rt,
+                f,
+                pal,
+                x,
+                scroll_top + 9.0,
+                card_w,
+                &data.history_query,
+                DrawerAction::HistoryClearQuery,
+                hover,
+                &mut hits,
+            );
             scroll_top += 50.0;
             draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
         }
         DrawerTab::Profiles => {
-            let sub_y = scroll_top + 10.0;
-            let create_r = LogicalRect::new(x, sub_y, 108.0, 32.0);
-            let import_r = LogicalRect::new(x + 116.0, sub_y, 96.0, 32.0);
-            draw_btn(rt, f, pal, create_r, "Buat Profil", true, false, hover);
-            draw_btn(rt, f, pal, import_r, "Impor Zip", false, false, hover);
-            hits.push(DrawerHit {
-                rect: create_r,
-                action: DrawerAction::CreateProfile,
-            });
-            hits.push(DrawerHit {
-                rect: import_r,
-                action: DrawerAction::ImportProfile,
-            });
+            draw_search_box(
+                rt,
+                f,
+                pal,
+                x,
+                scroll_top + 9.0,
+                card_w,
+                &data.profile_query,
+                DrawerAction::ProfileClearQuery,
+                hover,
+                &mut hits,
+            );
             scroll_top += 50.0;
             draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
         }
         DrawerTab::Workspaces => {
-            let sub_y = scroll_top + 10.0;
-            let name_box = LogicalRect::new(x, sub_y, card_w - 134.0, 32.0);
+            let sub_y = scroll_top + 9.0;
+            let save_w = 88.0_f32;
+            let name_box = LogicalRect::new(x, sub_y, (card_w - save_w - 8.0).max(80.0), 32.0);
             fill_rounded(rt, name_box, 8.0, pal.omnibox_bg);
             draw_rounded(rt, name_box, 8.0, 1.0, pal.border);
-            let save_r = LogicalRect::new(x + card_w - 128.0, sub_y, 128.0, 32.0);
-            draw_btn(rt, f, pal, save_r, "Simpan Workspace", true, false, hover);
+            let save_r = LogicalRect::new(x + card_w - save_w, sub_y, save_w, 32.0);
+            draw_btn(rt, f, pal, save_r, "Simpan", true, false, hover);
             hits.push(DrawerHit {
                 rect: save_r,
                 action: DrawerAction::WorkspaceCreate,
@@ -925,26 +1102,18 @@ pub fn paint_drawer(
             draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
         }
         DrawerTab::Downloads => {
-            let sub_y = scroll_top + 9.0;
-            let search_box = LogicalRect::new(x, sub_y, card_w, 32.0);
-            fill_rounded(rt, search_box, 8.0, pal.omnibox_bg);
-            draw_rounded(rt, search_box, 8.0, 1.0, pal.border);
-            if !data.download_query.is_empty() {
-                let clr_q_r = LogicalRect::new(
-                    search_box.x + search_box.w - 28.0,
-                    sub_y + 3.0,
-                    26.0,
-                    26.0,
-                );
-                if hover.is_some_and(|(hx, hy)| clr_q_r.contains(hx, hy)) {
-                    fill_rounded(rt, clr_q_r, 6.0, pal.hover_overlay);
-                }
-                draw_icon(f, rt, IconKind::Xmark, clr_q_r, 11.0, pal.text_muted);
-                hits.push(DrawerHit {
-                    rect: clr_q_r,
-                    action: DrawerAction::DownloadClearQuery,
-                });
-            }
+            draw_search_box(
+                rt,
+                f,
+                pal,
+                x,
+                scroll_top + 9.0,
+                card_w,
+                &data.download_query,
+                DrawerAction::DownloadClearQuery,
+                hover,
+                &mut hits,
+            );
             scroll_top += 50.0;
             draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
 
@@ -995,32 +1164,28 @@ pub fn paint_drawer(
             scroll_top += sub_h;
         }
         DrawerTab::DeveloperToolbox => {
-            let sub_y = scroll_top + 9.0;
-            let search_box = LogicalRect::new(x, sub_y, card_w, 32.0);
-            fill_rounded(rt, search_box, 8.0, pal.omnibox_bg);
-            draw_rounded(rt, search_box, 8.0, 1.0, pal.border);
-            if !data.dev_query.is_empty() {
-                let clr_q_r = LogicalRect::new(
-                    search_box.x + search_box.w - 28.0,
-                    sub_y + 3.0,
-                    26.0,
-                    26.0,
-                );
-                if hover.is_some_and(|(hx, hy)| clr_q_r.contains(hx, hy)) {
-                    fill_rounded(rt, clr_q_r, 6.0, pal.hover_overlay);
-                }
-                draw_icon(f, rt, IconKind::Xmark, clr_q_r, 11.0, pal.text_muted);
-                hits.push(DrawerHit {
-                    rect: clr_q_r,
-                    action: DrawerAction::DevClearQuery,
-                });
-            }
+            draw_search_box(
+                rt,
+                f,
+                pal,
+                x,
+                scroll_top + 9.0,
+                card_w,
+                &data.dev_query,
+                DrawerAction::DevClearQuery,
+                hover,
+                &mut hits,
+            );
             scroll_top += 50.0;
             draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
         }
     }
 
-    let footer_h = if data.active == DrawerTab::Downloads { 48.0_f32 } else { 0.0 };
+    let footer_h = if matches!(data.active, DrawerTab::Downloads | DrawerTab::Profiles) {
+        48.0_f32
+    } else {
+        0.0
+    };
     let body_bottom = (area.y + area.h - footer_h).max(scroll_top + 1.0);
     let body_h = (body_bottom - scroll_top).max(1.0);
     let clip_bottom = body_bottom;
@@ -1043,133 +1208,298 @@ pub fn paint_drawer(
 
     match data.active {
         DrawerTab::History => {
-            if data.is_ephemeral {
-                draw_text(
-                    rt,
-                    &f.ui_12_wrap,
-                    "Tab Ephemeral tidak menyimpan riwayat ke disk.",
-                    LogicalRect::new(x + 4.0, y + 6.0, card_w - 8.0, 48.0),
-                    pal.text_muted,
-                    TextAlign::Left,
-                );
-                unscroll_h += 54.0;
-            } else if data.history.is_empty() {
-                draw_text(
-                    rt,
-                    &f.ui_12,
-                    "Belum ada riwayat penjelajahan (0).",
-                    LogicalRect::new(x + 4.0, y + 6.0, card_w - 8.0, 28.0),
-                    pal.text_muted,
-                    TextAlign::Left,
-                );
-                unscroll_h += 34.0;
+            if data.is_ephemeral || data.history.is_empty() {
+                let empty_card = LogicalRect::new(x, y + 4.0, card_w, 116.0);
+                let (ico, heading, sub) = if data.is_ephemeral {
+                    (
+                        IconKind::ShieldOff,
+                        "Mode Ephemeral",
+                        "Riwayat penjelajahan tidak disimpan ke disk di tab sementara.",
+                    )
+                } else if !data.history_query.is_empty() {
+                    (
+                        IconKind::Search,
+                        "Tidak Ada Hasil",
+                        "Coba kata kunci judul atau domain situs lainnya.",
+                    )
+                } else {
+                    (
+                        IconKind::History,
+                        "Riwayat Kosong (0)",
+                        "Halaman yang Anda kunjungi di profil ini akan tercatat di sini.",
+                    )
+                };
+                draw_empty_state_card(rt, f, pal, empty_card, ico, heading, sub);
+                unscroll_h += 126.0;
             } else {
-                for entry in data.history.iter().take(120) {
-                    let card = LogicalRect::new(x, y, card_w, 52.0);
-                    if card.y + card.h >= scroll_top && card.y <= area.y + area.h {
-                        fill_rounded(rt, card, 8.0, pal.surface_bg);
-                        draw_rounded(rt, card, 8.0, 1.0, pal.border);
-                        let open_r = LogicalRect::new(card.x + 8.0, card.y + 4.0, card.w - 46.0, 44.0);
-                        let title_t = if entry.title.trim().is_empty() {
-                            entry.url.as_str()
-                        } else {
-                            entry.title.as_str()
-                        };
-                        draw_text(
-                            rt,
-                            &f.ui_12_bold,
-                            title_t,
-                            LogicalRect::new(open_r.x, open_r.y, open_r.w, 20.0),
-                            pal.text_main,
-                            TextAlign::Left,
-                        );
+                let shown_slice = &data.history[..data.history.len().min(150)];
+                let groups = group_history_entries(
+                    shown_slice,
+                    data.now_ms,
+                    data.local_tz_offset_secs,
+                );
+                let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    a: 0.45,
+                    ..pal.border
+                };
+                for (grp, items) in groups {
+                    let grp_lbl = format!("{} | {} halaman", grp.label(), items.len());
+                    if y + 22.0 >= scroll_top && y <= area.y + area.h {
                         draw_text(
                             rt,
                             &f.ui_11,
-                            &entry.url,
-                            LogicalRect::new(open_r.x, open_r.y + 21.0, open_r.w, 18.0),
+                            &grp_lbl,
+                            LogicalRect::new(x + 2.0, y, card_w - 4.0, 20.0),
                             pal.text_muted,
                             TextAlign::Left,
                         );
-                        hits.push(DrawerHit {
-                            rect: open_r,
-                            action: DrawerAction::HistoryOpen(entry.url.clone()),
-                        });
-                        let del_r = LogicalRect::new(card.x + card.w - 34.0, card.y + 12.0, 28.0, 28.0);
-                        if body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy)) {
-                            fill_rounded(rt, del_r, 6.0, pal.hover_overlay);
-                        }
-                        draw_icon(f, rt, IconKind::Trash, del_r, 12.0, pal.danger);
-                        hits.push(DrawerHit {
-                            rect: del_r,
-                            action: DrawerAction::HistoryDelete(entry.url.clone()),
-                        });
                     }
-                    y += 58.0;
-                    unscroll_h += 58.0;
+                    y += 22.0;
+                    unscroll_h += 22.0;
+
+                    let row_h = 46.0_f32;
+                    let card_h = (items.len() as f32) * row_h + 4.0;
+                    let group_card = LogicalRect::new(x, y, card_w, card_h);
+                    let card_vis = group_card.y + group_card.h >= scroll_top && group_card.y <= area.y + area.h;
+                    if card_vis {
+                        fill_rounded(rt, group_card, 8.0, pal.surface_bg);
+                        draw_rounded(rt, group_card, 8.0, 1.0, pal.border);
+                    }
+
+                    for (idx, (entry, meta)) in items.iter().enumerate() {
+                        let ry = y + 2.0 + (idx as f32) * row_h;
+                        let row_r = LogicalRect::new(x + 2.0, ry, card_w - 4.0, row_h);
+                        if row_r.y + row_r.h >= scroll_top && row_r.y <= area.y + area.h {
+                            if idx > 0 {
+                                draw_line(
+                                    rt,
+                                    x + 12.0,
+                                    ry,
+                                    x + card_w - 12.0,
+                                    ry,
+                                    1.0,
+                                    sep_col,
+                                );
+                            }
+                            let row_hovered = body_hover.is_some_and(|(hx, hy)| row_r.contains(hx, hy));
+                            if row_hovered {
+                                fill_rounded(
+                                    rt,
+                                    LogicalRect::new(row_r.x + 3.0, row_r.y + 3.0, row_r.w - 6.0, row_r.h - 6.0),
+                                    6.0,
+                                    pal.hover_overlay,
+                                );
+                            }
+
+                            let ico_box = LogicalRect::new(row_r.x + 9.0, ry + 11.0, 24.0, 24.0);
+                            fill_rounded(rt, ico_box, 6.0, pal.panel_bg);
+                            draw_icon(
+                                f,
+                                rt,
+                                IconKind::Compass,
+                                ico_box,
+                                12.5,
+                                if row_hovered { pal.accent } else { pal.text_muted },
+                            );
+
+                            let del_r = LogicalRect::new(row_r.x + row_r.w - 32.0, ry + 10.0, 26.0, 26.0);
+                            let del_hovered = body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy));
+                            let text_x = ico_box.x + ico_box.w + 9.0;
+                            let text_right_limit = if row_hovered { del_r.x - 4.0 } else { row_r.x + row_r.w - 10.0 };
+                            let text_w = (text_right_limit - text_x).max(40.0);
+
+                            let title_t = if entry.title.trim().is_empty() {
+                                entry.url.as_str()
+                            } else {
+                                entry.title.as_str()
+                            };
+                            draw_text(
+                                rt,
+                                &f.ui_12_bold,
+                                title_t,
+                                LogicalRect::new(text_x, ry + 5.0, text_w, 18.0),
+                                pal.text_main,
+                                TextAlign::Left,
+                            );
+                            draw_text(
+                                rt,
+                                &f.ui_11,
+                                meta,
+                                LogicalRect::new(text_x, ry + 24.0, text_w, 16.0),
+                                pal.text_muted,
+                                TextAlign::Left,
+                            );
+
+                            if row_hovered {
+                                if del_hovered {
+                                    fill_rounded(rt, del_r, 6.0, pal.surface_bg);
+                                }
+                                draw_icon(
+                                    f,
+                                    rt,
+                                    IconKind::Xmark,
+                                    del_r,
+                                    11.0,
+                                    if del_hovered { pal.danger } else { pal.text_muted },
+                                );
+                            }
+                            push_clipped_hit(
+                                &mut hits,
+                                del_r,
+                                DrawerAction::HistoryDelete(entry.url.clone()),
+                                scroll_top,
+                                area.y + area.h,
+                            );
+                            let open_r = LogicalRect::new(row_r.x, ry, (del_r.x - row_r.x - 2.0).max(20.0), row_h);
+                            push_clipped_hit(
+                                &mut hits,
+                                open_r,
+                                DrawerAction::HistoryOpen(entry.url.clone()),
+                                scroll_top,
+                                area.y + area.h,
+                            );
+                            push_clipped_tooltip(
+                                &mut tooltips,
+                                open_r,
+                                "hist_url",
+                                entry.url.clone(),
+                                scroll_top,
+                                area.y + area.h,
+                            );
+                        }
+                    }
+                    y += card_h + 10.0;
+                    unscroll_h += card_h + 10.0;
                 }
             }
         }
         DrawerTab::Profiles => {
-            if data.profiles.is_empty() {
-                draw_text(
-                    rt,
-                    &f.ui_12,
-                    "Belum ada profil (0).",
-                    LogicalRect::new(x + 4.0, y + 6.0, card_w - 8.0, 28.0),
-                    pal.text_muted,
-                    TextAlign::Left,
-                );
-                unscroll_h += 34.0;
+            let filtered_profiles = filter_profiles(&data.profiles, &data.profile_query);
+            if filtered_profiles.is_empty() {
+                let empty_card = LogicalRect::new(x, y + 4.0, card_w, 116.0);
+                let (ico, heading, sub) = if data.profiles.is_empty() {
+                    (
+                        IconKind::Users,
+                        "Belum Ada Profil (0)",
+                        "Buat profil peran untuk memisahkan cookies dan sesi login.",
+                    )
+                } else {
+                    (
+                        IconKind::Search,
+                        "Tidak Ada Hasil (0)",
+                        "Coba kata kunci nama profil, URL default, atau DNS/Proxy.",
+                    )
+                };
+                draw_empty_state_card(rt, f, pal, empty_card, ico, heading, sub);
+                unscroll_h += 126.0;
             } else {
-                for prof in &data.profiles {
-                    let has_url = prof.default_url.as_ref().is_some_and(|u| !u.trim().is_empty());
-                    let card_h = if has_url { 62.0 } else { 52.0 };
-                    let card = LogicalRect::new(x, y, card_w, card_h);
-                    if card.y + card.h >= scroll_top && card.y <= area.y + area.h {
+                let open_tabs_total: usize = filtered_profiles.iter().map(|p| p.open_tab_count).sum();
+                let grp_lbl = format!(
+                    "Daftar Profil | {} profil | {} tab",
+                    filtered_profiles.len(),
+                    open_tabs_total
+                );
+                if y + 22.0 >= scroll_top && y <= clip_bottom {
+                    draw_text(
+                        rt,
+                        &f.ui_11,
+                        &grp_lbl,
+                        LogicalRect::new(x + 2.0, y, card_w - 4.0, 20.0),
+                        pal.text_muted,
+                        TextAlign::Left,
+                    );
+                }
+                y += 22.0;
+                unscroll_h += 22.0;
+
+                let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    a: 0.45,
+                    ..pal.border
+                };
+                let row_heights: Vec<f32> = filtered_profiles
+                    .iter()
+                    .map(|p| {
+                        if p.default_url.as_ref().is_some_and(|u| !u.trim().is_empty()) {
+                            62.0
+                        } else {
+                            52.0
+                        }
+                    })
+                    .collect();
+                let card_h = row_heights.iter().sum::<f32>() + 4.0;
+                let group_card = LogicalRect::new(x, y, card_w, card_h);
+                if group_card.y + group_card.h >= scroll_top && group_card.y <= clip_bottom {
+                    fill_rounded(rt, group_card, 8.0, pal.surface_bg);
+                    draw_rounded(rt, group_card, 8.0, 1.0, pal.border);
+                }
+
+                let mut ry = y + 2.0;
+                for (idx, prof) in filtered_profiles.iter().enumerate() {
+                    let row_h = row_heights[idx];
+                    let row_r = LogicalRect::new(x + 2.0, ry, card_w - 4.0, row_h);
+                    if row_r.y + row_r.h >= scroll_top && row_r.y <= clip_bottom {
+                        if idx > 0 {
+                            draw_line(rt, x + 12.0, ry, x + card_w - 12.0, ry, 1.0, sep_col);
+                        }
+                        let row_hovered = body_hover.is_some_and(|(hx, hy)| row_r.contains(hx, hy));
+                        if row_hovered {
+                            fill_rounded(
+                                rt,
+                                LogicalRect::new(row_r.x + 3.0, row_r.y + 3.0, row_r.w - 6.0, row_r.h - 6.0),
+                                6.0,
+                                pal.hover_overlay,
+                            );
+                        }
+
                         let dot_col = parse_hex_color(&prof.color, pal.accent);
-                        fill_rounded(rt, card, 8.0, pal.surface_bg);
-                        draw_rounded(
-                            rt,
-                            card,
-                            8.0,
-                            1.0,
-                            if prof.is_default { dot_col } else { pal.border },
-                        );
+                        let avatar_r = LogicalRect::new(row_r.x + 10.0, ry + (row_h - 28.0) * 0.5, 28.0, 28.0);
+                        fill_rounded(rt, avatar_r, 7.0, dot_col);
+                        let initial: String = prof
+                            .name
+                            .chars()
+                            .next()
+                            .map(|c| c.to_uppercase().to_string())
+                            .unwrap_or_else(|| "R".into());
+                        draw_text(rt, &f.ui_12_bold, &initial, avatar_r, contrast_fg(dot_col), TextAlign::Center);
 
-                        let dot = LogicalRect::new(card.x + 12.0, card.y + (card_h - 10.0) * 0.5, 10.0, 10.0);
-                        fill_rounded(rt, dot, 5.0, dot_col);
-
-                        let more_r = LogicalRect::new(
-                            card.x + card.w - 36.0,
-                            card.y + (card_h - 28.0) * 0.5,
-                            28.0,
-                            28.0,
-                        );
+                        let more_r = LogicalRect::new(row_r.x + row_r.w - 34.0, ry + (row_h - 28.0) * 0.5, 28.0, 28.0);
                         if body_hover.is_some_and(|(hx, hy)| more_r.contains(hx, hy)) {
-                            fill_rounded(rt, more_r, 6.0, pal.hover_overlay);
+                            fill_rounded(rt, more_r, 6.0, pal.surface_bg);
                         }
                         draw_icon(f, rt, IconKind::MoreVert, more_r, 14.0, pal.text_main);
-                        hits.push(DrawerHit {
-                            rect: more_r,
-                            action: DrawerAction::ProfileMenu(prof.id.clone()),
-                        });
+                        push_clipped_hit(
+                            &mut hits,
+                            more_r,
+                            DrawerAction::ProfileMenu(prof.id.clone()),
+                            scroll_top,
+                            clip_bottom,
+                        );
 
-                        let text_x = card.x + 30.0;
-                        let text_w = (more_r.x - text_x - 6.0).max(60.0);
-
-                        let mut title_row = prof.name.clone();
+                        let text_x = avatar_r.x + avatar_r.w + 10.0;
+                        let is_active_prof = data.active_tab_profile_id.as_deref() == Some(prof.id.as_str());
+                        let mut badge_right = more_r.x - 4.0;
                         if prof.is_default {
-                            title_row.push_str(" | Default");
+                            let def_r = LogicalRect::new(badge_right - 46.0, ry + 8.0, 46.0, 17.0);
+                            draw_small_pill(rt, f, def_r, "Default", pal.panel_bg, pal.text_muted, Some(pal.border));
+                            badge_right = def_r.x - 4.0;
                         }
+                        if is_active_prof {
+                            let act_r = LogicalRect::new(badge_right - 38.0, ry + 8.0, 38.0, 17.0);
+                            draw_small_pill(rt, f, act_r, "Aktif", pal.accent, contrast_fg(pal.accent), None);
+                            badge_right = act_r.x - 4.0;
+                        }
+
+                        let name_w = (badge_right - text_x).max(48.0);
+                        let meta_w = (more_r.x - text_x - 6.0).max(60.0);
                         draw_text(
                             rt,
                             &f.ui_12_bold,
-                            &title_row,
-                            LogicalRect::new(text_x, card.y + 7.0, text_w, 18.0),
+                            &prof.name,
+                            LogicalRect::new(text_x, ry + 7.0, name_w, 18.0),
                             pal.text_main,
                             TextAlign::Left,
                         );
+
                         let mut meta = format!("{} | {} tab", format_bytes(prof.size_bytes), prof.open_tab_count);
                         if prof.dns_mode != DnsMode::System {
                             meta.push_str(&format!(" | DNS {}", prof.dns_mode.label()));
@@ -1196,24 +1526,19 @@ pub fn paint_drawer(
                             rt,
                             &f.ui_11,
                             &meta,
-                            LogicalRect::new(text_x, card.y + 26.0, text_w, 16.0),
+                            LogicalRect::new(text_x, ry + 26.0, meta_w, 16.0),
                             pal.text_muted,
                             TextAlign::Left,
                         );
                         if let Some(u) = prof.default_url.as_ref().filter(|s| !s.trim().is_empty()) {
-                            draw_text(
-                                rt,
-                                &f.ui_11,
-                                u,
-                                LogicalRect::new(text_x, card.y + 42.0, text_w, 15.0),
-                                pal.accent,
-                                TextAlign::Left,
-                            );
+                            let url_r = LogicalRect::new(text_x, ry + 42.0, meta_w, 15.0);
+                            draw_text(rt, &f.ui_11, u, url_r, pal.text_muted, TextAlign::Left);
+                            push_clipped_tooltip(&mut tooltips, url_r, "prof_url", u.clone(), scroll_top, clip_bottom);
                         }
                     }
-                    y += card_h + 8.0;
-                    unscroll_h += card_h + 8.0;
+                    ry += row_h;
                 }
+                unscroll_h += card_h + 10.0;
             }
         }
         DrawerTab::Downloads => {
@@ -1225,24 +1550,34 @@ pub fn paint_drawer(
             );
 
             if filtered.is_empty() {
-                let empty_msg = if !data.download_query.trim().is_empty() {
-                    "Tidak ada file unduhan yang cocok (0)."
+                let empty_card = LogicalRect::new(x, y + 4.0, card_w, 116.0);
+                let (ico, heading, sub) = if !data.download_query.trim().is_empty() {
+                    (
+                        IconKind::Search,
+                        "Tidak Ada Hasil (0)",
+                        "Coba kata kunci nama berkas atau profil lainnya.",
+                    )
                 } else {
                     match data.download_filter {
-                        DownloadFilter::All => "Belum ada unduhan (0).",
-                        DownloadFilter::Active => "Tidak ada unduhan aktif saat ini (0).",
-                        DownloadFilter::Completed => "Belum ada unduhan selesai (0).",
+                        DownloadFilter::All => (
+                            IconKind::Download,
+                            "Belum Ada Unduhan (0)",
+                            "Unduhan web maupun torrent akan muncul dan dipantau di sini.",
+                        ),
+                        DownloadFilter::Active => (
+                            IconKind::Download,
+                            "Tidak Ada Unduhan Aktif (0)",
+                            "Saat ada file atau torrent berjalan, progresnya tampil di sini.",
+                        ),
+                        DownloadFilter::Completed => (
+                            IconKind::Check,
+                            "Belum Ada Unduhan Selesai (0)",
+                            "Berkas yang sudah selesai diunduh dapat dibuka langsung dari sini.",
+                        ),
                     }
                 };
-                draw_text(
-                    rt,
-                    &f.ui_12,
-                    empty_msg,
-                    LogicalRect::new(x + 4.0, y + 6.0, card_w - 8.0, 26.0),
-                    pal.text_muted,
-                    TextAlign::Left,
-                );
-                unscroll_h += 34.0;
+                draw_empty_state_card(rt, f, pal, empty_card, ico, heading, sub);
+                unscroll_h += 126.0;
             } else {
                 for row in filtered {
                     match row {
@@ -1480,10 +1815,7 @@ pub fn paint_drawer(
                                         let b_dir = LogicalRect::new(card.x + 98.0, btn_y, 118.0, 24.0);
                                         draw_btn(rt, f, pal, b_open, "Buka File", false, false, body_hover);
                                         draw_btn(rt, f, pal, b_dir, "Buka Folder", false, false, body_hover);
-                                        if body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy)) {
-                                            fill_rounded(rt, del_r, 6.0, pal.hover_overlay);
-                                        }
-                                        draw_icon(f, rt, IconKind::Trash, del_r, 13.0, pal.danger);
+                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_open, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, b_dir, DrawerAction::DownloadReveal(dl.path.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, del_r, DrawerAction::DownloadRemove(dl.id.clone()), scroll_top, clip_bottom);
@@ -1491,10 +1823,7 @@ pub fn paint_drawer(
                                     DownloadStatus::Failed | DownloadStatus::Cancelled => {
                                         let b_res = LogicalRect::new(card.x + 10.0, btn_y, 78.0, 24.0);
                                         draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
-                                        if body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy)) {
-                                            fill_rounded(rt, del_r, 6.0, pal.hover_overlay);
-                                        }
-                                        draw_icon(f, rt, IconKind::Trash, del_r, 13.0, pal.danger);
+                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, del_r, DrawerAction::DownloadRemove(dl.id.clone()), scroll_top, clip_bottom);
                                     }
@@ -1706,20 +2035,14 @@ pub fn paint_drawer(
                                     | TorrentState::Seeding => {
                                         let b_pause = LogicalRect::new(card.x + 10.0, btn_y, 74.0, 24.0);
                                         draw_btn(rt, f, pal, b_pause, "Jeda", false, false, body_hover);
-                                        if body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy)) {
-                                            fill_rounded(rt, del_r, 6.0, pal.hover_overlay);
-                                        }
-                                        draw_icon(f, rt, IconKind::Trash, del_r, 13.0, pal.danger);
+                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_pause, DrawerAction::TorrentPause(tor.id.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, del_r, DrawerAction::TorrentRemove(tor.id.clone()), scroll_top, clip_bottom);
                                     }
                                     TorrentState::Paused | TorrentState::Error => {
                                         let b_res = LogicalRect::new(card.x + 10.0, btn_y, 78.0, 24.0);
                                         draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
-                                        if body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy)) {
-                                            fill_rounded(rt, del_r, 6.0, pal.hover_overlay);
-                                        }
-                                        draw_icon(f, rt, IconKind::Trash, del_r, 13.0, pal.danger);
+                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_res, DrawerAction::TorrentResume(tor.id.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, del_r, DrawerAction::TorrentRemove(tor.id.clone()), scroll_top, clip_bottom);
                                     }
@@ -1728,10 +2051,7 @@ pub fn paint_drawer(
                                         let b_dir = LogicalRect::new(card.x + 98.0, btn_y, 118.0, 24.0);
                                         draw_btn(rt, f, pal, b_open, "Buka File", false, false, body_hover);
                                         draw_btn(rt, f, pal, b_dir, "Buka Folder", false, false, body_hover);
-                                        if body_hover.is_some_and(|(hx, hy)| del_r.contains(hx, hy)) {
-                                            fill_rounded(rt, del_r, 6.0, pal.hover_overlay);
-                                        }
-                                        draw_icon(f, rt, IconKind::Trash, del_r, 13.0, pal.danger);
+                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_open, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, b_dir, DrawerAction::TorrentReveal(open_path), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, del_r, DrawerAction::TorrentRemove(tor.id.clone()), scroll_top, clip_bottom);
@@ -1747,53 +2067,123 @@ pub fn paint_drawer(
         }
         DrawerTab::Workspaces => {
             if data.workspaces.is_empty() {
-                draw_text(
+                let empty_card = LogicalRect::new(x, y + 4.0, card_w, 116.0);
+                draw_empty_state_card(
                     rt,
-                    &f.ui_12,
-                    "Belum ada workspace tersimpan (0).",
-                    LogicalRect::new(x + 4.0, y + 6.0, card_w - 8.0, 26.0),
-                    pal.text_muted,
-                    TextAlign::Left,
+                    f,
+                    pal,
+                    empty_card,
+                    IconKind::Layers,
+                    "Belum Ada Workspace (0)",
+                    "Simpan kombinasi tab aktif Anda untuk diluncurkan lagi 1 klik.",
                 );
-                unscroll_h += 34.0;
+                unscroll_h += 126.0;
             } else {
-                for ws in &data.workspaces {
-                    let card = LogicalRect::new(x, y, card_w, 58.0);
-                    if card.y + card.h >= scroll_top && card.y <= area.y + area.h {
-                        fill_rounded(rt, card, 8.0, pal.surface_bg);
-                        draw_rounded(rt, card, 8.0, 1.0, pal.border);
+                let grp_lbl = format!("Preset Tersimpan | {} workspace", data.workspaces.len());
+                if y + 22.0 >= scroll_top && y <= area.y + area.h {
+                    draw_text(
+                        rt,
+                        &f.ui_11,
+                        &grp_lbl,
+                        LogicalRect::new(x + 2.0, y, card_w - 4.0, 20.0),
+                        pal.text_muted,
+                        TextAlign::Left,
+                    );
+                }
+                y += 22.0;
+                unscroll_h += 22.0;
+
+                let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    a: 0.45,
+                    ..pal.border
+                };
+                let row_h = 56.0_f32;
+                let card_h = (data.workspaces.len() as f32) * row_h + 4.0;
+                let group_card = LogicalRect::new(x, y, card_w, card_h);
+                if group_card.y + group_card.h >= scroll_top && group_card.y <= area.y + area.h {
+                    fill_rounded(rt, group_card, 8.0, pal.surface_bg);
+                    draw_rounded(rt, group_card, 8.0, 1.0, pal.border);
+                }
+
+                for (idx, ws) in data.workspaces.iter().enumerate() {
+                    let ry = y + 2.0 + (idx as f32) * row_h;
+                    let row_r = LogicalRect::new(x + 2.0, ry, card_w - 4.0, row_h);
+                    if row_r.y + row_r.h >= scroll_top && row_r.y <= area.y + area.h {
+                        if idx > 0 {
+                            draw_line(rt, x + 12.0, ry, x + card_w - 12.0, ry, 1.0, sep_col);
+                        }
+                        let row_hovered = body_hover.is_some_and(|(hx, hy)| row_r.contains(hx, hy));
+                        if row_hovered {
+                            fill_rounded(
+                                rt,
+                                LogicalRect::new(row_r.x + 3.0, row_r.y + 3.0, row_r.w - 6.0, row_r.h - 6.0),
+                                6.0,
+                                pal.hover_overlay,
+                            );
+                        }
+
+                        let del_r = LogicalRect::new(row_r.x + row_r.w - 32.0, ry + 15.0, 26.0, 26.0);
+                        let launch_r = LogicalRect::new(del_r.x - 66.0, ry + 14.0, 60.0, 28.0);
+                        let text_w = (launch_r.x - row_r.x - 16.0).max(60.0);
+
                         draw_text(
                             rt,
                             &f.ui_12_bold,
                             &ws.name,
-                            LogicalRect::new(card.x + 10.0, card.y + 8.0, card.w - 160.0, 20.0),
+                            LogicalRect::new(row_r.x + 10.0, ry + 8.0, text_w, 18.0),
                             pal.text_main,
                             TextAlign::Left,
                         );
+
+                        let mut role_pairs: Vec<(&str, &str)> = Vec::new();
+                        for ts in &ws.tabs {
+                            if !role_pairs.iter().any(|(n, _)| *n == ts.profile_name.as_str()) {
+                                role_pairs.push((ts.profile_name.as_str(), ts.profile_color.as_str()));
+                            }
+                        }
+                        let mut dot_x = row_r.x + 10.0;
+                        for (_, col_hex) in role_pairs.iter().take(4) {
+                            let c = parse_hex_color(col_hex, pal.accent);
+                            fill_rounded(rt, LogicalRect::new(dot_x, ry + 33.0, 8.0, 8.0), 4.0, c);
+                            dot_x += 11.0;
+                        }
+                        let role_names: Vec<&str> = role_pairs.iter().take(3).map(|(n, _)| *n).collect();
+                        let meta_txt = if role_names.is_empty() {
+                            format!("{} tab", ws.tabs.len())
+                        } else if role_pairs.len() > 3 {
+                            format!("{} tab | {}, ...", ws.tabs.len(), role_names.join(", "))
+                        } else {
+                            format!("{} tab | {}", ws.tabs.len(), role_names.join(", "))
+                        };
+                        let meta_x = if role_pairs.is_empty() { row_r.x + 10.0 } else { dot_x + 3.0 };
                         draw_text(
                             rt,
                             &f.ui_11,
-                            &format!("{} tab", ws.tabs.len()),
-                            LogicalRect::new(card.x + 10.0, card.y + 30.0, card.w - 160.0, 16.0),
+                            &meta_txt,
+                            LogicalRect::new(meta_x, ry + 29.0, (launch_r.x - meta_x - 6.0).max(30.0), 16.0),
                             pal.text_muted,
                             TextAlign::Left,
                         );
-                        let launch_r = LogicalRect::new(card.x + card.w - 140.0, card.y + 15.0, 68.0, 28.0);
-                        let del_r = LogicalRect::new(card.x + card.w - 66.0, card.y + 15.0, 56.0, 28.0);
-                        draw_btn(rt, f, pal, launch_r, "Lanjut", true, false, body_hover);
-                        draw_btn(rt, f, pal, del_r, "Hapus", false, true, body_hover);
-                        hits.push(DrawerHit {
-                            rect: launch_r,
-                            action: DrawerAction::WorkspaceLaunch(ws.id.clone()),
-                        });
-                        hits.push(DrawerHit {
-                            rect: del_r,
-                            action: DrawerAction::WorkspaceDelete(ws.id.clone()),
-                        });
+
+                        draw_btn(rt, f, pal, launch_r, "Buka", true, false, body_hover);
+                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Xmark, body_hover);
+                        push_clipped_hit(
+                            &mut hits,
+                            launch_r,
+                            DrawerAction::WorkspaceLaunch(ws.id.clone()),
+                            scroll_top,
+                            area.y + area.h,
+                        );
+                        push_clipped_hit(
+                            &mut hits,
+                            del_r,
+                            DrawerAction::WorkspaceDelete(ws.id.clone()),
+                            scroll_top,
+                            area.y + area.h,
+                        );
                     }
-                    y += 66.0;
-                    unscroll_h += 66.0;
                 }
+                unscroll_h += card_h + 10.0;
             }
         }
         DrawerTab::Monitor => {
@@ -1984,6 +2374,10 @@ pub fn paint_drawer(
                     };
                     let pw_val = if data.prefs.save_passwords { "Aktif" } else { "Mati" };
                     let ab_en_val = if data.prefs.adblock.enabled { "Aktif" } else { "Mati" };
+                    let ab_lvl_val = match data.prefs.adblock.level {
+                        roletab_core::adblock::AdblockLevel::Aggressive => "Agresif",
+                        roletab_core::adblock::AdblockLevel::Standard => "Standar",
+                    };
                     let ab_cos_val = if data.prefs.adblock.cosmetic_enabled { "Aktif" } else { "Mati" };
 
                     let dl_loc_val = if data.has_custom_downloads_dir {
@@ -2172,6 +2566,14 @@ pub fn paint_drawer(
                                 value: ab_en_val.into(),
                                 badge_color: None,
                                 dropdown: DropdownKind::AdblockEnabled,
+                            },
+                            SettingGroupRow {
+                                label: "Tingkat Blokir",
+                                tooltip_key: "set_ab_level",
+                                tooltip: "Agresif menahan tab/pop-up cross-origin liar dan scriptlet iklan di halaman.".into(),
+                                value: ab_lvl_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::AdblockLevel,
                             },
                             SettingGroupRow {
                                 label: "Cosmetic Filter",
@@ -2851,6 +3253,7 @@ pub fn paint_drawer(
                 for (tool, tr) in tools.iter().zip(tile_rects.iter()) {
                     let is_active = match tool.id {
                         DevToolId::DualView => data.dev_dual_view_active,
+                        DevToolId::MobileSimulator => data.dev_mobile_sim_active,
                         DevToolId::DevTools => false,
                     };
                     if tr.y + tr.h >= top_clip.y && tr.y <= top_clip_bottom {
@@ -2862,6 +3265,7 @@ pub fn paint_drawer(
 
                         let ico = match tool.id {
                             DevToolId::DualView => IconKind::ResponsiveSplit,
+                            DevToolId::MobileSimulator => IconKind::Smartphone,
                             DevToolId::DevTools => IconKind::Code,
                         };
                         let ico_col = if is_active { pal.accent } else { pal.text_main };
@@ -3001,6 +3405,7 @@ pub fn paint_drawer(
                     }
                     let lbl = match tid {
                         DevToolId::DualView => "Dual-View",
+                        DevToolId::MobileSimulator => "Mobile Sim",
                         DevToolId::DevTools => "DevTools",
                     };
                     draw_text(
@@ -3191,7 +3596,7 @@ pub fn paint_drawer(
         rt.PopAxisAlignedClip();
     }
 
-    if data.active == DrawerTab::Downloads {
+    if matches!(data.active, DrawerTab::Downloads | DrawerTab::Profiles) {
         let fy = area.y + area.h - footer_h;
         fill_rect(
             rt,
@@ -3199,24 +3604,24 @@ pub fn paint_drawer(
             pal.surface_bg,
         );
         draw_line(rt, area.x + 1.0, fy, area.x + area.w, fy, 1.0, pal.border);
-        let has_clearable = data
-            .downloads
-            .iter()
-            .any(|d| !matches!(d.status, DownloadStatus::InProgress | DownloadStatus::Paused))
-            || data
-                .torrents
-                .iter()
-                .any(|t| matches!(t.state, TorrentState::Completed | TorrentState::Error));
-        let clr_r = LogicalRect::new(x, fy + 8.0, card_w, 32.0);
-        if has_clearable {
-            draw_btn(rt, f, pal, clr_r, "Bersihkan", false, true, hover);
-            hits.push(DrawerHit {
-                rect: clr_r,
-                action: DrawerAction::DownloadConfirmClear,
-            });
+        let half_w = ((card_w - 8.0) * 0.5).max(80.0);
+        let left_r = LogicalRect::new(x, fy + 8.0, half_w, 32.0);
+        let right_r = LogicalRect::new(x + half_w + 8.0, fy + 8.0, (card_w - half_w - 8.0).max(80.0), 32.0);
+        let ((l_lbl, l_act), (r_lbl, r_act)) = if data.active == DrawerTab::Profiles {
+            (
+                ("Buat Profil", DrawerAction::CreateProfile),
+                ("Impor Zip", DrawerAction::ImportProfile),
+            )
         } else {
-            draw_disabled_btn(rt, f, pal, clr_r, "Bersihkan");
-        }
+            (
+                ("Unduh URL", DrawerAction::DownloadPromptUrl),
+                ("Unduh Torrent", DrawerAction::DownloadPromptTorrent),
+            )
+        };
+        draw_btn(rt, f, pal, left_r, l_lbl, true, false, hover);
+        draw_btn(rt, f, pal, right_r, r_lbl, false, false, hover);
+        hits.push(DrawerHit { rect: left_r, action: l_act });
+        hits.push(DrawerHit { rect: right_r, action: r_act });
     }
 
     // Continuous gray left border separating webpage and docked sidebar
@@ -3456,5 +3861,53 @@ mod tests {
         assert!((dyn_tabs[2].x + dyn_tabs[2].w - 390.0).abs() < 0.01);
 
         assert_eq!(clamp_drawer_scroll(120.0, 240.0, 180.0), 60.0);
+    }
+
+    #[test]
+    fn filters_profiles_by_name_url_and_network_metadata() {
+        use roletab_core::profile::{DnsMode, ProfileSummary, ProxyMode};
+
+        let profiles = vec![
+            ProfileSummary {
+                id: "p1".into(),
+                key: "p1".into(),
+                name: "Admin Finance".into(),
+                color: "#b91c1c".into(),
+                path: "C:\\Profiles\\p1".into(),
+                is_default: true,
+                default_url: Some("https://erp.company.local".into()),
+                size_bytes: 1024,
+                open_tab_count: 2,
+                dns_mode: DnsMode::Cloudflare,
+                dns_template: None,
+                proxy_mode: ProxyMode::Socks5,
+                proxy_address: Some("127.0.0.1:1080".into()),
+                last_used_at: 10,
+            },
+            ProfileSummary {
+                id: "p2".into(),
+                key: "p2".into(),
+                name: "Guest QA".into(),
+                color: "#2563eb".into(),
+                path: "C:\\Profiles\\p2".into(),
+                is_default: false,
+                default_url: None,
+                size_bytes: 512,
+                open_tab_count: 0,
+                dns_mode: DnsMode::System,
+                dns_template: None,
+                proxy_mode: ProxyMode::Direct,
+                proxy_address: None,
+                last_used_at: 5,
+            },
+        ];
+
+        assert_eq!(super::filter_profiles(&profiles, "").len(), 2);
+        assert_eq!(super::filter_profiles(&profiles, "finance").len(), 1);
+        assert_eq!(super::filter_profiles(&profiles, "erp.company").len(), 1);
+        assert_eq!(super::filter_profiles(&profiles, "socks5").len(), 1);
+        assert_eq!(super::filter_profiles(&profiles, "cloudflare").len(), 1);
+        assert_eq!(super::filter_profiles(&profiles, "guest").len(), 1);
+        assert_eq!(super::filter_profiles(&profiles, "zzz").len(), 0);
     }
 }

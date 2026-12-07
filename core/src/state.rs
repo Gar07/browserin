@@ -61,6 +61,7 @@ pub enum AppMode {
 pub enum DevFeature {
     DeveloperToolbox,
     DualView,
+    MobileSimulator,
     DevTools,
 }
 
@@ -69,6 +70,7 @@ pub enum DevFeature {
 #[serde(rename_all = "snake_case")]
 pub enum DevToolId {
     DualView,
+    MobileSimulator,
     DevTools,
 }
 
@@ -82,13 +84,20 @@ pub struct DevToolDescriptor {
     pub has_config_space: bool,
 }
 
-pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 2] = [
+pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 3] = [
     DevToolDescriptor {
         id: DevToolId::DualView,
         title: "Dual-View",
         tab_label: "Dual-View",
         summary: "Split layar Desktop & Mobile responsif",
         has_config_space: true,
+    },
+    DevToolDescriptor {
+        id: DevToolId::MobileSimulator,
+        title: "Mobile Sim",
+        tab_label: "Mobile Sim",
+        summary: "Simulasi perangkat mobile & GPS",
+        has_config_space: false,
     },
     DevToolDescriptor {
         id: DevToolId::DevTools,
@@ -658,6 +667,7 @@ mod tests {
             adblock: crate::adblock::AdblockPreferences {
                 enabled: false,
                 cosmetic_enabled: false,
+                level: crate::adblock::AdblockLevel::Standard,
                 whitelist: vec!["example.com".to_string()],
             },
         };
@@ -786,15 +796,20 @@ mod tests {
     fn filters_dev_tools_and_gates_features_by_app_mode() {
         assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::DeveloperToolbox));
         assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::DualView));
+        assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::MobileSimulator));
         assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::DevTools));
         assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::DeveloperToolbox));
         assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::DualView));
+        assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::MobileSimulator));
         assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::DevTools));
 
         assert_eq!(filter_dev_tools("").len(), DEV_TOOL_CATALOG.len());
         let dv = filter_dev_tools("dual");
         assert_eq!(dv.len(), 1);
         assert_eq!(dv[0].id, DevToolId::DualView);
+        let ms = filter_dev_tools("gps");
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].id, DevToolId::MobileSimulator);
         let dt = filter_dev_tools("INSPEKTOR");
         assert_eq!(dt.len(), 1);
         assert_eq!(dt[0].id, DevToolId::DevTools);

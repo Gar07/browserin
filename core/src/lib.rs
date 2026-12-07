@@ -6,6 +6,7 @@ pub mod adblock;
 pub mod downloads;
 pub mod ffi;
 pub mod history;
+pub mod mobile_sim;
 pub mod omnibox;
 pub mod passwords;
 pub mod profile;

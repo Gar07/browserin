@@ -11,6 +11,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::adblock::AdblockManager;
 use roletab_core::downloads::{probe_http_download, resolve_unique_download_path, HttpProbeInfo};
+use roletab_core::mobile_sim::{
+    build_device_metrics_cdp_json, build_emulated_media_cdp_json, build_geolocation_cdp_json,
+    build_user_agent_cdp_json, MobileSimConfig,
+};
 use roletab_core::responsive::{
     build_apply_click_script, build_apply_input_script, build_apply_scroll_script,
     build_dom_sync_hook_script, build_scroll_hook_script, PaneRole, ANDROID_MOBILE_USER_AGENT,
@@ -31,7 +35,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_WEB_ERROR_STATUS,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
@@ -41,14 +47,16 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
 };
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, BrowserProcessExitedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, BrowserProcessExitedEventHandler,
     BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
@@ -271,6 +279,7 @@ pub enum AppEvent {
         tooltip: Option<(String, String, i32, i32)>,
     },
     DrawerHistoryQuery(String),
+    DrawerProfileQuery(String),
     DrawerDownloadQuery(String),
     DrawerDevToolsQuery(String),
     AdblockStatsChanged {
@@ -452,6 +461,7 @@ pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static 
         (0x52, false) => Some("reload_tab"),
         (0x46, false) => Some("find_in_page"),
         (0x48, false) => Some("open_history"),
+        (0x4D, true) => Some("toggle_mobile_sim"),
         (0x09, false) => Some("next_tab"),
         (0x09, true) => Some("prev_tab"),
         (0xBB, _) | (0x6B, _) => Some("zoom_in"),
@@ -522,6 +532,8 @@ pub struct TabWebView {
     pub controller: ICoreWebView2Controller,
     pub core: ICoreWebView2,
     dev_hooks_installed: Rc<Cell<bool>>,
+    adblock_script_id: Rc<RefCell<Option<String>>>,
+    geo_override_active: Rc<Cell<bool>>,
 }
 
 impl TabWebView {
@@ -602,6 +614,40 @@ impl TabWebView {
         }
     }
 
+    pub fn sync_adblock_shield(&self, prefs: &roletab_core::adblock::AdblockPreferences) {
+        if let Some(old_id) = self.adblock_script_id.borrow_mut().take() {
+            let old_w = windows::core::HSTRING::from(old_id);
+            unsafe {
+                let _ = self.core.RemoveScriptToExecuteOnDocumentCreated(&old_w);
+            }
+        }
+        let shield_src = AdblockManager::build_popup_shield_script(prefs);
+        let shield_w = windows::core::HSTRING::from(shield_src);
+        let id_slot = self.adblock_script_id.clone();
+        let done_h = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
+            if hr.is_ok() {
+                let s = id.to_string();
+                if !s.is_empty() {
+                    *id_slot.borrow_mut() = Some(s);
+                }
+            }
+            Ok(())
+        }));
+        let cfg_json = serde_json::json!({
+            "enabled": prefs.enabled,
+            "aggressive": prefs.level == roletab_core::adblock::AdblockLevel::Aggressive,
+            "whitelist": prefs.whitelist,
+        })
+        .to_string();
+        let update_w = windows::core::HSTRING::from(format!(
+            "if (typeof window.__brAbUpdate === 'function') window.__brAbUpdate({cfg_json});"
+        ));
+        unsafe {
+            let _ = self.core.AddScriptToExecuteOnDocumentCreated(&shield_w, &done_h);
+            let _ = self.core.ExecuteScript(&update_w, None);
+        }
+    }
+
     pub fn ensure_dev_hooks(&self, pane_role: PaneRole) {
         if self.dev_hooks_installed.get() {
             return;
@@ -650,29 +696,48 @@ impl TabWebView {
         }
     }
 
+    fn call_cdp(&self, method: &str, params_json: &str) {
+        let m = windows::core::HSTRING::from(method);
+        let p = windows::core::HSTRING::from(params_json);
+        let _ = unsafe { self.core.CallDevToolsProtocolMethod(&m, &p, None) };
+    }
+
+    fn capture_default_desktop_ua(&self) -> Option<&'static str> {
+        static DEFAULT_DESKTOP_UA: OnceLock<String> = OnceLock::new();
+        if let Some(cached) = DEFAULT_DESKTOP_UA.get() {
+            return Some(cached.as_str());
+        }
+        if let Ok(settings) = unsafe { self.core.Settings() } {
+            if let Ok(s2) = settings.cast::<ICoreWebView2Settings2>() {
+                let mut raw_ua = PWSTR::null();
+                if unsafe { s2.UserAgent(&mut raw_ua) }.is_ok() && !raw_ua.is_null() {
+                    let current = take_pwstr(raw_ua);
+                    if !current.is_empty() && current != ANDROID_MOBILE_USER_AGENT {
+                        let _ = DEFAULT_DESKTOP_UA.set(current);
+                    }
+                }
+            }
+        }
+        DEFAULT_DESKTOP_UA.get().map(String::as_str)
+    }
+
+    fn set_settings_user_agent(&self, ua: &str) {
+        if let Ok(settings) = unsafe { self.core.Settings() } {
+            if let Ok(s2) = settings.cast::<ICoreWebView2Settings2>() {
+                let w = windows::core::HSTRING::from(ua);
+                let _ = unsafe { s2.SetUserAgent(&w) };
+            }
+        }
+    }
+
     /// Configures responsive mobile device emulation (viewport metrics, touch, optional User-Agent)
     /// via CDP and `ICoreWebView2Settings2` so mobile layout renders 1:1 cleanly.
     pub fn set_mobile_emulation(&self, width: u32, height: u32, use_mobile_ua: bool) {
-        static DEFAULT_DESKTOP_UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        if let Ok(settings) = unsafe { self.core.Settings() } {
-            if let Ok(s2) = settings.cast::<ICoreWebView2Settings2>() {
-                if DEFAULT_DESKTOP_UA.get().is_none() {
-                    let mut raw_ua = PWSTR::null();
-                    if unsafe { s2.UserAgent(&mut raw_ua) }.is_ok() && !raw_ua.is_null() {
-                        let current = take_pwstr(raw_ua);
-                        if !current.is_empty() && current != ANDROID_MOBILE_USER_AGENT {
-                            let _ = DEFAULT_DESKTOP_UA.set(current);
-                        }
-                    }
-                }
-                if use_mobile_ua {
-                    let ua = windows::core::HSTRING::from(ANDROID_MOBILE_USER_AGENT);
-                    let _ = unsafe { s2.SetUserAgent(&ua) };
-                } else if let Some(orig) = DEFAULT_DESKTOP_UA.get() {
-                    let ua = windows::core::HSTRING::from(orig.as_str());
-                    let _ = unsafe { s2.SetUserAgent(&ua) };
-                }
-            }
+        let orig_ua = self.capture_default_desktop_ua();
+        if use_mobile_ua {
+            self.set_settings_user_agent(ANDROID_MOBILE_USER_AGENT);
+        } else if let Some(orig) = orig_ua {
+            self.set_settings_user_agent(orig);
         }
 
         let metrics_json = serde_json::json!({
@@ -683,18 +748,77 @@ impl TabWebView {
             "fitWindow": false
         })
         .to_string();
-        let m_method = windows::core::HSTRING::from("Emulation.setDeviceMetricsOverride");
-        let m_params = windows::core::HSTRING::from(metrics_json);
-        let _ = unsafe { self.core.CallDevToolsProtocolMethod(&m_method, &m_params, None) };
+        self.call_cdp("Emulation.setDeviceMetricsOverride", &metrics_json);
 
         let touch_json = serde_json::json!({
             "enabled": true,
             "maxTouchPoints": 5
         })
         .to_string();
-        let t_method = windows::core::HSTRING::from("Emulation.setTouchEmulationEnabled");
-        let t_params = windows::core::HSTRING::from(touch_json);
-        let _ = unsafe { self.core.CallDevToolsProtocolMethod(&t_method, &t_params, None) };
+        self.call_cdp("Emulation.setTouchEmulationEnabled", &touch_json);
+    }
+
+    /// Applies standalone Complete Mobile Simulation overrides via WebView2 CDP:
+    /// device metrics, orientation, touch + mouse-to-touch, User-Agent + Client Hints,
+    /// CSS media features, and GPS geolocation coordinates.
+    pub fn apply_mobile_simulation(&self, cfg: &MobileSimConfig, scale: f32) {
+        let orig_ua = self.capture_default_desktop_ua();
+        self.geo_override_active.set(cfg.geo.is_overriding());
+
+        if let Some(ov) = build_user_agent_cdp_json(cfg) {
+            self.set_settings_user_agent(&ov.user_agent);
+            self.call_cdp("Emulation.setUserAgentOverride", &ov.cdp_json);
+        } else if let Some(orig) = orig_ua {
+            self.set_settings_user_agent(orig);
+            let reset_ua = serde_json::json!({ "userAgent": orig }).to_string();
+            self.call_cdp("Emulation.setUserAgentOverride", &reset_ua);
+        }
+
+        self.call_cdp(
+            "Emulation.setDeviceMetricsOverride",
+            &build_device_metrics_cdp_json(cfg, scale),
+        );
+        self.call_cdp(
+            "Emulation.setTouchEmulationEnabled",
+            &serde_json::json!({ "enabled": true, "maxTouchPoints": 5 }).to_string(),
+        );
+        self.call_cdp(
+            "Emulation.setEmitTouchEventsForMouse",
+            &serde_json::json!({ "enabled": true, "configuration": "mobile" }).to_string(),
+        );
+        self.call_cdp(
+            "Emulation.setEmulatedMedia",
+            &build_emulated_media_cdp_json(cfg.color_scheme, true),
+        );
+        if let Some(geo_json) = build_geolocation_cdp_json(&cfg.geo) {
+            self.call_cdp("Emulation.setGeolocationOverride", &geo_json);
+        } else {
+            self.call_cdp("Emulation.clearGeolocationOverride", "{}");
+        }
+    }
+
+    /// Clears standalone Mobile Simulation CDP overrides and restores Desktop defaults.
+    pub fn clear_mobile_simulation(&self) {
+        self.geo_override_active.set(false);
+        self.call_cdp("Emulation.clearDeviceMetricsOverride", "{}");
+        self.call_cdp(
+            "Emulation.setTouchEmulationEnabled",
+            &serde_json::json!({ "enabled": false, "maxTouchPoints": 0 }).to_string(),
+        );
+        self.call_cdp(
+            "Emulation.setEmitTouchEventsForMouse",
+            &serde_json::json!({ "enabled": false }).to_string(),
+        );
+        self.call_cdp(
+            "Emulation.setEmulatedMedia",
+            &serde_json::json!({ "media": "", "features": [] }).to_string(),
+        );
+        self.call_cdp("Emulation.clearGeolocationOverride", "{}");
+        if let Some(orig) = self.capture_default_desktop_ua() {
+            self.set_settings_user_agent(orig);
+            let reset_ua = serde_json::json!({ "userAgent": orig }).to_string();
+            self.call_cdp("Emulation.setUserAgentOverride", &reset_ua);
+        }
     }
 
     pub fn apply_scroll_ratio(&self, ratio: f64) {
@@ -1096,6 +1220,7 @@ pub struct TabSpawnParams {
     pub zoom_factor: f64,
     pub bg_color: (u8, u8, u8),
     pub mobile_emulation: Option<(u32, u32, bool)>,
+    pub mobile_sim: Option<MobileSimConfig>,
     pub install_dev_hooks: bool,
     pub core: Arc<CoreContext>,
 }
@@ -1285,14 +1410,24 @@ fn create_controller_with_env(
             };
         }
 
+        let geo_flag = Rc::new(Cell::new(
+            params.mobile_sim.as_ref().is_some_and(|m| m.enabled && m.geo.is_overriding()),
+        ));
         let twv = TabWebView {
             controller: controller.clone(),
             core: core.clone(),
             dev_hooks_installed: Rc::new(Cell::new(params.install_dev_hooks)),
+            adblock_script_id: Rc::new(RefCell::new(None)),
+            geo_override_active: geo_flag.clone(),
         };
         twv.set_bounds(params.bounds, params.visible);
         if let Some((mw, mh, use_ua)) = params.mobile_emulation {
             twv.set_mobile_emulation(mw, mh, use_ua);
+        }
+        if let Some(ref msim) = params.mobile_sim {
+            if msim.enabled {
+                twv.apply_mobile_simulation(msim, 1.0);
+            }
         }
         if (params.zoom_factor - 1.0).abs() > 0.001 {
             twv.set_zoom(params.zoom_factor);
@@ -1312,6 +1447,9 @@ fn create_controller_with_env(
             },
         );
 
+        let init_ab_prefs = params.core.preferences.lock().unwrap().adblock.clone();
+        twv.sync_adblock_shield(&init_ab_prefs);
+
         wire_events(
             parent_hwnd,
             &controller,
@@ -1321,6 +1459,7 @@ fn create_controller_with_env(
             &tx_done,
             profiles_provider.clone(),
             &params,
+            geo_flag,
         );
 
         if !params.initial_url.is_empty() && params.initial_url != "about:blank" {
@@ -1503,6 +1642,7 @@ fn wire_events(
     tx: &Sender<AppEvent>,
     profiles_provider: Rc<dyn Fn() -> Vec<(String, String, bool)>>,
     params: &TabSpawnParams,
+    geo_override_active: Rc<Cell<bool>>,
 ) {
     let mut token: i64 = 0;
     let current_top_url = Rc::new(RefCell::new(params.initial_url.clone()));
@@ -1892,6 +2032,24 @@ fn wire_events(
     }));
     unsafe {
         let _ = core.add_ProcessFailed(&crash_h, &mut token);
+    }
+
+    // Grant Geolocation permission cleanly when per-tab Mobile Sim GPS spoofing is active
+    let geo_flag_perm = geo_override_active;
+    let perm_h = PermissionRequestedEventHandler::create(Box::new(move |_, args| unsafe {
+        if let Some(args) = args {
+            let mut pkind = COREWEBVIEW2_PERMISSION_KIND::default();
+            if args.PermissionKind(&mut pkind).is_ok()
+                && pkind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION
+                && geo_flag_perm.get()
+            {
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.add_PermissionRequested(&perm_h, &mut token);
     }
 
     // Audio indicator
@@ -2408,6 +2566,8 @@ fn wire_events(
 
         let tx_msg = tx.clone();
         let tid_msg = params.tab_id.clone();
+        let core_msg = params.core.clone();
+        let top_url_msg = current_top_url.clone();
         let msg_h = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut raw_msg = PWSTR::null();
@@ -2416,7 +2576,31 @@ fn wire_events(
             }
             let text = take_pwstr(raw_msg);
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                if val["kind"].as_str() == Some("roletab_login_capture") {
+                if val["kind"].as_str() == Some("roletab_adblock_link_intent") {
+                    let href = val["href"].as_str().unwrap_or("");
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let (base_id, _) = split_ctrl_key(&tid_msg);
+                    core_msg.adblock.record_link_intent(base_id, href, now_ms);
+                } else if val["kind"].as_str() == Some("roletab_adblock_popup_blocked") {
+                    let blocked_url = val["url"].as_str().unwrap_or("");
+                    let (base_id, _) = split_ctrl_key(&tid_msg);
+                    let src_now = top_url_msg.borrow().clone();
+                    let page_host = roletab_core::adblock::extract_http_host(&src_now).unwrap_or_default();
+                    let cnt = core_msg
+                        .adblock
+                        .record_blocked_popup(base_id, blocked_url, &page_host);
+                    post_event(
+                        parent_hwnd,
+                        &tx_msg,
+                        AppEvent::AdblockStatsChanged {
+                            tab_id: base_id.to_string(),
+                            blocked_count: cnt,
+                        },
+                    );
+                } else if val["kind"].as_str() == Some("roletab_login_capture") {
                     let origin = val["origin"].as_str().unwrap_or("").trim().to_string();
                     let username = val["username"].as_str().unwrap_or("").trim().to_string();
                     let password = val["password"].as_str().unwrap_or("").to_string();
@@ -2495,5 +2679,6 @@ mod tests {
         assert_eq!(map_accelerator_key(0x74, false, false), Some("reload_tab"));
         assert_eq!(map_accelerator_key(0x7B, false, false), Some("toggle_devtools"));
         assert_eq!(map_accelerator_key(0x4C, true, true), Some("lock_browser"));
+        assert_eq!(map_accelerator_key(0x4D, true, true), Some("toggle_mobile_sim"));
     }
 }

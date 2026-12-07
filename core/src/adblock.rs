@@ -38,6 +38,15 @@ fn default_true() -> bool {
     true
 }
 
+/// Protection aggressiveness for popup / cross-origin new-tab interception.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AdblockLevel {
+    Standard,
+    #[default]
+    Aggressive,
+}
+
 /// Persistent preferences for the built-in Ad Blocker engine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +56,8 @@ pub struct AdblockPreferences {
     #[serde(default = "default_true")]
     pub cosmetic_enabled: bool,
     #[serde(default)]
+    pub level: AdblockLevel,
+    #[serde(default)]
     pub whitelist: Vec<String>,
 }
 
@@ -55,6 +66,7 @@ impl Default for AdblockPreferences {
         Self {
             enabled: true,
             cosmetic_enabled: true,
+            level: AdblockLevel::Aggressive,
             whitelist: Vec::new(),
         }
     }
@@ -297,9 +309,16 @@ fn has_ad_redirect_signature(url: &str) -> bool {
         "zoneid=",
         "zone_id=",
         "clickid=",
+        "click_id=",
         "adurl=",
         "/adserve",
         "/adclick",
+        "/go.php",
+        "/out.php",
+        "/redirect.php",
+        "subid=",
+        "offer_id=",
+        "banner_id=",
     ]
     .iter()
     .any(|tok| low.contains(tok))
@@ -311,6 +330,8 @@ pub struct AdblockManager {
     engine: Arc<OnceLock<Engine>>,
     tab_stats: Mutex<HashMap<String, AdblockTabStats>>,
     last_popup_ms: Mutex<HashMap<String, u64>>,
+    link_intents: Mutex<HashMap<String, Vec<(String, u64)>>>,
+    blocked_popups: Mutex<HashMap<String, Vec<String>>>,
     session_blocked: AtomicU64,
 }
 
@@ -327,6 +348,8 @@ impl AdblockManager {
             engine,
             tab_stats: Mutex::new(HashMap::new()),
             last_popup_ms: Mutex::new(HashMap::new()),
+            link_intents: Mutex::new(HashMap::new()),
+            blocked_popups: Mutex::new(HashMap::new()),
             session_blocked: AtomicU64::new(0),
         }
     }
@@ -350,11 +373,93 @@ impl AdblockManager {
                 whitelisted,
             },
         );
+        self.link_intents.lock().unwrap().remove(tab_id);
+        self.blocked_popups.lock().unwrap().remove(tab_id);
     }
 
     pub fn remove_tab_stats(&self, tab_id: &str) {
         self.tab_stats.lock().unwrap().remove(tab_id);
         self.last_popup_ms.lock().unwrap().remove(tab_id);
+        self.link_intents.lock().unwrap().remove(tab_id);
+        self.blocked_popups.lock().unwrap().remove(tab_id);
+    }
+
+    /// Records an authentic visible `<a href="...">` click from DOM capture listeners.
+    pub fn record_link_intent(&self, tab_id: &str, href: &str, now_ms: u64) {
+        let trimmed = href.trim();
+        if tab_id.is_empty() || extract_http_host(trimmed).is_none() {
+            return;
+        }
+        let mut map = self.link_intents.lock().unwrap();
+        let list = map.entry(tab_id.to_string()).or_default();
+        list.retain(|(_, ts)| now_ms.saturating_sub(*ts) <= 3_000);
+        list.push((trimmed.to_string(), now_ms));
+        if list.len() > 8 {
+            let excess = list.len() - 8;
+            list.drain(..excess);
+        }
+    }
+
+    fn consume_or_match_link_intent(&self, tab_id: &str, target_url: &str, now_ms: u64) -> bool {
+        if tab_id.is_empty() {
+            return false;
+        }
+        let target_norm = target_url.trim().trim_end_matches('/');
+        let target_host = extract_http_host(target_url).unwrap_or_default();
+        let mut map = self.link_intents.lock().unwrap();
+        let Some(list) = map.get_mut(tab_id) else {
+            return false;
+        };
+        list.retain(|(_, ts)| now_ms.saturating_sub(*ts) <= 2_500);
+        let found = list.iter().rposition(|(href, _)| {
+            let href_norm = href.trim().trim_end_matches('/');
+            href_norm == target_norm
+                || (!target_host.is_empty()
+                    && extract_http_host(href).is_some_and(|h| hosts_share_registrable_site(&h, &target_host)))
+        });
+        if let Some(idx) = found {
+            list.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records a blocked popup/tab hit and keeps up to 3 recent `http(s)` URLs so users can open one manually if needed.
+    pub fn record_blocked_popup(&self, tab_id: &str, target_url: &str, page_host: &str) -> u64 {
+        self.record_block_hit(tab_id, page_host);
+        let trimmed = target_url.trim();
+        if !tab_id.is_empty()
+            && extract_http_host(trimmed).is_some()
+            && !trimmed.eq_ignore_ascii_case("about:blank")
+        {
+            let mut map = self.blocked_popups.lock().unwrap();
+            let list = map.entry(tab_id.to_string()).or_default();
+            list.retain(|u| u != trimmed);
+            list.insert(0, trimmed.to_string());
+            list.truncate(3);
+        }
+        self.tab_stats
+            .lock()
+            .unwrap()
+            .get(tab_id)
+            .map(|s| s.blocked_count)
+            .unwrap_or(1)
+    }
+
+    pub fn recent_blocked_popups(&self, tab_id: &str) -> Vec<String> {
+        self.blocked_popups
+            .lock()
+            .unwrap()
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn remove_blocked_popup(&self, tab_id: &str, url: &str) {
+        if let Some(list) = self.blocked_popups.lock().unwrap().get_mut(tab_id) {
+            list.retain(|u| u != url);
+        }
     }
 
     fn record_block_hit(&self, tab_id: &str, page_host: &str) {
@@ -470,7 +575,7 @@ impl AdblockManager {
 
         // 1. Block non-user-initiated script popups / pop-unders immediately.
         if !is_user_initiated {
-            self.record_block_hit(tab_id, &page_host);
+            self.record_blocked_popup(tab_id, target_url, &page_host);
             return AdblockCheckResult {
                 blocked: true,
                 matched_filter: Some("popup:non_user_initiated".into()),
@@ -487,7 +592,7 @@ impl AdblockManager {
         if !tab_id.is_empty() && now_ms > 0 {
             let last = self.last_popup_ms.lock().unwrap().get(tab_id).copied();
             if last.is_some_and(|prev| now_ms.saturating_sub(prev) < 1500) {
-                self.record_block_hit(tab_id, &page_host);
+                self.record_blocked_popup(tab_id, target_url, &page_host);
                 return AdblockCheckResult {
                     blocked: true,
                     matched_filter: Some("popup:burst".into()),
@@ -508,7 +613,7 @@ impl AdblockManager {
                 if let Ok(req) = Request::new(target_url, eff_src, rtype, "GET") {
                     let res = eng.check_network_request(&req);
                     if res.should_block() {
-                        self.record_block_hit(tab_id, &page_host);
+                        self.record_blocked_popup(tab_id, target_url, &page_host);
                         return AdblockCheckResult {
                             blocked: true,
                             matched_filter: res.filter.map(|f| format!("{f:?}")),
@@ -523,16 +628,31 @@ impl AdblockManager {
             && (target_host.is_empty() || !hosts_share_registrable_site(&page_host, &target_host));
         let auth_or_pay = is_likely_auth_or_payment_popup(&target_host, target_url);
 
-        // 4. Block third-party ad-tracker redirect URLs and non-auth cross-origin mini-windows.
-        if (cross_origin && has_ad_redirect_signature(target_url))
-            || (has_window_features && cross_origin && !auth_or_pay)
+        // 4. Block known ad-redirect URLs, empty/blank popups, and non-auth mini-windows.
+        if has_ad_redirect_signature(target_url)
+            || (has_window_features && !auth_or_pay)
             || (target_url.trim().is_empty() || target_url.trim().eq_ignore_ascii_case("about:blank"))
                 && !page_host.is_empty()
         {
-            self.record_block_hit(tab_id, &page_host);
+            self.record_blocked_popup(tab_id, target_url, &page_host);
             return AdblockCheckResult {
                 blocked: true,
                 matched_filter: Some("popup:ad_window".into()),
+                exception: None,
+            };
+        }
+
+        // 5. Aggressive strict cross-origin guard: block cross-origin `window.open` / hijacked new tabs
+        //    unless they target Auth/Payment OR match an authentic visible `<a href>` click intent.
+        if prefs.level == AdblockLevel::Aggressive
+            && cross_origin
+            && !auth_or_pay
+            && !self.consume_or_match_link_intent(tab_id, target_url, now_ms)
+        {
+            self.record_blocked_popup(tab_id, target_url, &page_host);
+            return AdblockCheckResult {
+                blocked: true,
+                matched_filter: Some("popup:strict_cross_origin".into()),
                 exception: None,
             };
         }
@@ -592,26 +712,206 @@ if (css) {{
   }}
   if (el.textContent !== css) el.textContent = css;
 }}
-try {{
-  var vw = window.innerWidth || 0;
-  var vh = window.innerHeight || 0;
-  if (vw > 0 && vh > 0) {{
-    var links = document.querySelectorAll('a[target="_blank"]');
-    for (var i = 0; i < links.length; i++) {{
-      var a = links[i];
-      var cs = window.getComputedStyle(a);
+if (typeof window.__brAbScanOverlays === 'function') window.__brAbScanOverlays();
+}})();"#
+        )
+    }
+
+    /// Generates an idempotent early DOM shield script (`AddScriptToExecuteOnDocumentCreated`)
+    /// that intercepts `window.open`, synthetic `<a target="_blank">.click()`, and invisible overlays
+    /// before page ad scripts run, returning a harmless dummy `Window` stub so pop-unders stall cleanly.
+    pub fn build_popup_shield_script(prefs: &AdblockPreferences) -> String {
+        let cfg_json = serde_json::json!({
+            "enabled": prefs.enabled,
+            "aggressive": prefs.level == AdblockLevel::Aggressive,
+            "whitelist": prefs.whitelist,
+        })
+        .to_string();
+        format!(
+            r#"(function(){{
+var cfg = {cfg_json};
+window.__brAbCfg = cfg;
+window.__brAbUpdate = function(nextCfg) {{ window.__brAbCfg = nextCfg; cfg = nextCfg; if (typeof window.__brAbScanOverlays === 'function') window.__brAbScanOverlays(); }};
+if (window.__brAbInstalled) {{ return; }}
+window.__brAbInstalled = true;
+
+function post(m) {{
+  try {{ if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m); }} catch(_) {{}}
+}}
+function normHost(h) {{ return String(h || '').trim().replace(/\.$/, '').toLowerCase(); }}
+function isLocal(h) {{ return !h || h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0'; }}
+function isActive() {{
+  var c = window.__brAbCfg || cfg;
+  if (!c || !c.enabled) return false;
+  var h = normHost(location.hostname);
+  if (isLocal(h)) return false;
+  var wl = c.whitelist || [];
+  for (var i = 0; i < wl.length; i++) {{
+    var w = normHost(wl[i]);
+    if (w && (h === w || h.endsWith('.' + w))) return false;
+  }}
+  return true;
+}}
+function regSite(h) {{
+  var p = normHost(h).split('.');
+  return p.length >= 2 ? p.slice(-2).join('.') : normHost(h);
+}}
+function resolveUrl(raw) {{
+  var s = String(raw || '').trim();
+  if (!s || s === 'about:blank') return 'about:blank';
+  try {{ return new URL(s, location.href).href; }} catch(_) {{ return s; }}
+}}
+function isAuthOrPay(u) {{
+  var l = String(u || '').toLowerCase();
+  if (/accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|stripe\.com|paypal\.com|midtrans\.com|xendit\.co/.test(l)) return true;
+  return /(\/oauth|oauth2|authorize|\/signin|\/login|\/sso|\/saml|checkout|\/pay|payment)/.test(l);
+}}
+function hasAdSig(u) {{
+  return /(\/afu\.php|popunder|pop_ad|zoneid=|zone_id=|clickid=|click_id=|adurl=|\/adserve|\/adclick|\/go\.php|\/out\.php|\/redirect\.php|subid=|offer_id=)/i.test(String(u || ''));
+}}
+function isCrossOrigin(u) {{
+  try {{
+    var parsed = new URL(u, location.href);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    var th = normHost(parsed.hostname);
+    var sh = normHost(location.hostname);
+    if (!sh) return false;
+    return regSite(th) !== regSite(sh);
+  }} catch(_) {{ return true; }}
+}}
+function makeDummyWin(u) {{
+  var noop = function(){{}};
+  var doc = {{ open: noop, write: noop, writeln: noop, close: noop, body: {{}}, head: {{}} }};
+  return {{
+    closed: false, opener: window, location: {{ href: String(u || 'about:blank'), assign: noop, replace: noop }},
+    document: doc, focus: noop, blur: noop, close: function(){{ this.closed = true; }}, moveTo: noop, resizeTo: noop, postMessage: noop
+  }};
+}}
+
+var dynMap = new WeakMap();
+var lastRealLink = {{ href: '', ts: 0 }};
+
+function isOverlayEl(el) {{
+  try {{
+    var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+    if (vw <= 0 || vh <= 0) return false;
+    var cur = el;
+    for (var depth = 0; cur && cur.nodeType === 1 && depth < 4; depth++, cur = cur.parentElement) {{
+      if (cur === document.body || cur === document.documentElement) break;
+      var cs = window.getComputedStyle(cur);
       if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
-      var r = a.getBoundingClientRect();
-      if (r.width >= vw * 0.65 && r.height >= vh * 0.65) {{
-        var txt = (a.textContent || '').trim();
+      var r = cur.getBoundingClientRect();
+      if (r.width >= vw * 0.45 && r.height >= vh * 0.45) {{
         var op = parseFloat(cs.opacity || '1');
-        if (op <= 0.05 || (txt.length === 0 && !a.querySelector('img,video,canvas,svg'))) {{
-          a.style.setProperty('pointer-events', 'none', 'important');
-        }}
+        var txt = (cur.textContent || '').trim();
+        var hasVis = !!cur.querySelector('img,video,canvas,svg,button,input');
+        if (op <= 0.1 || cs.visibility === 'hidden' || (!txt && !hasVis) || cur.tagName === 'A') return true;
       }}
     }}
+  }} catch(_) {{}}
+  return false;
+}}
+
+window.__brAbScanOverlays = function() {{
+  if (!isActive()) return;
+  try {{
+    var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+    if (vw <= 0 || vh <= 0) return;
+    var links = document.querySelectorAll('a[target="_blank"], div[onclick], span[onclick]');
+    for (var i = 0; i < links.length; i++) {{
+      var el = links[i];
+      if (isOverlayEl(el)) el.style.setProperty('pointer-events', 'none', 'important');
+    }}
+  }} catch(_) {{}}
+}};
+
+function inspectClickEvent(ev, isPrimaryDown) {{
+  if (!isActive()) return;
+  try {{
+    var t = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!t) return;
+    var href = resolveUrl(t.getAttribute('href') || t.href || '');
+    if (href === 'about:blank' || !/^https?:/i.test(href)) return;
+    var addedAt = dynMap.get(t) || 0;
+    var recentlyInjected = addedAt > 0 && (Date.now() - addedAt) < 700;
+    if (recentlyInjected || isOverlayEl(t) || hasAdSig(href)) {{
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+      t.style.setProperty('pointer-events', 'none', 'important');
+      if (isPrimaryDown) post({{ kind: 'roletab_adblock_popup_blocked', url: href }});
+      return;
+    }}
+    lastRealLink = {{ href: href, ts: Date.now() }};
+    if (isPrimaryDown) post({{ kind: 'roletab_adblock_link_intent', href: href }});
+  }} catch(_) {{}}
+}}
+
+window.addEventListener('pointerdown', function(ev) {{
+  if (ev.button === 0) inspectClickEvent(ev, true);
+}}, true);
+window.addEventListener('click', function(ev) {{
+  inspectClickEvent(ev, false);
+}}, true);
+
+var origOpen = window.open;
+window.open = function(url, target, features) {{
+  if (!isActive()) return origOpen.apply(this, arguments);
+  var c = window.__brAbCfg || cfg;
+  var resolved = resolveUrl(url);
+  var authPay = isAuthOrPay(resolved);
+  var cross = resolved === 'about:blank' || isCrossOrigin(resolved);
+  var hasFeat = !!(features && String(features).trim().length > 0);
+  var realMatch = lastRealLink.href && (Date.now() - lastRealLink.ts) < 1500 && lastRealLink.href === resolved;
+  if (!authPay && (resolved === 'about:blank' || hasAdSig(resolved) || hasFeat || (c.aggressive && cross && !realMatch))) {{
+    post({{ kind: 'roletab_adblock_popup_blocked', url: resolved }});
+    return makeDummyWin(resolved);
   }}
-}} catch (_) {{}}
+  return origOpen.apply(this, arguments);
+}};
+
+var origAnchorClick = HTMLAnchorElement.prototype.click;
+HTMLAnchorElement.prototype.click = function() {{
+  if (isActive()) {{
+    var c = window.__brAbCfg || cfg;
+    var href = resolveUrl(this.getAttribute('href') || this.href || '');
+    var isBlank = (this.target || '').toLowerCase() === '_blank' || !this.isConnected;
+    if (isBlank && c.aggressive && !isAuthOrPay(href) && (isCrossOrigin(href) || hasAdSig(href))) {{
+      post({{ kind: 'roletab_adblock_popup_blocked', url: href }});
+      return;
+    }}
+  }}
+  return origAnchorClick.apply(this, arguments);
+}};
+
+try {{
+  var scanTimer = 0;
+  var mo = new MutationObserver(function(muts) {{
+    var now = Date.now();
+    for (var i = 0; i < muts.length; i++) {{
+      var m = muts[i];
+      if (m.type === 'childList') {{
+        for (var j = 0; j < m.addedNodes.length; j++) {{
+          var n = m.addedNodes[j];
+          if (n && n.nodeType === 1) {{
+            if (n.tagName === 'A') dynMap.set(n, now);
+            if (n.querySelectorAll) {{
+              var nested = n.querySelectorAll('a[href]');
+              for (var k = 0; k < nested.length; k++) dynMap.set(nested[k], now);
+            }}
+          }}
+        }}
+      }} else if (m.type === 'attributes' && m.target && m.target.tagName === 'A') {{
+        dynMap.set(m.target, now);
+      }}
+    }}
+    if (!scanTimer) {{
+      scanTimer = setTimeout(function() {{ scanTimer = 0; window.__brAbScanOverlays(); }}, 180);
+    }}
+  }});
+  var root = document.documentElement || document;
+  mo.observe(root, {{ childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'target', 'style', 'class'] }});
+}} catch(_) {{}}
 }})();"#
         )
     }
@@ -839,16 +1139,54 @@ mod tests {
             .blocked
         );
 
-        // 5. Normal user-clicked target="_blank" external link allowed (after burst cooldown)
+        // 5. Cross-origin tab handling by AdblockLevel:
+        //    - Aggressive (default): block cross-origin non-auth new tabs unless user clicked a real <a> link.
+        let std_prefs = AdblockPreferences {
+            level: AdblockLevel::Standard,
+            ..prefs.clone()
+        };
         assert!(
             !mgr.should_block_popup(
-                &prefs,
+                &std_prefs,
                 "t1",
-                "https://github.com/rust-lang/rust",
+                "https://docs.external-site.org/rust",
                 "https://blog.example.com/",
                 true,
                 false,
                 20_000,
+            )
+            .blocked
+        );
+
+        // Aggressive blocks unsolicited cross-origin popup (and keeps it in recent_blocked_popups)
+        assert!(
+            mgr.should_block_popup(
+                &prefs,
+                "t1",
+                "https://random-rotator-ads.xyz/offer",
+                "https://blog.example.com/",
+                true,
+                false,
+                25_000,
+            )
+            .blocked
+        );
+        assert!(mgr
+            .recent_blocked_popups("t1")
+            .iter()
+            .any(|u| u == "https://random-rotator-ads.xyz/offer"));
+
+        // Aggressive allows cross-origin tab when preceded by an authentic visible <a href> click intent
+        mgr.record_link_intent("t1", "https://docs.external-site.org/rust", 30_000);
+        assert!(
+            !mgr.should_block_popup(
+                &prefs,
+                "t1",
+                "https://docs.external-site.org/rust",
+                "https://blog.example.com/",
+                true,
+                false,
+                30_100,
             )
             .blocked
         );
@@ -862,9 +1200,14 @@ mod tests {
                 "https://blog.example.com/",
                 true,
                 false,
-                20_400,
+                30_400,
             )
             .blocked
         );
+
+        // 7. Early shield script contains window.open & HTMLAnchorElement guards
+        let shield = AdblockManager::build_popup_shield_script(&prefs);
+        assert!(shield.contains("roletab_adblock_popup_blocked"));
+        assert!(shield.contains("HTMLAnchorElement.prototype.click"));
     }
 }

@@ -258,6 +258,7 @@ impl FloatingDrawer {
             self.clear_edit();
             let cue = match snapshot.active {
                 DrawerTab::History => "Cari riwayat...",
+                DrawerTab::Profiles => "Cari profil...",
                 DrawerTab::Downloads => "Cari file unduhan...",
                 DrawerTab::Workspaces => "Nama workspace...",
                 DrawerTab::DeveloperToolbox => "Cari developer tool...",
@@ -316,27 +317,19 @@ impl DrawerInner {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
         let card_w = (w_dip - 28.0).max(120.0);
-        let sub_y = 44.0 + 16.0;
+        let sub_y = 44.0 + 15.0;
         unsafe {
             match tab {
-                Some(DrawerTab::History) => {
+                Some(DrawerTab::History)
+                | Some(DrawerTab::Profiles)
+                | Some(DrawerTab::Downloads)
+                | Some(DrawerTab::DeveloperToolbox) => {
                     let _ = SetWindowPos(
                         self.edit_hwnd,
                         None,
-                        dip_to_px(20.0, dpi),
+                        dip_to_px(40.0, dpi),
                         dip_to_px(sub_y, dpi),
-                        dip_to_px((card_w - 132.0).max(60.0), dpi),
-                        dip_to_px(20.0, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
-                Some(DrawerTab::Downloads) | Some(DrawerTab::DeveloperToolbox) => {
-                    let _ = SetWindowPos(
-                        self.edit_hwnd,
-                        None,
-                        dip_to_px(20.0, dpi),
-                        dip_to_px(sub_y, dpi),
-                        dip_to_px((card_w - 44.0).max(60.0), dpi),
+                        dip_to_px((card_w - 64.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
@@ -347,7 +340,7 @@ impl DrawerInner {
                         None,
                         dip_to_px(20.0, dpi),
                         dip_to_px(sub_y, dpi),
-                        dip_to_px((card_w - 150.0).max(60.0), dpi),
+                        dip_to_px((card_w - 114.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
@@ -583,6 +576,10 @@ unsafe extern "system" fn drawer_wnd_proc(
                         DrawerTab::History => {
                             inner.scroll_y.set(0.0);
                             post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerHistoryQuery(q));
+                        }
+                        DrawerTab::Profiles => {
+                            inner.scroll_y.set(0.0);
+                            post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerProfileQuery(q));
                         }
                         DrawerTab::Downloads => {
                             inner.scroll_y.set(0.0);

@@ -47,6 +47,10 @@ pub enum IconKind {
     MoreVert,
     ResponsiveSplit,
     Toolbox,
+    Smartphone,
+    RotateCw,
+    Keyboard,
+    MapPin,
     ShieldCheck,
     ShieldOff,
     Check,
@@ -149,6 +153,21 @@ fn shapes_for(kind: IconKind) -> &'static [SvgShape] {
         IconKind::Toolbox => &[
             Rect { x: 3.0, y: 7.0, w: 18.0, h: 13.0, rx: 2.0 },
             Path("M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2 M3 12h18 M9 12v2 M15 12v2"),
+        ],
+        IconKind::Smartphone => &[
+            Rect { x: 5.0, y: 2.0, w: 14.0, h: 20.0, rx: 2.2 },
+            Path("M10 18h4"),
+        ],
+        IconKind::RotateCw => &[Path(
+            "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5",
+        )],
+        IconKind::Keyboard => &[
+            Rect { x: 2.0, y: 4.0, w: 20.0, h: 16.0, rx: 2.0 },
+            Path("M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 M6 12h.01 M10 12h.01 M14 12h.01 M18 12h.01 M7 16h10"),
+        ],
+        IconKind::MapPin => &[
+            Path("M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"),
+            Circle { cx: 12.0, cy: 10.0, r: 3.0, filled: false },
         ],
         IconKind::ShieldCheck => &[Path(
             "M12 22 c4 -2 8 -5.5 8 -10 V5 l-8 -3 l-8 3 v7 c0 4.5 4 8 8 10 M9 12 l2 2 l4 -4",

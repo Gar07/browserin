@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use roletab_core::mobile_sim::{parse_custom_coords_inputs, parse_custom_device_inputs};
 use roletab_core::passwords::normalize_manual_password_origin;
 use roletab_core::profile::{
     build_profile_proxy_url, resolve_profile_dns_template, DnsMode, ProxyMode,
@@ -1099,6 +1100,8 @@ pub struct CredentialModalResult {
 enum ThreeFieldMode {
     Credential { profile_name: String },
     ChangeBrowserLock,
+    MobileCustomDevice,
+    MobileCustomCoords,
 }
 
 struct CredModalState {
@@ -1141,6 +1144,7 @@ pub fn show_credential_modal(
         &format!("Tambah Akun - {profile_name}"),
         initial_origin,
         initial_user,
+        "",
         error_msg,
     )
 }
@@ -1160,9 +1164,56 @@ pub fn show_change_browser_lock_modal(
         "Ubah Sandi Browser",
         "",
         "",
+        "",
         error_msg,
     )
     .map(|r| (r.origin, r.username, r.password))
+}
+
+/// Focused 3-input dialog (`Width`, `Height`, `DPR`) for Custom Mobile Device viewport.
+pub fn show_mobile_custom_device_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    init_w: u32,
+    init_h: u32,
+    init_dpr: f32,
+) -> Option<(u32, u32, f32)> {
+    let res = run_three_field_modal(
+        owner,
+        factories,
+        palette,
+        ThreeFieldMode::MobileCustomDevice,
+        "Ukuran Perangkat Custom",
+        &init_w.to_string(),
+        &init_h.to_string(),
+        &format!("{init_dpr:.2}"),
+        None,
+    )?;
+    parse_custom_device_inputs(&res.origin, &res.username, &res.password).ok()
+}
+
+/// Focused 3-input dialog (`Latitude`, `Longitude`, `Accuracy`) for Custom GPS Coordinates.
+pub fn show_mobile_custom_coords_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    init_lat: f64,
+    init_lon: f64,
+    init_acc: f64,
+) -> Option<(f64, f64, f64)> {
+    let res = run_three_field_modal(
+        owner,
+        factories,
+        palette,
+        ThreeFieldMode::MobileCustomCoords,
+        "Koordinat GPS Custom",
+        &format!("{init_lat:.6}"),
+        &format!("{init_lon:.6}"),
+        &format!("{}", init_acc.round() as i64),
+        None,
+    )?;
+    parse_custom_coords_inputs(&res.origin, &res.username, &res.password).ok()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1174,6 +1225,7 @@ fn run_three_field_modal(
     window_title: &str,
     initial_origin: &str,
     initial_user: &str,
+    initial_pass: &str,
     error_msg: Option<&str>,
 ) -> Option<CredentialModalResult> {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
@@ -1282,8 +1334,13 @@ fn run_three_field_modal(
         | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_PASSWORD as u32);
     let mask_all = mode == ThreeFieldMode::ChangeBrowserLock;
     let first_style = if mask_all { pw_style } else { base_style };
+    let third_style = match mode {
+        ThreeFieldMode::Credential { .. } | ThreeFieldMode::ChangeBrowserLock => pw_style,
+        ThreeFieldMode::MobileCustomDevice | ThreeFieldMode::MobileCustomCoords => base_style,
+    };
     let orig_w = HSTRING::from(initial_origin);
     let user_w = HSTRING::from(initial_user);
+    let pass_w = HSTRING::from(initial_pass);
     let orig_h = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -1322,8 +1379,8 @@ fn run_three_field_modal(
         CreateWindowExW(
             Default::default(),
             w!("EDIT"),
-            w!(""),
-            pw_style,
+            &pass_w,
+            third_style,
             dip_to_px(24.0, dpi),
             dip_to_px(178.0, dpi),
             dip_to_px(w_dip - 48.0, dpi),
@@ -1408,6 +1465,42 @@ fn read_cred_edit(hwnd: HWND) -> String {
 impl CredModalState {
     fn accept(&self) {
         let raw_origin = read_cred_edit(self.origin_hwnd);
+        if self.mode == ThreeFieldMode::MobileCustomDevice {
+            let f1 = raw_origin;
+            let f2 = read_cred_edit(self.user_hwnd);
+            let f3 = read_cred_edit(self.pass_hwnd);
+            if let Err(err) = parse_custom_device_inputs(&f1, &f2, &f3) {
+                *self.error_msg.borrow_mut() = Some(err);
+                unsafe {
+                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                }
+                return;
+            }
+            *self.out_origin.borrow_mut() = f1;
+            *self.out_user.borrow_mut() = f2;
+            *self.out_pass.borrow_mut() = f3;
+            *self.accepted.borrow_mut() = true;
+            *self.done.borrow_mut() = true;
+            return;
+        }
+        if self.mode == ThreeFieldMode::MobileCustomCoords {
+            let f1 = raw_origin;
+            let f2 = read_cred_edit(self.user_hwnd);
+            let f3 = read_cred_edit(self.pass_hwnd);
+            if let Err(err) = parse_custom_coords_inputs(&f1, &f2, &f3) {
+                *self.error_msg.borrow_mut() = Some(err);
+                unsafe {
+                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                }
+                return;
+            }
+            *self.out_origin.borrow_mut() = f1;
+            *self.out_user.borrow_mut() = f2;
+            *self.out_pass.borrow_mut() = f3;
+            *self.accepted.borrow_mut() = true;
+            *self.done.borrow_mut() = true;
+            return;
+        }
         if self.mode == ThreeFieldMode::ChangeBrowserLock {
             let new_pw = read_cred_edit(self.user_hwnd);
             let confirm_pw = read_cred_edit(self.pass_hwnd);
@@ -1504,6 +1597,22 @@ impl CredModalState {
                     ("Sandi Saat Ini", 32.0_f32, 52.0_f32),
                     ("Sandi Baru (min. 4 karakter)", 92.0, 112.0),
                     ("Konfirmasi Sandi Baru", 152.0, 172.0),
+                ],
+            ),
+            ThreeFieldMode::MobileCustomDevice => (
+                "Dimensi logis viewport mobile".to_string(),
+                [
+                    ("Width (240..1600 px)", 32.0_f32, 52.0_f32),
+                    ("Height (320..2400 px)", 92.0, 112.0),
+                    ("Device Pixel Ratio (1.0..4.0)", 152.0, 172.0),
+                ],
+            ),
+            ThreeFieldMode::MobileCustomCoords => (
+                "Koordinat GPS Web Geolocation API".to_string(),
+                [
+                    ("Latitude (-90.0..90.0)", 32.0_f32, 52.0_f32),
+                    ("Longitude (-180.0..180.0)", 92.0, 112.0),
+                    ("Accuracy (1..5000 meter)", 152.0, 172.0),
                 ],
             ),
         };

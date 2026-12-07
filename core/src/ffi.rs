@@ -560,6 +560,13 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             if let Some(cos) = payload["cosmeticEnabled"].as_bool() {
                 p.adblock.cosmetic_enabled = cos;
             }
+            if let Some(lvl) = payload["level"].as_str() {
+                p.adblock.level = if lvl.eq_ignore_ascii_case("standard") {
+                    crate::adblock::AdblockLevel::Standard
+                } else {
+                    crate::adblock::AdblockLevel::Aggressive
+                };
+            }
             let out = p.adblock.clone();
             save_preferences(&core.prefs_path, &p)?;
             Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)

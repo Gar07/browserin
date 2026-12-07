@@ -6,7 +6,9 @@
 
 **Satu jendela browser, banyak identitas role secara bersamaan tanpa bentrok sesi.**
 
-[![Halaman Releases](https://img.shields.io/github/v/release/insansimple/browserin?style=for-the-badge&label=Releases&color=0f766e)](https://github.com/insansimple/browserin/releases) [![Total Downloads](https://img.shields.io/github/downloads/insansimple/browserin/total?style=for-the-badge&label=Downloads&color=0369a1)](https://github.com/insansimple/browserin/releases)
+<a href="https://github.com/insansimple/browserin/releases/latest"><img src="https://badgen.net/github/release/insansimple/browserin?icon=github&label=Releases&color=0f766e&scale=1.15" alt="Halaman Releases" /></a>
+&nbsp;
+<a href="https://github.com/insansimple/browserin/releases"><img src="https://badgen.net/github/assets-dl/insansimple/browserin/total?icon=github&label=Downloads&color=0369a1&scale=1.15" alt="Total Downloads" /></a>
 
 </div>
 
@@ -57,7 +59,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 ## Fitur Utama
 
 ### Isolasi Multi-Profil & Manajemen Tab
-- **Profil Role Berwarna:** Bedakan tiap tab secara instan melalui badge warna role (`Admin`, `User`, `Ephemeral`, dan profil kustom).
+- **Profil Role Berwarna & Pencarian Cepat:** Bedakan tiap tab secara instan melalui badge warna role (`Admin`, `User`, `Ephemeral`, dan profil kustom), lengkap dengan fitur pencarian cepat di sidebar **Kelola Profil**, **Riwayat**, dan **Unduhan**.
 - **Tab Ephemeral:** Tab anonim terisolasi yang otomatis membersihkan data sesinya begitu ditutup.
 - **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan kembali kapan saja.
 - **Klik Kanan Tautan ke Profil Lain:** Klik kanan tautan di halaman mana pun lalu pilih **Buka Link di Profil** untuk langsung membukanya sebagai peran lain.
@@ -68,6 +70,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - **Mode Kasual (Default):** Antarmuka bersih dengan 5 panel utama (**Riwayat**, **Profil**, **Unduhan**, **Workspace**, dan **Monitor & Setelan**) tanpa memenuhi layar dengan kontrol teknis.
 - **Mode Developer:** Mengaktifkan tombol **Developer Toolbox** dengan tata letak sidebar *split-vertical* (daftar *Tool* di atas dan konfigurasi dinamis di bawah) serta membuka akses **`F12` DevTools**.
 - **Dual-View Responsive QA:** Menampilkan viewport Desktop (skala proporsional) dan Mobile (`360 px` / `390 px` / `430 px`) berdampingan dalam satu sesi login, lengkap dengan preset perangkat, *Mobile UA*, *Sync Scroll*, *Sync Input*, dan *Sync Click*.
+- **Mobile Sim (Complete Mobile Simulation):** Uji 1 perangkat mobile penuh di area browser dengan panel kontrol langsung di samping frame (`iPhone SE` / `15 Pro` / `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, dan ukuran `Custom`), rotasi **Portrait/Landscape**, **User-Agent & Client Hints**, sentuhan mouse-to-touch, skema warna **Dark/Light**, simulasi **Virtual Keyboard**, skala zoom, serta **spoofing koordinat GPS** (`Latitude`, `Longitude`, preset kota, dan pengacakan radius `1`/`5`/`10`/`15 km`).
 
 ### Ad Blocker & Pemblokir Pop-Up Offline
 - **Pemblokiran Jaringan & Kosmetik (`adblock-rust`):** Menyaring skrip/domain iklan dan pelacak di tingkat permintaan web serta menyembunyikan banner iklan dan *transparent click-overlay* di halaman.
@@ -116,6 +119,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Perbesar / Perkecil / Reset Zoom tab |
 | `F5` / `Ctrl + R` | Muat ulang halaman |
 | `F11` | Masuk / keluar mode layar penuh (*Fullscreen*) |
+| `Ctrl + Shift + M` | Buka/tutup **Mobile Sim** tab aktif (Mode Developer) |
 | `F12` | Buka/tutup Developer Tools tab aktif (Mode Developer) |
 
 ---
@@ -136,7 +140,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - Rust (stable)
 
 ### Struktur Workspace (`app/`)
-- `core/` (`roletab_core`) - Logika inti: manajemen profil, workspace, riwayat, download HTTP & torrent, Password Vault, Browser Lock, Ad Blocker engine, responsive split layout, state, dan FFI.
+- `core/` (`roletab_core`) - Logika inti: manajemen profil, workspace, riwayat, download HTTP & torrent, Password Vault, Browser Lock, Ad Blocker engine, *responsive split* & *mobile simulation*, state, dan FFI.
 - `desktop/` (`browserin`) - Shell native Windows (Win32 + Direct2D/DirectWrite + WebView2 COM host).
 - `packaging/windows/` - Konfigurasi installer Inno Setup 6 (`browserin.iss`).
 
@@ -151,7 +155,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.3" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.4" packaging/windows/browserin.iss
 ```
 
 </details>

@@ -11,13 +11,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use roletab_core::adblock::{
     add_whitelist, extract_http_host, is_local_bypass_host, is_whitelisted, remove_whitelist,
-    toggle_site_whitelist,
+    toggle_site_whitelist, AdblockLevel,
 };
 use roletab_core::downloads::{
     format_bytes_human, resolve_download_target_dir, resolve_unique_download_path,
     SegmentedDownloadRequest,
 };
 use roletab_core::history::{ClearRange, HistoryEntry};
+use roletab_core::mobile_sim::{
+    compute_stage_layout, ColorSchemeMode, DevicePresetId, GeoPresetId, GeoRandomRadius,
+    MobileOrientation, MobileSimConfig, MobileStageLayout, StageRect, UaPlatformMode, ZoomMode,
+};
 use roletab_core::omnibox::{build_suggestions, normalize_address_input, Suggestion};
 use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
 use roletab_core::profile::{
@@ -101,9 +105,9 @@ use crate::dialog::{
     pick_folder, pick_open_zip, pick_save_zip, show_adblock_whitelist_modal,
     show_change_browser_lock_modal, show_confirm_modal, show_credential_modal,
     show_custom_sound_volume_modal, show_disable_browser_lock_modal, show_download_url_modal,
-    show_profile_dns_modal, show_profile_form_modal, show_profile_proxy_modal,
-    show_setup_browser_lock_modal, show_torrent_prompt_modal, show_torrent_proxy_modal,
-    show_warning_confirm_modal,
+    show_mobile_custom_coords_modal, show_mobile_custom_device_modal, show_profile_dns_modal,
+    show_profile_form_modal, show_profile_proxy_modal, show_setup_browser_lock_modal,
+    show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
 };
 use crate::drawer::{
     DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind, MonitorSubTab,
@@ -153,6 +157,15 @@ enum HitAction {
     SplitToggleSyncClick,
     SplitToggleMobileUa,
     SplitClose,
+    MobileSimDropdown(MobileSimDropdownKind, LogicalRect),
+    MobileSimClose,
+    MobileSimRotate,
+    MobileSimToggleKeyboard,
+    MobileSimOpenCustomDevice,
+    MobileSimOpenCustomCoords,
+    MobileSimRandomizeGeo,
+    MobileSimResetGeo,
+    MobileSimReload,
     DevTools,
     FindNext,
     FindClose,
@@ -198,6 +211,22 @@ struct SplitBarRects {
 
 fn split_rect_to_logical(r: SplitRect) -> LogicalRect {
     LogicalRect::new(r.x, r.y, r.w, r.h)
+}
+
+fn stage_rect_to_logical(r: StageRect) -> LogicalRect {
+    LogicalRect::new(r.x, r.y, r.w, r.h)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MobileSimDropdownKind {
+    Device,
+    Orientation,
+    UaMode,
+    ColorScheme,
+    Zoom,
+    Keyboard,
+    GeoPreset,
+    GeoRadius,
 }
 
 fn logical_to_px_rect(r: LogicalRect, dpi: u32) -> RECT {
@@ -350,6 +379,416 @@ fn draw_split_device_frames(rt: &ID2D1HwndRenderTarget, pal: &ThemePalette, sl: 
     fill_rounded(rt, home_bar, 2.0, d2d_rgb(104, 114, 134));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_mobile_sim_stage(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: &ThemePalette,
+    hover: Option<(f32, f32)>,
+    tab: &LocalTab,
+    msl: &MobileStageLayout,
+    is_blank: bool,
+    hits: &mut Vec<HitZone>,
+    tooltips: &mut Vec<TooltipZone>,
+) {
+    let stage_bg = if pal.is_dark {
+        d2d_rgb(19, 21, 26)
+    } else {
+        d2d_rgb(232, 236, 242)
+    };
+    let bezel_bg = d2d_rgb(33, 37, 46);
+    let bezel_rim = if pal.is_dark {
+        d2d_rgb(66, 74, 92)
+    } else {
+        d2d_rgb(78, 86, 104)
+    };
+    let screen_rim = d2d_rgb(12, 14, 18);
+
+    let bg_r = stage_rect_to_logical(msl.stage_bg);
+    let pill_r = stage_rect_to_logical(msl.pill_bar);
+    let chassis_r = stage_rect_to_logical(msl.chassis);
+    let wv_r = stage_rect_to_logical(msl.webview);
+    let home_r = stage_rect_to_logical(msl.home_bar);
+    let panel_r = stage_rect_to_logical(msl.control_panel);
+
+    fill_rect(rt, bg_r, stage_bg);
+
+    // Top compact status pill above device frame (real viewport dimensions & DPR)
+    fill_rounded(rt, pill_r, 8.0, pal.surface_bg);
+    draw_rounded(rt, pill_r, 8.0, 1.0, pal.border);
+    let dpr_lbl = if (msl.dpr - msl.dpr.round()).abs() < 0.05 {
+        format!("{:.1}", msl.dpr)
+    } else {
+        format!("{:.3}", msl.dpr).trim_end_matches('0').to_string()
+    };
+    let pill_txt = format!(
+        "{} | {} x {} | DPR {} | {}%",
+        tab.mobile_sim.preset_label(),
+        msl.viewport_w,
+        msl.viewport_h,
+        dpr_lbl,
+        (msl.effective_scale * 100.0).round() as u32
+    );
+    draw_text(rt, &f.ui_11, &pill_txt, pill_r, pal.text_main, TextAlign::Center);
+
+    // Phone chassis (radius 14px <= 15px limit)
+    fill_rounded(rt, chassis_r, 14.0, bezel_bg);
+    draw_rounded(rt, chassis_r, 14.0, 1.5, bezel_rim);
+    if let Some(notch_sr) = msl.notch {
+        let notch_r = stage_rect_to_logical(notch_sr);
+        fill_rounded(rt, notch_r, 5.0, d2d_rgb(13, 15, 20));
+        draw_rounded(rt, notch_r, 5.0, 1.0, d2d_rgb(50, 56, 70));
+    }
+    fill_rounded(rt, home_r, 2.0, d2d_rgb(104, 114, 134));
+
+    if is_blank {
+        fill_rect(rt, wv_r, pal.toolbar_bg);
+        let cx = wv_r.x + wv_r.w * 0.5;
+        let cy = wv_r.y + wv_r.h * 0.5 - 24.0;
+        draw_icon(
+            f,
+            rt,
+            IconKind::Smartphone,
+            LogicalRect::new(cx - 20.0, cy - 32.0, 40.0, 32.0),
+            24.0,
+            pal.accent,
+        );
+        draw_text(
+            rt,
+            &f.ui_12_bold,
+            "Siap Uji Mobile",
+            LogicalRect::new(wv_r.x + 12.0, cy + 6.0, (wv_r.w - 24.0).max(40.0), 20.0),
+            pal.text_main,
+            TextAlign::Center,
+        );
+        draw_text(
+            rt,
+            &f.ui_11,
+            "Ketik URL di Address Bar",
+            LogicalRect::new(wv_r.x + 12.0, cy + 28.0, (wv_r.w - 24.0).max(40.0), 18.0),
+            pal.text_muted,
+            TextAlign::Center,
+        );
+        let btn_w = (wv_r.w - 32.0).clamp(96.0, 136.0);
+        let go_btn = LogicalRect::new(cx - btn_w * 0.5, cy + 54.0, btn_w, 28.0);
+        if go_btn.y + go_btn.h <= wv_r.y + wv_r.h - 6.0 {
+            let hov = hover.is_some_and(|(hx, hy)| go_btn.contains(hx, hy));
+            fill_rounded(rt, go_btn, 8.0, if hov { pal.hover_overlay } else { pal.surface_bg });
+            draw_rounded(rt, go_btn, 8.0, 1.0, pal.border);
+            draw_text(rt, &f.ui_11, "Fokus URL", go_btn, pal.text_main, TextAlign::Center);
+            hits.push(HitZone {
+                rect: go_btn,
+                action: HitAction::FocusOmnibox,
+                in_caption_bar: false,
+            });
+        }
+    }
+    draw_rect_outline(rt, wv_r, screen_rim);
+
+    // Realistic visual Virtual Keyboard at bottom of screen cutout when active
+    if let Some(kb_sr) = msl.keyboard {
+        let kb_r = stage_rect_to_logical(kb_sr);
+        let kb_bg = if pal.is_dark { d2d_rgb(28, 31, 38) } else { d2d_rgb(212, 217, 225) };
+        let key_bg = if pal.is_dark { d2d_rgb(56, 61, 74) } else { d2d_rgb(248, 250, 252) };
+        fill_rect(rt, kb_r, kb_bg);
+        draw_line(rt, kb_r.x, kb_r.y, kb_r.x + kb_r.w, kb_r.y, 1.0, pal.border);
+
+        let top_lbl_h = if kb_r.h >= 72.0 { 16.0 } else { 0.0 };
+        if top_lbl_h > 0.0 {
+            draw_text(
+                rt,
+                &f.ui_11,
+                "Virtual Keyboard - 280px",
+                LogicalRect::new(kb_r.x + 6.0, kb_r.y + 2.0, kb_r.w - 12.0, 14.0),
+                pal.text_muted,
+                TextAlign::Center,
+            );
+        }
+        let rows_top = kb_r.y + top_lbl_h + 4.0;
+        let rows_avail = (kb_r.h - top_lbl_h - 8.0).max(16.0);
+        let row_h = ((rows_avail - 9.0) / 4.0).max(4.0);
+        for (ri, cols) in [10usize, 9, 7, 3].into_iter().enumerate() {
+            let ry = rows_top + ri as f32 * (row_h + 3.0);
+            if ry + row_h > kb_r.y + kb_r.h - 2.0 {
+                break;
+            }
+            let row_pad = if ri == 1 { 10.0 } else if ri == 2 { 22.0 } else { 6.0 };
+            let uw = (kb_r.w - row_pad * 2.0).max(20.0);
+            let gap = 3.0_f32;
+            if ri == 3 {
+                let side_w = (uw * 0.22).max(16.0);
+                let space_w = (uw - side_w * 2.0 - gap * 2.0).max(24.0);
+                let k1 = LogicalRect::new(kb_r.x + row_pad, ry, side_w, row_h);
+                let k2 = LogicalRect::new(k1.x + k1.w + gap, ry, space_w, row_h);
+                let k3 = LogicalRect::new(k2.x + k2.w + gap, ry, side_w, row_h);
+                for kr in [k1, k2, k3] {
+                    fill_rounded(rt, kr, 3.0, key_bg);
+                }
+            } else {
+                let kw = ((uw - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(4.0);
+                for ci in 0..cols {
+                    let kr = LogicalRect::new(kb_r.x + row_pad + ci as f32 * (kw + gap), ry, kw, row_h);
+                    fill_rounded(rt, kr, 3.0, key_bg);
+                }
+            }
+        }
+        draw_rect_outline(rt, kb_r, screen_rim);
+    }
+
+    // ---- Inline Control Panel beside Device Frame ----
+    fill_rounded(rt, panel_r, 12.0, pal.panel_bg);
+    draw_rounded(rt, panel_r, 12.0, 1.0, pal.border);
+
+    let pad = 12.0_f32;
+    let inner_x = panel_r.x + pad;
+    let inner_w = (panel_r.w - pad * 2.0).max(80.0);
+    let mut y = panel_r.y + 10.0;
+
+    // Header row
+    let close_btn = LogicalRect::new(inner_x + inner_w - 26.0, y, 26.0, 26.0);
+    let rot_btn = LogicalRect::new(close_btn.x - 30.0, y, 26.0, 26.0);
+    let kb_btn = LogicalRect::new(rot_btn.x - 30.0, y, 26.0, 26.0);
+    draw_icon(
+        f,
+        rt,
+        IconKind::Smartphone,
+        LogicalRect::new(inner_x, y + 3.0, 18.0, 20.0),
+        15.0,
+        pal.accent,
+    );
+    draw_text(
+        rt,
+        &f.ui_12_bold,
+        "Mobile Sim",
+        LogicalRect::new(inner_x + 22.0, y, (kb_btn.x - inner_x - 26.0).max(40.0), 26.0),
+        pal.text_main,
+        TextAlign::Left,
+    );
+    for (br, ico, active_flag, act, tip_k, tip_t) in [
+        (kb_btn, IconKind::Keyboard, tab.mobile_sim.virtual_keyboard, HitAction::MobileSimToggleKeyboard, "msim_kb", "Tampilkan / Sembunyikan Virtual Keyboard"),
+        (rot_btn, IconKind::RotateCw, false, HitAction::MobileSimRotate, "msim_rot", "Putar Portrait / Landscape"),
+        (close_btn, IconKind::Xmark, false, HitAction::MobileSimClose, "msim_close", "Tutup Mobile Sim"),
+    ] {
+        let hov = hover.is_some_and(|(hx, hy)| br.contains(hx, hy));
+        if active_flag || hov {
+            fill_rounded(rt, br, 6.0, pal.hover_overlay);
+        }
+        draw_icon(f, rt, ico, br, 13.0, if active_flag { pal.accent } else { pal.text_main });
+        hits.push(HitZone { rect: br, action: act, in_caption_bar: false });
+        tooltips.push(TooltipZone {
+            rect: br,
+            key: tip_k,
+            text: tip_t.into(),
+            warning_title: None,
+        });
+    }
+    y += 30.0;
+    draw_line(rt, panel_r.x + 1.0, y, panel_r.x + panel_r.w - 1.0, y, 1.0, pal.border);
+    y += 8.0;
+
+    let panel_bottom = panel_r.y + panel_r.h;
+    let draw_dd_row = |cur_y: &mut f32,
+                       label: &str,
+                       value: &str,
+                       kind: MobileSimDropdownKind,
+                       hits: &mut Vec<HitZone>| {
+        if *cur_y + 25.0 > panel_bottom - 6.0 {
+            return;
+        }
+        let lbl_w = (inner_w * 0.40).clamp(68.0, 102.0);
+        let btn_w = (inner_w - lbl_w - 6.0).max(70.0);
+        let lbl_r = LogicalRect::new(inner_x, *cur_y, lbl_w, 24.0);
+        let btn_r = LogicalRect::new(inner_x + lbl_w + 6.0, *cur_y, btn_w, 24.0);
+        draw_text(rt, &f.ui_11, label, lbl_r, pal.text_muted, TextAlign::Left);
+        let hov = hover.is_some_and(|(hx, hy)| btn_r.contains(hx, hy));
+        fill_rounded(rt, btn_r, 6.0, if hov { pal.hover_overlay } else { pal.surface_bg });
+        draw_rounded(rt, btn_r, 6.0, 1.0, pal.border);
+        draw_text(
+            rt,
+            &f.ui_11,
+            value,
+            LogicalRect::new(btn_r.x + 8.0, btn_r.y, (btn_r.w - 24.0).max(20.0), btn_r.h),
+            pal.text_main,
+            TextAlign::Left,
+        );
+        draw_icon(
+            f,
+            rt,
+            IconKind::ChevronDown,
+            LogicalRect::new(btn_r.x + btn_r.w - 18.0, btn_r.y, 14.0, btn_r.h),
+            10.0,
+            pal.text_muted,
+        );
+        hits.push(HitZone {
+            rect: btn_r,
+            action: HitAction::MobileSimDropdown(kind, btn_r),
+            in_caption_bar: false,
+        });
+        *cur_y += 28.0;
+    };
+
+    let draw_action_btn = |rect: LogicalRect,
+                           text: &str,
+                           primary: bool,
+                           act: HitAction,
+                           hits: &mut Vec<HitZone>| {
+        if rect.y + rect.h > panel_bottom - 6.0 {
+            return;
+        }
+        let hov = hover.is_some_and(|(hx, hy)| rect.contains(hx, hy));
+        let bg = if primary {
+            pal.accent
+        } else if hov {
+            pal.hover_overlay
+        } else {
+            pal.surface_bg
+        };
+        let fg = if primary { contrast_fg(pal.accent) } else { pal.text_main };
+        fill_rounded(rt, rect, 8.0, bg);
+        if !primary {
+            draw_rounded(rt, rect, 8.0, 1.0, pal.border);
+        }
+        draw_text(rt, &f.ui_11, text, rect, fg, TextAlign::Center);
+        hits.push(HitZone {
+            rect,
+            action: act,
+            in_caption_bar: false,
+        });
+    };
+
+    // Global page reload button positioned above tool sections
+    if y + 26.0 <= panel_bottom - 6.0 {
+        draw_action_btn(
+            LogicalRect::new(inner_x, y, inner_w, 26.0),
+            "Reload Halaman",
+            true,
+            HitAction::MobileSimReload,
+            hits,
+        );
+        y += 32.0;
+    }
+    if y + 8.0 <= panel_bottom - 6.0 {
+        draw_line(rt, inner_x, y, inner_x + inner_w, y, 1.0, pal.border);
+        y += 8.0;
+    }
+
+    if y + 18.0 <= panel_bottom - 6.0 {
+        draw_text(
+            rt,
+            &f.ui_12_bold,
+            "Perangkat & Tampilan",
+            LogicalRect::new(inner_x, y, inner_w, 18.0),
+            pal.text_main,
+            TextAlign::Left,
+        );
+        y += 20.0;
+    }
+
+    draw_dd_row(&mut y, "Perangkat", tab.mobile_sim.preset_label(), MobileSimDropdownKind::Device, hits);
+    draw_dd_row(&mut y, "Orientasi", tab.mobile_sim.orientation.label(), MobileSimDropdownKind::Orientation, hits);
+    draw_dd_row(&mut y, "User-Agent", tab.mobile_sim.ua_mode.label(), MobileSimDropdownKind::UaMode, hits);
+    draw_dd_row(&mut y, "Skema Warna", tab.mobile_sim.color_scheme.label(), MobileSimDropdownKind::ColorScheme, hits);
+    draw_dd_row(&mut y, "Skala Zoom", tab.mobile_sim.zoom_mode.label(), MobileSimDropdownKind::Zoom, hits);
+    draw_dd_row(
+        &mut y,
+        "Keyboard",
+        if tab.mobile_sim.virtual_keyboard { "Tampil" } else { "Tersembunyi" },
+        MobileSimDropdownKind::Keyboard,
+        hits,
+    );
+
+    let half_w = ((inner_w - 6.0) * 0.5).max(56.0);
+    if y + 26.0 <= panel_bottom - 6.0 {
+        draw_action_btn(
+            LogicalRect::new(inner_x, y, half_w, 26.0),
+            "Atur Custom",
+            false,
+            HitAction::MobileSimOpenCustomDevice,
+            hits,
+        );
+        draw_action_btn(
+            LogicalRect::new(inner_x + half_w + 6.0, y, inner_w - half_w - 6.0, 26.0),
+            "Putar Layar",
+            false,
+            HitAction::MobileSimRotate,
+            hits,
+        );
+        y += 32.0;
+    }
+
+    if y + 8.0 <= panel_bottom - 6.0 {
+        draw_line(rt, inner_x, y, inner_x + inner_w, y, 1.0, pal.border);
+        y += 8.0;
+    }
+
+    // Section: Lokasi GPS (Latitude / Longitude)
+    if y + 18.0 <= panel_bottom - 6.0 {
+        draw_icon(
+            f,
+            rt,
+            IconKind::MapPin,
+            LogicalRect::new(inner_x, y + 1.0, 16.0, 16.0),
+            13.0,
+            pal.accent,
+        );
+        draw_text(
+            rt,
+            &f.ui_12_bold,
+            "Lokasi GPS",
+            LogicalRect::new(inner_x + 20.0, y, inner_w - 20.0, 18.0),
+            pal.text_main,
+            TextAlign::Left,
+        );
+        y += 20.0;
+    }
+
+    draw_dd_row(&mut y, "Lokasi", tab.mobile_sim.geo.preset.label(), MobileSimDropdownKind::GeoPreset, hits);
+    draw_dd_row(&mut y, "Radius Acak", tab.mobile_sim.geo.random_radius.label(), MobileSimDropdownKind::GeoRadius, hits);
+
+    if y + 24.0 <= panel_bottom - 6.0 {
+        let coords_r = LogicalRect::new(inner_x, y, inner_w, 22.0);
+        fill_rounded(rt, coords_r, 6.0, pal.omnibox_bg);
+        draw_rounded(rt, coords_r, 6.0, 1.0, pal.border);
+        draw_text(
+            rt,
+            &f.ui_11,
+            &tab.mobile_sim.geo.summary_text(),
+            LogicalRect::new(coords_r.x + 8.0, coords_r.y, (coords_r.w - 16.0).max(20.0), coords_r.h),
+            if tab.mobile_sim.geo.is_overriding() { pal.text_main } else { pal.text_muted },
+            TextAlign::Left,
+        );
+        y += 28.0;
+    }
+
+    if y + 26.0 <= panel_bottom - 6.0 {
+        draw_action_btn(
+            LogicalRect::new(inner_x, y, half_w, 26.0),
+            "Atur Koordinat",
+            false,
+            HitAction::MobileSimOpenCustomCoords,
+            hits,
+        );
+        draw_action_btn(
+            LogicalRect::new(inner_x + half_w + 6.0, y, inner_w - half_w - 6.0, 26.0),
+            "Acak Lokasi",
+            tab.mobile_sim.geo.is_overriding(),
+            HitAction::MobileSimRandomizeGeo,
+            hits,
+        );
+        y += 32.0;
+    }
+
+    if tab.mobile_sim.geo.is_overriding() && y + 26.0 <= panel_bottom - 6.0 {
+        draw_action_btn(
+            LogicalRect::new(inner_x, y, inner_w, 26.0),
+            "Reset Lokasi",
+            false,
+            HitAction::MobileSimResetGeo,
+            hits,
+        );
+    }
+}
+
 fn draw_rect_outline(rt: &ID2D1HwndRenderTarget, r: LogicalRect, color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
     draw_rounded(rt, r, 0.0, 1.0, color);
 }
@@ -470,6 +909,8 @@ struct LocalTab {
     split: ResponsiveSplitConfig,
     sync_guard: UrlSyncGuard,
     last_mobile_emulation: Option<(u32, u32, bool)>,
+    mobile_sim: MobileSimConfig,
+    last_mobile_sim_sig: Option<(MobileSimConfig, u32)>,
     adblock_blocked: u64,
 }
 
@@ -481,6 +922,7 @@ enum MenuContext {
     PasswordPrompt(PendingPasswordSave),
     DevToolsPicker(String),
     DrawerDropdown(DropdownKind),
+    MobileSimDropdown(MobileSimDropdownKind),
     AdblockQuick,
 }
 
@@ -579,6 +1021,7 @@ pub struct BrowserWindow {
     monitor_subtab: MonitorSubTab,
     history_filter: String,
     history_rows: Vec<HistoryEntry>,
+    profile_query: String,
     download_query: String,
     dev_query: String,
     dev_active_config_tab: DevToolId,
@@ -639,6 +1082,8 @@ enum PendingModal {
         proxy_url: Option<String>,
     },
     ConfirmSyncClick(String),
+    MobileCustomDevice(String),
+    MobileCustomCoords(String),
 }
 
 fn unix_now_secs() -> u64 {
@@ -653,6 +1098,20 @@ fn unix_now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn local_utc_offset_secs() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    unsafe {
+        let mut tzi = TIME_ZONE_INFORMATION::default();
+        let state = GetTimeZoneInformation(&mut tzi);
+        let bias_mins = match state {
+            1 => tzi.Bias + tzi.StandardBias,
+            2 => tzi.Bias + tzi.DaylightBias,
+            _ => tzi.Bias,
+        };
+        -i64::from(bias_mins) * 60
+    }
 }
 
 pub fn create_browser_window(
@@ -834,6 +1293,7 @@ pub fn create_browser_window(
         monitor_subtab: MonitorSubTab::Info,
         history_filter: String::new(),
         history_rows: Vec::new(),
+        profile_query: String::new(),
         download_query: String::new(),
         dev_query: String::new(),
         dev_active_config_tab: DevToolId::DualView,
@@ -1010,6 +1470,8 @@ impl BrowserWindow {
             split: ResponsiveSplitConfig::default(),
             sync_guard: UrlSyncGuard::default(),
             last_mobile_emulation: None,
+            mobile_sim: MobileSimConfig::default(),
+            last_mobile_sim_sig: None,
             adblock_blocked: 0,
         });
         if !is_ephemeral && self.monitor_dns_profile_id.is_none() {
@@ -1230,6 +1692,11 @@ impl BrowserWindow {
                 zoom_factor,
                 bg_color: palette_bg_rgb(&self.palette),
                 mobile_emulation: None,
+                mobile_sim: if self.is_dev_mode() && t.mobile_sim.enabled {
+                    Some(t.mobile_sim.clone())
+                } else {
+                    None
+                },
                 install_dev_hooks: self.is_dev_mode(),
                 core: self.core.clone(),
             },
@@ -1460,6 +1927,7 @@ impl BrowserWindow {
                 zoom_factor: 1.0,
                 bg_color: palette_bg_rgb(&self.palette),
                 mobile_emulation: Some((mw, mh, t.split.mobile_ua)),
+                mobile_sim: None,
                 install_dev_hooks: self.is_dev_mode(),
                 core: self.core.clone(),
             },
@@ -1485,6 +1953,7 @@ impl BrowserWindow {
         if prev_mode == AppMode::Developer && next_mode == AppMode::Casual {
             let mut restored_desktops = Vec::new();
             let mut close_mobile_keys = Vec::new();
+            let mut clear_sim_ids = Vec::new();
             for t in &mut self.tabs {
                 if t.split.enabled {
                     t.split.enabled = false;
@@ -1492,6 +1961,11 @@ impl BrowserWindow {
                     t.sync_guard.reset();
                     close_mobile_keys.push(mobile_ctrl_key(&t.entry.id));
                     restored_desktops.push((t.entry.id.clone(), t.entry.zoom_factor));
+                }
+                if t.mobile_sim.enabled {
+                    t.mobile_sim.enabled = false;
+                    t.last_mobile_sim_sig = None;
+                    clear_sim_ids.push((t.entry.id.clone(), t.entry.zoom_factor));
                 }
             }
             {
@@ -1504,6 +1978,12 @@ impl BrowserWindow {
                 for (did, z) in restored_desktops {
                     if let Some(dc) = ctrls.get(&did) {
                         dc.set_zoom(z);
+                    }
+                }
+                for (sid, z) in clear_sim_ids {
+                    if let Some(sc) = ctrls.get(&sid) {
+                        sc.clear_mobile_simulation();
+                        sc.set_zoom(z);
                     }
                 }
             }
@@ -1524,6 +2004,66 @@ impl BrowserWindow {
         self.repaint();
     }
 
+    fn active_mobile_sim_layout(&self, t: &LocalTab) -> Option<MobileStageLayout> {
+        if !self.is_dev_mode() || !t.mobile_sim.enabled || self.html_fullscreen_ctrl.is_some() {
+            return None;
+        }
+        let vp = self.viewport_rect_dip;
+        let eff_w = if self.drawer.is_some() {
+            (vp.w - DRAWER_WIDTH_DIP).max(260.0)
+        } else {
+            vp.w
+        };
+        Some(compute_stage_layout(
+            StageRect::new(vp.x, vp.y, eff_w, vp.h),
+            &t.mobile_sim,
+        ))
+    }
+
+    fn set_active_mobile_sim_enabled(&mut self, enable: bool) {
+        if enable && !self.is_dev_mode() {
+            return;
+        }
+        if enable && self.active_tab().is_some_and(|t| t.split.enabled) {
+            self.set_active_split_enabled(false);
+        }
+        let Some(id) = self.active_tab_id.clone() else {
+            return;
+        };
+        let mut restore_zoom = None;
+        let mut need_reload = false;
+        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == id) {
+            if t.mobile_sim.enabled == enable {
+                return;
+            }
+            t.mobile_sim.enabled = enable;
+            t.last_mobile_sim_sig = None;
+            if enable {
+                need_reload = !is_blank_url(&t.entry.url);
+            } else {
+                restore_zoom = Some(t.entry.zoom_factor);
+            }
+        }
+        if !enable {
+            if let Some(ctrl) = self.controllers.borrow().get(&id) {
+                ctrl.clear_mobile_simulation();
+                if let Some(z) = restore_zoom {
+                    ctrl.set_zoom(z);
+                }
+            }
+        }
+        if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+            self.sync_drawer(false);
+        }
+        self.layout_children();
+        if need_reload {
+            if let Some(ctrl) = self.controllers.borrow().get(&id) {
+                ctrl.reload();
+            }
+        }
+        self.repaint();
+    }
+
     fn active_split_layout(&self, t: &LocalTab) -> Option<SplitLayout> {
         if !t.split.enabled {
             return None;
@@ -1540,6 +2080,9 @@ impl BrowserWindow {
     fn set_active_split_enabled(&mut self, enable: bool) {
         if enable && !self.is_dev_mode() {
             return;
+        }
+        if enable && self.active_tab().is_some_and(|t| t.mobile_sim.enabled) {
+            self.set_active_mobile_sim_enabled(false);
         }
         let Some(id) = self.active_tab_id.clone() else {
             return;
@@ -2069,7 +2612,9 @@ impl BrowserWindow {
             let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
             self.omnibox_rect = nav.omnibox_rect;
 
-            let zoom_w = if self.active_tab().is_some_and(|t| !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01) {
+            let zoom_w = if self.active_tab().is_some_and(|t| {
+                !t.split.enabled && !t.mobile_sim.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01
+            }) {
                 48.0
             } else {
                 0.0
@@ -2128,11 +2673,15 @@ impl BrowserWindow {
 
         // Sync active WebView2 bounds, visibility, and responsive split viewport scaling
         let vp_px = self.viewport_px_rect();
-        let ctrls = self.controllers.borrow();
+        let active_msim_layout = self.active_tab().and_then(|t| self.active_mobile_sim_layout(t));
         let mut mobile_emu_updates: Vec<(String, u32, u32, bool)> = Vec::new();
+        let mut mobile_sim_updates: Vec<(String, MobileSimConfig, f32)> = Vec::new();
+        let dev_mode = self.is_dev_mode();
         let html_fs_ctrl = self.html_fullscreen_ctrl.as_deref();
+        let active_tab_id_snap = self.active_tab_id.clone();
+        let ctrls = self.controllers.borrow();
         for t in &mut self.tabs {
-            let vis = self.active_tab_id.as_deref() == Some(t.entry.id.as_str())
+            let vis = active_tab_id_snap.as_deref() == Some(t.entry.id.as_str())
                 && !t.entry.is_sleeping
                 && t.entry.crash_kind.is_none()
                 && !is_blank_url(&t.entry.url);
@@ -2177,6 +2726,34 @@ impl BrowserWindow {
                         }
                     }
                 }
+            } else if dev_mode && t.mobile_sim.enabled {
+                if html_fs_ctrl == Some(t.entry.id.as_str()) {
+                    if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                        ctrl.set_bounds(vp_px, vis);
+                    }
+                } else if active_tab_id_snap.as_deref() == Some(t.entry.id.as_str()) {
+                    if let Some(msl) = active_msim_layout {
+                        if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                            ctrl.set_bounds(logical_to_px_rect(stage_rect_to_logical(msl.webview), dpi), vis);
+                            ctrl.set_zoom(1.0);
+                            let scale_milli = (msl.effective_scale * 1000.0).round() as u32;
+                            let next_sig = (t.mobile_sim.clone(), scale_milli);
+                            if t.last_mobile_sim_sig.as_ref() != Some(&next_sig) {
+                                t.last_mobile_sim_sig = Some(next_sig);
+                                mobile_sim_updates.push((
+                                    t.entry.id.clone(),
+                                    t.mobile_sim.clone(),
+                                    msl.effective_scale,
+                                ));
+                            }
+                        }
+                    }
+                } else if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                    ctrl.set_bounds(vp_px, false);
+                }
+                if let Some(mctrl) = ctrls.get(&mkey) {
+                    mctrl.set_bounds(vp_px, false);
+                }
             } else {
                 if let Some(ctrl) = ctrls.get(&t.entry.id) {
                     ctrl.set_bounds(vp_px, vis);
@@ -2189,6 +2766,11 @@ impl BrowserWindow {
         for (mkey, mw, mh, use_ua) in mobile_emu_updates {
             if let Some(mctrl) = ctrls.get(&mkey) {
                 mctrl.set_mobile_emulation(mw, mh, use_ua);
+            }
+        }
+        for (tid, cfg, scale) in mobile_sim_updates {
+            if let Some(ctrl) = ctrls.get(&tid) {
+                ctrl.apply_mobile_simulation(&cfg, scale);
             }
         }
         drop(ctrls);
@@ -2294,7 +2876,11 @@ impl BrowserWindow {
             password_never_count,
             revealed_password_id: self.revealed_password_id.clone(),
             history: self.history_rows.clone(),
+            history_query: self.history_filter.clone(),
+            local_tz_offset_secs: local_utc_offset_secs(),
+            now_ms: unix_now_ms(),
             profiles: summaries,
+            profile_query: self.profile_query.clone(),
             downloads: self.downloads.clone(),
             torrents: self.torrents.clone(),
             download_filter: self.download_filter,
@@ -2313,6 +2899,7 @@ impl BrowserWindow {
             webview2_version: self.webview2_version.clone(),
             dev_query: self.dev_query.clone(),
             dev_dual_view_active: self.active_tab().is_some_and(|t| t.split.enabled),
+            dev_mobile_sim_active: self.active_tab().is_some_and(|t| t.mobile_sim.enabled),
             dev_split_config: self
                 .active_tab()
                 .map(|t| t.split.clone())
@@ -2818,7 +3405,7 @@ impl BrowserWindow {
 
         let mut zoom_w = 0.0_f32;
         if let Some(t) = self.active_tab() {
-            if !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01 && self.omnibox_rect.w > 130.0 {
+            if !t.split.enabled && !t.mobile_sim.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01 && self.omnibox_rect.w > 130.0 {
                 zoom_w = 48.0;
                 let zr = LogicalRect::new(go_r.x - ab_w - 46.0, self.omnibox_rect.y + 4.0, 42.0, 20.0);
                 fill_rounded(&rt, zr, 6.0, pal.surface_bg);
@@ -2881,6 +3468,7 @@ impl BrowserWindow {
         }
 
         let split_active = self.active_tab().is_some_and(|t| t.split.enabled);
+        let mobile_sim_active = self.active_tab().is_some_and(|t| t.mobile_sim.enabled && self.is_dev_mode());
         let mut tool_btns = vec![
             (IconKind::History, HitAction::ToggleDrawer(DrawerTab::History), self.drawer == Some(DrawerTab::History), "tool_history", "Riwayat Penelusuran (Ctrl+H)"),
             (IconKind::Download, HitAction::ToggleDrawer(DrawerTab::Downloads), self.drawer == Some(DrawerTab::Downloads), "tool_downloads", "Unduhan"),
@@ -2914,7 +3502,7 @@ impl BrowserWindow {
                                 | TorrentState::Seeding
                         )
                     })))
-                || (matches!(ico, IconKind::Toolbox) && split_active);
+                || (matches!(ico, IconKind::Toolbox) && (split_active || mobile_sim_active));
             if show_dot {
                 fill_rounded(
                     &rt,
@@ -2951,11 +3539,24 @@ impl BrowserWindow {
         }
         }
 
-        // ---- Viewport overlays (split bar, sleeping, crashed, or clean Start Screen when blank) ----
+        // ---- Viewport overlays (Mobile Sim stage, split bar, sleeping, crashed, or clean Start Screen when blank) ----
         if let Some(t) = self.active_tab() {
             let mut vp = self.viewport_rect_dip;
+            let active_msim = self.active_mobile_sim_layout(t);
             if !t.entry.is_sleeping && t.entry.crash_kind.is_none() {
-                if let Some(sl) = self
+                if let Some(ref msl) = active_msim {
+                    draw_mobile_sim_stage(
+                        &rt,
+                        f,
+                        &pal,
+                        hover,
+                        t,
+                        msl,
+                        is_blank_url(&t.entry.url),
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                } else if let Some(sl) = self
                     .active_split_layout(t)
                     .filter(|_| self.html_fullscreen_ctrl.is_none())
                 {
@@ -3079,7 +3680,7 @@ impl BrowserWindow {
                 fill_rounded(&rt, rec_r, 8.0, pal.accent);
                 draw_text(&rt, &f.ui_12_bold, "Pulihkan Tab", rec_r, contrast_fg(pal.accent), TextAlign::Center);
                 hits.push(HitZone { rect: rec_r, action: HitAction::RecoverTab, in_caption_bar: false });
-            } else if is_blank_url(&t.entry.url) {
+            } else if active_msim.is_none() && is_blank_url(&t.entry.url) {
                 fill_rect(&rt, vp, pal.toolbar_bg);
                 let def = self.core.preferences.lock().unwrap().default_profile.clone();
                 let profiles = sync_profiles_store(
@@ -3589,6 +4190,18 @@ impl BrowserWindow {
                 opt("ab:on", "Aktif", prefs.adblock.enabled),
                 opt("ab:off", "Mati", !prefs.adblock.enabled),
             ],
+            DropdownKind::AdblockLevel => vec![
+                opt(
+                    "ablvl:aggr",
+                    "Agresif (Rekomendasi)",
+                    prefs.adblock.level == AdblockLevel::Aggressive,
+                ),
+                opt(
+                    "ablvl:std",
+                    "Standar",
+                    prefs.adblock.level == AdblockLevel::Standard,
+                ),
+            ],
             DropdownKind::AdblockCosmetic => vec![
                 opt("abc:on", "Aktif", prefs.adblock.cosmetic_enabled),
                 opt("abc:off", "Mati", !prefs.adblock.cosmetic_enabled),
@@ -3771,6 +4384,10 @@ impl BrowserWindow {
                 ]
             }
         };
+        self.open_popup_menu(MenuContext::DrawerDropdown(kind), rows, anchor_right_x, anchor_y);
+    }
+
+    fn open_popup_menu(&mut self, ctx: MenuContext, rows: Vec<MenuRow>, anchor_right_x: i32, anchor_y: i32) {
         if rows.is_empty() {
             return;
         }
@@ -3778,7 +4395,7 @@ impl BrowserWindow {
             .iter()
             .map(|r| measure_text_width(&self.factories.dwrite, &self.factories.ui_12, &r.label))
             .fold(90.0_f32, f32::max);
-        let menu_w = (max_lbl_w + 48.0).clamp(150.0, 212.0);
+        let menu_w = (max_lbl_w + 48.0).clamp(150.0, 224.0);
         let mut wr = RECT::default();
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
@@ -3794,8 +4411,170 @@ impl BrowserWindow {
             anchor_y
         };
         self.tooltip_key = None;
-        self.menu_ctx = Some(MenuContext::DrawerDropdown(kind));
+        self.menu_ctx = Some(ctx);
         self.popup.show_menu(x, y, menu_w, rows);
+    }
+
+    fn show_mobile_sim_dropdown_menu(
+        &mut self,
+        kind: MobileSimDropdownKind,
+        anchor_right_x: i32,
+        anchor_y: i32,
+    ) {
+        if self.popup.is_visible()
+            && matches!(self.menu_ctx, Some(MenuContext::MobileSimDropdown(cur)) if cur == kind)
+        {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let Some(cfg) = self.active_tab().map(|t| t.mobile_sim.clone()) else {
+            return;
+        };
+        let dot_hex = {
+            let p = self.core.preferences.lock().unwrap();
+            p.accent_color.clone().unwrap_or_else(|| "#3B82F6".to_string())
+        };
+        let mk_row = |id: String, label: &str, active: bool| MenuRow {
+            id,
+            label: label.into(),
+            badge_color: if active { Some(dot_hex.clone()) } else { None },
+            is_separator: false,
+        };
+        let rows = match kind {
+            MobileSimDropdownKind::Device => DevicePresetId::ALL
+                .into_iter()
+                .map(|p| mk_row(format!("ms_dev:{}", p.id_str()), p.label(), cfg.preset == p))
+                .collect(),
+            MobileSimDropdownKind::Orientation => [
+                MobileOrientation::Portrait,
+                MobileOrientation::Landscape,
+            ]
+            .into_iter()
+            .map(|o| mk_row(format!("ms_ori:{}", o.id_str()), o.label(), cfg.orientation == o))
+            .collect(),
+            MobileSimDropdownKind::UaMode => UaPlatformMode::ALL
+                .into_iter()
+                .map(|u| mk_row(format!("ms_ua:{}", u.id_str()), u.label(), cfg.ua_mode == u))
+                .collect(),
+            MobileSimDropdownKind::ColorScheme => ColorSchemeMode::ALL
+                .into_iter()
+                .map(|c| mk_row(format!("ms_col:{}", c.id_str()), c.label(), cfg.color_scheme == c))
+                .collect(),
+            MobileSimDropdownKind::Zoom => ZoomMode::ALL
+                .into_iter()
+                .map(|z| mk_row(format!("ms_zoom:{}", z.id_str()), z.label(), cfg.zoom_mode == z))
+                .collect(),
+            MobileSimDropdownKind::Keyboard => vec![
+                mk_row("ms_kb:off".into(), "Tersembunyi", !cfg.virtual_keyboard),
+                mk_row("ms_kb:on".into(), "Tampil", cfg.virtual_keyboard),
+            ],
+            MobileSimDropdownKind::GeoPreset => GeoPresetId::ALL
+                .into_iter()
+                .map(|g| mk_row(format!("ms_geo:{}", g.id_str()), g.label(), cfg.geo.preset == g))
+                .collect(),
+            MobileSimDropdownKind::GeoRadius => GeoRandomRadius::ALL
+                .into_iter()
+                .map(|r| mk_row(format!("ms_rad:{}", r.id_str()), r.label(), cfg.geo.random_radius == r))
+                .collect(),
+        };
+        self.open_popup_menu(MenuContext::MobileSimDropdown(kind), rows, anchor_right_x, anchor_y);
+    }
+
+    fn handle_mobile_sim_dropdown_pick(&mut self, kind: MobileSimDropdownKind, id: &str) {
+        if !self.is_dev_mode() {
+            return;
+        }
+        let mut open_custom_dev = false;
+        let mut open_custom_geo = false;
+        let mut need_reload = false;
+        let active_id = self.active_tab_id.clone();
+        if let Some(t) = self.active_tab_mut() {
+            let prev_ua = t.mobile_sim.resolved_ua_mode();
+            match kind {
+                MobileSimDropdownKind::Device => {
+                    if let Some(raw) = id.strip_prefix("ms_dev:").and_then(DevicePresetId::from_id) {
+                        if raw == DevicePresetId::Custom {
+                            open_custom_dev = true;
+                        } else {
+                            t.mobile_sim.preset = raw;
+                            t.last_mobile_sim_sig = None;
+                        }
+                    }
+                }
+                MobileSimDropdownKind::Orientation => {
+                    if let Some(raw) = id.strip_prefix("ms_ori:").and_then(MobileOrientation::from_id) {
+                        t.mobile_sim.orientation = raw;
+                        t.last_mobile_sim_sig = None;
+                    }
+                }
+                MobileSimDropdownKind::UaMode => {
+                    if let Some(raw) = id.strip_prefix("ms_ua:").and_then(UaPlatformMode::from_id) {
+                        t.mobile_sim.ua_mode = raw;
+                        t.last_mobile_sim_sig = None;
+                    }
+                }
+                MobileSimDropdownKind::ColorScheme => {
+                    if let Some(raw) = id.strip_prefix("ms_col:").and_then(ColorSchemeMode::from_id) {
+                        t.mobile_sim.color_scheme = raw;
+                        t.last_mobile_sim_sig = None;
+                    }
+                }
+                MobileSimDropdownKind::Zoom => {
+                    if let Some(raw) = id.strip_prefix("ms_zoom:").and_then(ZoomMode::from_id) {
+                        t.mobile_sim.zoom_mode = raw;
+                        t.last_mobile_sim_sig = None;
+                    }
+                }
+                MobileSimDropdownKind::Keyboard => {
+                    t.mobile_sim.virtual_keyboard = id == "ms_kb:on";
+                    t.last_mobile_sim_sig = None;
+                }
+                MobileSimDropdownKind::GeoPreset => {
+                    if let Some(raw) = id.strip_prefix("ms_geo:").and_then(GeoPresetId::from_id) {
+                        if raw == GeoPresetId::Custom {
+                            open_custom_geo = true;
+                        } else {
+                            t.mobile_sim.geo.apply_preset(raw);
+                            t.last_mobile_sim_sig = None;
+                        }
+                    }
+                }
+                MobileSimDropdownKind::GeoRadius => {
+                    if let Some(raw) = id.strip_prefix("ms_rad:").and_then(GeoRandomRadius::from_id) {
+                        t.mobile_sim.geo.random_radius = raw;
+                        if t.mobile_sim.geo.is_overriding() {
+                            t.mobile_sim.geo.randomize_within_radius();
+                        }
+                        t.last_mobile_sim_sig = None;
+                    }
+                }
+            }
+            if t.mobile_sim.resolved_ua_mode() != prev_ua && !is_blank_url(&t.entry.url) {
+                need_reload = true;
+            }
+        }
+        if open_custom_dev {
+            if let Some(tid) = active_id {
+                self.pending_modal = Some(PendingModal::MobileCustomDevice(tid));
+            }
+            return;
+        }
+        if open_custom_geo {
+            if let Some(tid) = active_id {
+                self.pending_modal = Some(PendingModal::MobileCustomCoords(tid));
+            }
+            return;
+        }
+        self.layout_children();
+        if need_reload {
+            if let Some(tid) = active_id {
+                if let Some(ctrl) = self.controllers.borrow().get(&tid) {
+                    ctrl.reload();
+                }
+            }
+        }
+        self.repaint();
     }
 
     fn handle_drawer_dropdown_pick(&mut self, kind: DropdownKind, id: &str) {
@@ -3888,7 +4667,24 @@ impl BrowserWindow {
                     p.adblock.enabled = on;
                     let _ = save_preferences(&self.core.prefs_path, &p);
                 }
+                self.sync_all_adblock_shields();
                 self.layout_children();
+                self.reload_active_if_web();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DropdownKind::AdblockLevel => {
+                let next = if id == "ablvl:std" {
+                    AdblockLevel::Standard
+                } else {
+                    AdblockLevel::Aggressive
+                };
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.adblock.level = next;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_all_adblock_shields();
                 self.reload_active_if_web();
                 self.sync_drawer(false);
                 self.repaint();
@@ -3900,6 +4696,7 @@ impl BrowserWindow {
                     p.adblock.cosmetic_enabled = on;
                     let _ = save_preferences(&self.core.prefs_path, &p);
                 }
+                self.sync_all_adblock_shields();
                 self.reload_active_if_web();
                 self.sync_drawer(false);
                 self.repaint();
@@ -4167,6 +4964,13 @@ impl BrowserWindow {
         }
     }
 
+    fn sync_all_adblock_shields(&self) {
+        let ab = self.core.preferences.lock().unwrap().adblock.clone();
+        for ctrl in self.controllers.borrow().values() {
+            ctrl.sync_adblock_shield(&ab);
+        }
+    }
+
     fn show_adblock_quick_popup(&mut self, rect: LogicalRect) {
         if self.popup.is_visible() && matches!(self.menu_ctx, Some(MenuContext::AdblockQuick)) {
             self.popup.hide();
@@ -4184,6 +4988,7 @@ impl BrowserWindow {
         let stats = self.core.adblock.tab_stats(&tab_id, &url, &ab_prefs);
         let eff_tab_blocked = tab_blocked.max(stats.blocked_count);
         let session_blocked = self.core.adblock.session_blocked_total();
+        let blocked_popups = self.core.adblock.recent_blocked_popups(&tab_id);
 
         let mut wr = RECT::default();
         unsafe {
@@ -4211,6 +5016,7 @@ impl BrowserWindow {
             is_local,
             eff_tab_blocked,
             session_blocked,
+            blocked_popups,
         );
     }
 
@@ -4427,6 +5233,82 @@ impl BrowserWindow {
                 self.repaint();
             }
             HitAction::SplitClose => self.set_active_split_enabled(false),
+            HitAction::MobileSimDropdown(kind, rect) => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+                let mut pt = POINT {
+                    x: dip_to_px(rect.x + rect.w, dpi),
+                    y: dip_to_px(rect.y + rect.h + 2.0, dpi),
+                };
+                unsafe {
+                    let _ = ClientToScreen(self.hwnd, &mut pt);
+                }
+                self.show_mobile_sim_dropdown_menu(kind, pt.x, pt.y);
+            }
+            HitAction::MobileSimClose => self.set_active_mobile_sim_enabled(false),
+            HitAction::MobileSimRotate => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                if let Some(t) = self.active_tab_mut() {
+                    t.mobile_sim.orientation = t.mobile_sim.orientation.toggled();
+                    t.last_mobile_sim_sig = None;
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::MobileSimToggleKeyboard => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                if let Some(t) = self.active_tab_mut() {
+                    t.mobile_sim.virtual_keyboard = !t.mobile_sim.virtual_keyboard;
+                    t.last_mobile_sim_sig = None;
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::MobileSimOpenCustomDevice => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    self.pending_modal = Some(PendingModal::MobileCustomDevice(id));
+                }
+            }
+            HitAction::MobileSimOpenCustomCoords => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    self.pending_modal = Some(PendingModal::MobileCustomCoords(id));
+                }
+            }
+            HitAction::MobileSimRandomizeGeo => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                if let Some(t) = self.active_tab_mut() {
+                    t.mobile_sim.geo.randomize_within_radius();
+                    t.last_mobile_sim_sig = None;
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::MobileSimResetGeo => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                if let Some(t) = self.active_tab_mut() {
+                    t.mobile_sim.geo.apply_preset(GeoPresetId::System);
+                    t.last_mobile_sim_sig = None;
+                }
+                self.layout_children();
+                self.repaint();
+            }
+            HitAction::MobileSimReload => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(c) = self.controllers.borrow().get(&id) {
+                        c.reload();
+                    }
+                }
+            }
             HitAction::DevTools => {
                 if !self.is_dev_mode() {
                     return;
@@ -4543,6 +5425,7 @@ impl BrowserWindow {
         } else {
             self.drawer = Some(dt);
             self.history_filter.clear();
+            self.profile_query.clear();
             self.download_query.clear();
             self.dev_query.clear();
             if dt == DrawerTab::History {
@@ -4575,6 +5458,12 @@ impl BrowserWindow {
                     }
                 }
             }
+            DrawerAction::HistoryClearQuery => {
+                self.drawer_win.clear_edit();
+                self.history_filter.clear();
+                self.reload_history_rows();
+                self.sync_drawer(false);
+            }
             DrawerAction::HistoryOpen(url) => self.navigate_active(&url),
             DrawerAction::HistoryDelete(url) => {
                 if let Some(t) = self.active_tab() {
@@ -4588,6 +5477,11 @@ impl BrowserWindow {
             }
             DrawerAction::ImportProfile => {
                 self.pending_modal = Some(PendingModal::ImportProfile);
+            }
+            DrawerAction::ProfileClearQuery => {
+                self.drawer_win.clear_edit();
+                self.profile_query.clear();
+                self.sync_drawer(false);
             }
             DrawerAction::ProfileMenu(_) => {}
             DrawerAction::DownloadOpen(path) => {
@@ -4868,6 +5762,7 @@ impl BrowserWindow {
                         let _ = save_preferences(&self.core.prefs_path, &p);
                     }
                 }
+                self.sync_all_adblock_shields();
                 self.reload_active_if_web();
                 self.sync_drawer(false);
                 self.repaint();
@@ -4889,6 +5784,10 @@ impl BrowserWindow {
                             self.dev_active_config_tab = DevToolId::DualView;
                         }
                         self.sync_drawer(false);
+                    }
+                    DevToolId::MobileSimulator => {
+                        let cur = self.active_tab().is_some_and(|t| t.mobile_sim.enabled);
+                        self.set_active_mobile_sim_enabled(!cur);
                     }
                     DevToolId::DevTools => {
                         self.handle_action(HitAction::DevTools);
@@ -5034,6 +5933,12 @@ impl BrowserWindow {
                 }
             }
             "toggle_devtools" => self.handle_action(HitAction::DevTools),
+            "toggle_mobile_sim" => {
+                if self.is_dev_mode() {
+                    let cur = self.active_tab().is_some_and(|t| t.mobile_sim.enabled);
+                    self.set_active_mobile_sim_enabled(!cur);
+                }
+            }
             "find_in_page" => {
                 if self.is_fullscreen() {
                     self.exit_fullscreen(true);
@@ -5672,6 +6577,9 @@ impl BrowserWindow {
                         Some(MenuContext::DrawerDropdown(kind)) => {
                             self.handle_drawer_dropdown_pick(kind, &id);
                         }
+                        Some(MenuContext::MobileSimDropdown(kind)) => {
+                            self.handle_mobile_sim_dropdown_pick(kind, &id);
+                        }
                         Some(MenuContext::AdblockQuick) | None => {}
                     }
                 }
@@ -5702,6 +6610,10 @@ impl BrowserWindow {
                     self.reload_history_rows();
                     self.sync_drawer(false);
                 }
+                AppEvent::DrawerProfileQuery(q) => {
+                    self.profile_query = q;
+                    self.sync_drawer(false);
+                }
                 AppEvent::DrawerDownloadQuery(q) => {
                     self.download_query = q;
                     self.sync_drawer(false);
@@ -5711,53 +6623,75 @@ impl BrowserWindow {
                     self.sync_drawer(false);
                 }
                 AppEvent::AdblockStatsChanged { tab_id, blocked_count } => {
+                    let mut vis_changed = false;
                     if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == tab_id) {
+                        vis_changed = (t.adblock_blocked == 0) != (blocked_count == 0);
                         t.adblock_blocked = blocked_count;
                     }
                     if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                        if vis_changed {
+                            self.layout_children();
+                        }
                         self.repaint();
                     }
                 }
                 AppEvent::AdblockQuickAction(cmd) => {
                     self.popup.hide();
                     self.menu_ctx = None;
-                    match cmd.as_str() {
-                        "ab:site" => {
-                            if let Some(url) = self.active_tab().map(|t| t.entry.url.clone()) {
-                                let changed = {
-                                    let mut p = self.core.preferences.lock().unwrap();
-                                    let res = toggle_site_whitelist(&mut p.adblock.whitelist, &url);
-                                    if res.is_ok() {
-                                        let _ = save_preferences(&self.core.prefs_path, &p);
-                                    }
-                                    res.is_ok()
+                    if let Some(idx) = cmd.strip_prefix("ab:open_popup:").and_then(|s| s.parse::<usize>().ok()) {
+                        if let Some(t) = self.active_tab().cloned() {
+                            let popups = self.core.adblock.recent_blocked_popups(&t.entry.id);
+                            if let Some(target_url) = popups.get(idx).cloned() {
+                                self.core.adblock.remove_blocked_popup(&t.entry.id, &target_url);
+                                let key = if t.entry.is_ephemeral {
+                                    "ephemeral".to_string()
+                                } else {
+                                    t.entry.profile_id.clone()
                                 };
-                                if changed {
-                                    self.layout_children();
-                                    self.reload_active_if_web();
-                                    self.sync_drawer(false);
-                                    self.repaint();
+                                self.open_tab(key, t.entry.is_ephemeral, Some(&target_url));
+                            }
+                        }
+                    } else {
+                        match cmd.as_str() {
+                            "ab:site" => {
+                                if let Some(url) = self.active_tab().map(|t| t.entry.url.clone()) {
+                                    let changed = {
+                                        let mut p = self.core.preferences.lock().unwrap();
+                                        let res = toggle_site_whitelist(&mut p.adblock.whitelist, &url);
+                                        if res.is_ok() {
+                                            let _ = save_preferences(&self.core.prefs_path, &p);
+                                        }
+                                        res.is_ok()
+                                    };
+                                    if changed {
+                                        self.sync_all_adblock_shields();
+                                        self.layout_children();
+                                        self.reload_active_if_web();
+                                        self.sync_drawer(false);
+                                        self.repaint();
+                                    }
                                 }
                             }
-                        }
-                        "ab:global" => {
-                            {
-                                let mut p = self.core.preferences.lock().unwrap();
-                                p.adblock.enabled = !p.adblock.enabled;
-                                let _ = save_preferences(&self.core.prefs_path, &p);
+                            "ab:global" => {
+                                {
+                                    let mut p = self.core.preferences.lock().unwrap();
+                                    p.adblock.enabled = !p.adblock.enabled;
+                                    let _ = save_preferences(&self.core.prefs_path, &p);
+                                }
+                                self.sync_all_adblock_shields();
+                                self.layout_children();
+                                self.reload_active_if_web();
+                                self.sync_drawer(false);
+                                self.repaint();
                             }
-                            self.layout_children();
-                            self.reload_active_if_web();
-                            self.sync_drawer(false);
-                            self.repaint();
+                            "ab:manage" => {
+                                self.monitor_subtab = MonitorSubTab::Settings;
+                                self.drawer = Some(DrawerTab::Monitor);
+                                self.sync_drawer(false);
+                                self.repaint();
+                            }
+                            _ => {}
                         }
-                        "ab:manage" => {
-                            self.monitor_subtab = MonitorSubTab::Settings;
-                            self.drawer = Some(DrawerTab::Monitor);
-                            self.sync_drawer(false);
-                            self.repaint();
-                        }
-                        _ => {}
                     }
                 }
                 AppEvent::ManualDownloadReady {
@@ -7038,6 +7972,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 match res {
                     Ok(_) => {
                         let bw = bundle.state.borrow();
+                        bw.sync_all_adblock_shields();
                         bw.reload_active_if_web();
                         bw.sync_drawer(false);
                         bw.repaint();
@@ -7096,6 +8031,61 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 if bw.drawer == Some(DrawerTab::DeveloperToolbox) {
                     bw.sync_drawer(false);
                 }
+                bw.repaint();
+            }
+        }
+        PendingModal::MobileCustomDevice(tid) => {
+            let (iw, ih, idpr) = {
+                let bw = bundle.state.borrow();
+                bw.tabs
+                    .iter()
+                    .find(|x| x.entry.id == tid)
+                    .map(|t| (t.mobile_sim.custom_width, t.mobile_sim.custom_height, t.mobile_sim.custom_dpr))
+                    .unwrap_or((390, 844, 2.0))
+            };
+            if let Some((w, h, dpr)) = show_mobile_custom_device_modal(
+                hwnd,
+                factories,
+                palette,
+                iw,
+                ih,
+                idpr,
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                if let Some(t) = bw.tabs.iter_mut().find(|x| x.entry.id == tid) {
+                    t.mobile_sim.preset = DevicePresetId::Custom;
+                    t.mobile_sim.custom_width = w;
+                    t.mobile_sim.custom_height = h;
+                    t.mobile_sim.custom_dpr = dpr;
+                    t.last_mobile_sim_sig = None;
+                }
+                bw.layout_children();
+                bw.repaint();
+            }
+        }
+        PendingModal::MobileCustomCoords(tid) => {
+            let (ilat, ilon, iacc) = {
+                let bw = bundle.state.borrow();
+                bw.tabs
+                    .iter()
+                    .find(|x| x.entry.id == tid)
+                    .map(|t| (t.mobile_sim.geo.latitude, t.mobile_sim.geo.longitude, t.mobile_sim.geo.accuracy))
+                    .unwrap_or((roletab_core::mobile_sim::MEDAN_BASE_LAT, roletab_core::mobile_sim::MEDAN_BASE_LON, 15.0))
+            };
+            if let Some((lat, lon, acc)) = show_mobile_custom_coords_modal(
+                hwnd,
+                factories,
+                palette,
+                ilat,
+                ilon,
+                iacc,
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                if let Some(t) = bw.tabs.iter_mut().find(|x| x.entry.id == tid) {
+                    t.mobile_sim.geo.set_custom_coords(lat, lon, acc);
+                    t.last_mobile_sim_sig = None;
+                }
+                bw.layout_children();
                 bw.repaint();
             }
         }
@@ -7741,5 +8731,27 @@ mod tests {
             resolve_split_fullscreen_visibility("tab-1", "tab-1::mobile", true, Some("tab-1::mobile")),
             (false, true, false)
         );
+    }
+
+    #[test]
+    fn computes_mobile_sim_stage_and_panel_without_overlap() {
+        let mut cfg = MobileSimConfig {
+            enabled: true,
+            preset: DevicePresetId::Iphone15Pro,
+            virtual_keyboard: true,
+            ..MobileSimConfig::default()
+        };
+        cfg.geo.apply_preset(GeoPresetId::Medan);
+        let stage = compute_stage_layout(StageRect::new(0.0, 78.0, 1280.0, 720.0), &cfg);
+        assert!(!stage.chassis.overlaps(stage.control_panel));
+        assert!(!stage.webview.overlaps(stage.control_panel));
+        assert!(stage.keyboard.is_some());
+        let dist = roletab_core::mobile_sim::haversine_distance_m(
+            roletab_core::mobile_sim::MEDAN_BASE_LAT,
+            roletab_core::mobile_sim::MEDAN_BASE_LON,
+            cfg.geo.latitude,
+            cfg.geo.longitude,
+        );
+        assert!(dist <= roletab_core::mobile_sim::MEDAN_RANDOM_RADIUS_M + 0.01);
     }
 }

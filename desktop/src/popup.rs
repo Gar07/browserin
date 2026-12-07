@@ -74,6 +74,7 @@ pub enum PopupContent {
         is_local_bypass: bool,
         tab_blocked: u64,
         session_blocked: u64,
+        blocked_popups: Vec<String>,
     },
 }
 
@@ -81,6 +82,11 @@ const SAVE_PW_W: f32 = 344.0;
 const SAVE_PW_H: f32 = 128.0;
 const ADBLOCK_POPUP_W: f32 = 328.0;
 const ADBLOCK_POPUP_H: f32 = 148.0;
+
+fn adblock_open_popup_btn_rect(row_idx: usize) -> LogicalRect {
+    let y = 168.0 + (row_idx as f32) * 26.0;
+    LogicalRect::new(260.0, y, 56.0, 22.0)
+}
 
 fn adblock_btn_rect(idx: usize, can_toggle_site: bool) -> LogicalRect {
     match idx {
@@ -290,7 +296,10 @@ impl FloatingPopup {
         is_local_bypass: bool,
         tab_blocked: u64,
         session_blocked: u64,
+        blocked_popups: Vec<String>,
     ) {
+        let shown = blocked_popups.len().min(2);
+        let h_dip = ADBLOCK_POPUP_H + if shown > 0 { 24.0 + (shown as f32) * 26.0 } else { 0.0 };
         *self.inner.content.borrow_mut() = PopupContent::AdblockQuick {
             host,
             enabled,
@@ -298,8 +307,9 @@ impl FloatingPopup {
             is_local_bypass,
             tab_blocked,
             session_blocked,
+            blocked_popups,
         };
-        self.place_and_show(screen_x, screen_y, ADBLOCK_POPUP_W, ADBLOCK_POPUP_H);
+        self.place_and_show(screen_x, screen_y, ADBLOCK_POPUP_W, h_dip);
     }
 
     fn place_and_show(&self, screen_x: i32, screen_y: i32, width_dip: f32, height_dip: f32) {
@@ -354,6 +364,7 @@ impl PopupInner {
             PopupContent::AdblockQuick {
                 host,
                 is_local_bypass,
+                blocked_popups,
                 ..
             } => {
                 let can_site = !*is_local_bypass && !host.is_empty();
@@ -361,6 +372,11 @@ impl PopupInner {
                     let r = adblock_btn_rect(idx, can_site);
                     if r.w > 0.0 && r.contains(px, py) {
                         return Some(idx);
+                    }
+                }
+                for row_idx in 0..blocked_popups.len().min(2) {
+                    if adblock_open_popup_btn_rect(row_idx).contains(px, py) {
+                        return Some(3 + row_idx);
                     }
                 }
             }
@@ -606,6 +622,7 @@ impl PopupInner {
                 is_local_bypass,
                 tab_blocked,
                 session_blocked,
+                blocked_popups,
             } => {
                 let can_site = !*is_local_bypass && !host.is_empty();
                 let (ico, ico_col, status_lbl) = if !*enabled {
@@ -702,6 +719,35 @@ impl PopupInner {
                         pal.text_main
                     };
                     draw_text(&rt, &self.factories.ui_11, lbl, r, fg, TextAlign::Center);
+                }
+
+                if !blocked_popups.is_empty() {
+                    crate::d2d::draw_line(&rt, 12.0, 146.0, w_dip - 12.0, 146.0, 1.0, pal.border);
+                    draw_text(
+                        &rt,
+                        &self.factories.ui_11,
+                        "Pop-up Diblokir Terbaru",
+                        LogicalRect::new(12.0, 148.0, w_dip - 24.0, 18.0),
+                        pal.text_muted,
+                        TextAlign::Left,
+                    );
+                    for (r_idx, b_url) in blocked_popups.iter().take(2).enumerate() {
+                        let btn_r = adblock_open_popup_btn_rect(r_idx);
+                        let lbl_r = LogicalRect::new(12.0, btn_r.y, (btn_r.x - 18.0).max(60.0), btn_r.h);
+                        let short_url = b_url
+                            .strip_prefix("https://")
+                            .or_else(|| b_url.strip_prefix("http://"))
+                            .unwrap_or(b_url);
+                        draw_text(&rt, &self.factories.ui_11, short_url, lbl_r, pal.text_main, TextAlign::Left);
+                        let bg = if hover == Some(3 + r_idx) {
+                            pal.hover_overlay
+                        } else {
+                            pal.panel_bg
+                        };
+                        fill_rounded(&rt, btn_r, 6.0, bg);
+                        draw_rounded(&rt, btn_r, 6.0, 1.0, pal.border);
+                        draw_text(&rt, &self.factories.ui_11, "Buka", btn_r, pal.text_main, TextAlign::Center);
+                    }
                 }
             }
         }
@@ -815,14 +861,15 @@ unsafe extern "system" fn popup_wnd_proc(
                     PopupContent::Tooltip { .. } | PopupContent::WarningTooltip { .. } => {}
                     PopupContent::AdblockQuick { .. } => {
                         let cmd = match idx {
-                            0 => "ab:site",
-                            1 => "ab:global",
-                            _ => "ab:manage",
+                            0 => "ab:site".to_string(),
+                            1 => "ab:global".to_string(),
+                            2 => "ab:manage".to_string(),
+                            n => format!("ab:open_popup:{}", n - 3),
                         };
                         post_event(
                             inner.parent_hwnd,
                             &inner.tx,
-                            AppEvent::AdblockQuickAction(cmd.into()),
+                            AppEvent::AdblockQuickAction(cmd),
                         );
                     }
                 }
