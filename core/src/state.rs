@@ -335,6 +335,21 @@ impl AppPreferences {
     }
 }
 
+/// Validates and parses user-entered sound volume percentage (`0`..=`100`).
+pub fn parse_sound_volume_input(raw: &str) -> Result<u8, String> {
+    let trimmed = raw.trim().trim_end_matches('%').trim();
+    if trimmed.is_empty() {
+        return Err("Volume suara wajib diisi (0-100).".to_string());
+    }
+    let val = trimmed
+        .parse::<u16>()
+        .map_err(|_| "Masukkan angka bulat antara 0 sampai 100.".to_string())?;
+    if val > 100 {
+        return Err("Volume suara maksimal 100%.".to_string());
+    }
+    Ok(val as u8)
+}
+
 /// Classification of a child WebView process failure reported by WebView2 `ProcessFailed`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -705,6 +720,17 @@ mod tests {
         assert_eq!(p.cycle_auto_lock_minutes(), 30);
         assert_eq!(p.cycle_auto_lock_minutes(), 60);
         assert_eq!(p.cycle_auto_lock_minutes(), 0);
+    }
+
+    #[test]
+    fn parses_custom_sound_volume_input_with_bounds() {
+        assert_eq!(parse_sound_volume_input("0"), Ok(0));
+        assert_eq!(parse_sound_volume_input(" 42% "), Ok(42));
+        assert_eq!(parse_sound_volume_input("100"), Ok(100));
+        assert!(parse_sound_volume_input("").is_err());
+        assert!(parse_sound_volume_input("-5").is_err());
+        assert!(parse_sound_volume_input("101").is_err());
+        assert!(parse_sound_volume_input("abc").is_err());
     }
 
     #[test]

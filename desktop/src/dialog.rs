@@ -351,6 +351,42 @@ pub fn show_adblock_whitelist_modal(
     .map(|r| r.name)
 }
 
+/// Quick modal for entering a custom universal audio volume percentage (`0` - `100`).
+pub fn show_custom_sound_volume_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    initial_val: &str,
+    error_msg: Option<&str>,
+) -> Option<String> {
+    run_modal(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Volume Suara Custom".into(),
+            message: None,
+            is_warning: false,
+            confirm_label: "Simpan".into(),
+            show_name_input: true,
+            single_input: true,
+            mask_inputs: false,
+            single_hint: Some("Masukkan angka bulat antara 0 (bisu) hingga 100 (%).".into()),
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: "Persentase Volume (0 - 100)".into(),
+            second_label: String::new(),
+            empty_error: "Volume suara wajib diisi (0-100).".into(),
+            initial_name: initial_val.to_string(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: error_msg.map(str::to_string),
+        },
+    )
+    .map(|r| r.name)
+}
+
 /// Quick modal for configuring the global Torrent SOCKS5 proxy (empty saves as Direct).
 pub fn show_torrent_proxy_modal(
     owner: HWND,

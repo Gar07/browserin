@@ -34,9 +34,9 @@ use roletab_core::responsive::{
 };
 use roletab_core::state::{
     compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom,
-    feature_allowed_in_mode, save_preferences, AppMode, CoreContext, DevFeature, DevToolId,
-    DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry, ThemeMode,
-    UiDensity,
+    feature_allowed_in_mode, parse_sound_volume_input, save_preferences, AppMode, CoreContext,
+    DevFeature, DevToolId, DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind,
+    TabEntry, ThemeMode, UiDensity,
 };
 use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
@@ -52,9 +52,10 @@ use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget};
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, GetDC,
-    GetTextMetricsW, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject, SetBkColor,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    FF_DONTCARE, FONT_OUTPUT_PRECISION, HBRUSH, HFONT, HDC, PAINTSTRUCT, TEXTMETRICW,
+    GetMonitorInfoW, GetTextMetricsW, InvalidateRect, MonitorFromWindow, ReleaseDC, ScreenToClient,
+    SelectObject, SetBkColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FONT_OUTPUT_PRECISION, HBRUSH, HFONT, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TEXTMETRICW,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -70,19 +71,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsZoomed,
-    KillTimer, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL,
-    ES_CENTER, ES_PASSWORD, GWLP_USERDATA, HICON, HTCAPTION, HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXICON, SM_CXPADDEDBORDER,
-    SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
+    IsIconic, IsZoomed, KillTimer, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
+    EN_CHANGE, ES_AUTOHSCROLL, ES_CENTER, ES_PASSWORD, GWLP_USERDATA, GWL_STYLE, HICON, HTCAPTION,
+    HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO,
+    NCCALCSIZE_PARAMS, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON,
+    SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
     WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -98,9 +100,10 @@ use crate::d2d::{
 use crate::dialog::{
     pick_folder, pick_open_zip, pick_save_zip, show_adblock_whitelist_modal,
     show_change_browser_lock_modal, show_confirm_modal, show_credential_modal,
-    show_disable_browser_lock_modal, show_download_url_modal, show_profile_dns_modal,
-    show_profile_form_modal, show_profile_proxy_modal, show_setup_browser_lock_modal,
-    show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
+    show_custom_sound_volume_modal, show_disable_browser_lock_modal, show_download_url_modal,
+    show_profile_dns_modal, show_profile_form_modal, show_profile_proxy_modal,
+    show_setup_browser_lock_modal, show_torrent_prompt_modal, show_torrent_proxy_modal,
+    show_warning_confirm_modal,
 };
 use crate::drawer::{
     DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind, MonitorSubTab,
@@ -489,6 +492,34 @@ struct PendingPasswordSave {
     password: String,
 }
 
+#[derive(Clone, Copy)]
+struct FullscreenSavedWindow {
+    style: isize,
+    placement: WINDOWPLACEMENT,
+}
+
+fn compute_viewport_rect_dip(w_dip: f32, h_dip: f32, top_h_dip: f32, is_fullscreen: bool) -> LogicalRect {
+    if is_fullscreen {
+        LogicalRect::new(0.0, 0.0, w_dip.max(100.0), h_dip.max(80.0))
+    } else {
+        LogicalRect::new(0.0, top_h_dip, w_dip.max(100.0), (h_dip - top_h_dip).max(80.0))
+    }
+}
+
+/// Resolves Dual-View visibility when one of the split panes enters HTML5 DOM fullscreen.
+fn resolve_split_fullscreen_visibility(
+    desktop_key: &str,
+    mobile_key: &str,
+    tab_visible: bool,
+    html_fullscreen_ctrl: Option<&str>,
+) -> (bool, bool, bool) {
+    match html_fullscreen_ctrl {
+        Some(fs) if fs == desktop_key => (tab_visible, false, false),
+        Some(fs) if fs == mobile_key => (false, tab_visible, false),
+        _ => (tab_visible, tab_visible, true),
+    }
+}
+
 static REG_MAIN: OnceLock<()> = OnceLock::new();
 
 pub struct WindowBundle {
@@ -561,6 +592,9 @@ pub struct BrowserWindow {
     pending_dns_respawns: Vec<(String, String, String)>,
     pending_modal: Option<PendingModal>,
     pending_win_cmd: Option<PendingWinCmd>,
+    manual_fullscreen: bool,
+    html_fullscreen_ctrl: Option<String>,
+    fullscreen_saved_win: Option<FullscreenSavedWindow>,
 }
 
 #[derive(Clone)]
@@ -576,6 +610,7 @@ enum PendingModal {
     LockChange(Option<String>),
     LockDisable(Option<String>),
     AddAdblockWhitelist(Option<String>),
+    CustomSoundVolume { init_val: String, error: Option<String> },
     AddCredential(String),
     ImportProfile,
     ExportProfile(String),
@@ -812,6 +847,9 @@ pub fn create_browser_window(
         pending_dns_respawns: Vec::new(),
         pending_modal: None,
         pending_win_cmd: None,
+        manual_fullscreen: false,
+        html_fullscreen_ctrl: None,
+        fullscreen_saved_win: None,
     }));
 
     let bundle = Rc::new(WindowBundle {
@@ -1565,6 +1603,13 @@ impl BrowserWindow {
     }
 
     fn activate_tab_by_id(&mut self, tab_id: &str) {
+        if self
+            .html_fullscreen_ctrl
+            .as_deref()
+            .is_some_and(|fs| split_ctrl_key(fs).0 != tab_id)
+        {
+            self.clear_html_fullscreen(true);
+        }
         self.popup.hide();
         self.url_dirty = false;
         self.active_tab_id = Some(tab_id.to_string());
@@ -1615,6 +1660,13 @@ impl BrowserWindow {
         let Some(idx) = self.tabs.iter().position(|t| t.entry.id == tab_id) else {
             return;
         };
+        if self
+            .html_fullscreen_ctrl
+            .as_deref()
+            .is_some_and(|fs| split_ctrl_key(fs).0 == tab_id)
+        {
+            self.clear_html_fullscreen(false);
+        }
         let is_eph = self.tabs[idx].entry.is_ephemeral;
         let data_dir = self.tabs[idx].data_dir.clone();
         {
@@ -1769,10 +1821,128 @@ impl BrowserWindow {
         apply_universal_audio(&pids, vol, eff_muted);
     }
 
+    fn is_fullscreen(&self) -> bool {
+        !self.core.lock.is_locked()
+            && (self.manual_fullscreen || self.html_fullscreen_ctrl.is_some())
+    }
+
+    fn sync_fullscreen_window_state(&mut self) {
+        let want_fs = self.is_fullscreen();
+        unsafe {
+            if want_fs && self.fullscreen_saved_win.is_none() {
+                let style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+                let mut placement = WINDOWPLACEMENT {
+                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                let _ = GetWindowPlacement(self.hwnd, &mut placement);
+                self.fullscreen_saved_win = Some(FullscreenSavedWindow { style, placement });
+
+                self.popup.hide();
+                self.menu_ctx = None;
+                self.tooltip_key = None;
+                self.drawer = None;
+                self.drawer_win.hide();
+                self.find_open = false;
+
+                let fs_style = (WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE).0 as isize;
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, fs_style);
+                let zero_margins = MARGINS::default();
+                let _ = DwmExtendFrameIntoClientArea(self.hwnd, &zero_margins);
+
+                let hmon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    let mr = mi.rcMonitor;
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOP),
+                        mr.left,
+                        mr.top,
+                        (mr.right - mr.left).max(320),
+                        (mr.bottom - mr.top).max(240),
+                        SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+                    );
+                } else {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOP),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            } else if !want_fs {
+                if let Some(saved) = self.fullscreen_saved_win.take() {
+                    SetWindowLongPtrW(self.hwnd, GWL_STYLE, saved.style);
+                    let _ = SetWindowPlacement(self.hwnd, &saved.placement);
+                    if saved.placement.showCmd == SW_SHOWMAXIMIZED.0 as u32 {
+                        let _ = ShowWindow(self.hwnd, SW_SHOWMAXIMIZED);
+                    }
+                    let margins = MARGINS {
+                        cxLeftWidth: 0,
+                        cxRightWidth: 0,
+                        cyTopHeight: 1,
+                        cyBottomHeight: 0,
+                    };
+                    let _ = DwmExtendFrameIntoClientArea(self.hwnd, &margins);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+
+    fn clear_html_fullscreen(&mut self, exit_dom_js: bool) {
+        if let Some(fs_key) = self.html_fullscreen_ctrl.take() {
+            if exit_dom_js {
+                if let Some(ctrl) = self.controllers.borrow().get(&fs_key) {
+                    ctrl.exit_dom_fullscreen();
+                }
+            }
+            self.sync_fullscreen_window_state();
+            self.layout_children();
+            self.repaint();
+        }
+    }
+
+    fn exit_fullscreen(&mut self, exit_dom_js: bool) {
+        let had_any = self.manual_fullscreen
+            || self.html_fullscreen_ctrl.is_some()
+            || self.fullscreen_saved_win.is_some();
+        if !had_any {
+            return;
+        }
+        if let Some(fs_key) = self.html_fullscreen_ctrl.take() {
+            if exit_dom_js {
+                if let Some(ctrl) = self.controllers.borrow().get(&fs_key) {
+                    ctrl.exit_dom_fullscreen();
+                }
+            }
+        }
+        self.manual_fullscreen = false;
+        self.sync_fullscreen_window_state();
+        self.layout_children();
+        self.repaint();
+    }
+
     fn lock_browser_now(&mut self) {
         if !self.core.lock.lock() {
             return;
         }
+        self.exit_fullscreen(true);
         self.core.passwords.clear_memory_cache();
         self.revealed_password_id = None;
         self.lock_error = None;
@@ -1880,70 +2050,79 @@ impl BrowserWindow {
 
         let find_h = if self.find_open { 38.0 } else { 0.0 };
         let top_h = tab_h + bar_h + find_h;
-        self.viewport_rect_dip =
-            LogicalRect::new(0.0, top_h, w_dip.max(100.0), (h_dip - top_h).max(80.0));
+        let in_fullscreen = self.is_fullscreen();
+        self.viewport_rect_dip = compute_viewport_rect_dip(w_dip, h_dip, top_h, in_fullscreen);
 
-        // Compute omnibox bounds in Row 2
-        let role_name = self.active_tab().map(|t| t.entry.profile_key.as_str()).unwrap_or("Role");
-        let role_name_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, role_name);
-        let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
-        let app_mode = self.core.preferences.lock().unwrap().app_mode;
-        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
-        self.omnibox_rect = nav.omnibox_rect;
-
-        let zoom_w = if self.active_tab().is_some_and(|t| !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01) {
-            48.0
-        } else {
-            0.0
-        };
-        let (eff_muted, adblock_w) = {
-            let p = self.core.preferences.lock().unwrap();
-            let (_, m) = p.effective_audio_state();
-            let ab_w = self.omnibox_adblock_chip_width(&p.adblock, self.omnibox_rect.w);
-            (m, ab_w)
-        };
-        let show_audio_chip = (eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
-            && self.omnibox_rect.w > 150.0;
-        let audio_w = if show_audio_chip { 26.0 } else { 0.0 };
-        let fallback_text_h = dip_to_px(18.0, dpi);
-        let text_h = measure_font_line_height_px(self.hwnd, self.edit_font.get(), fallback_text_h);
-        let omni_y_px = dip_to_px(self.omnibox_rect.y, dpi);
-        let omni_h_px = dip_to_px(self.omnibox_rect.h, dpi);
-        let ed_x = dip_to_px(self.omnibox_rect.x + 28.0, dpi);
-        let (ed_y, ed_h) = compute_centered_edit_box(omni_y_px, omni_h_px, text_h);
-        let ed_w = dip_to_px(
-            (self.omnibox_rect.w - 60.0 - zoom_w - audio_w - adblock_w).max(40.0),
-            dpi,
-        );
-        unsafe {
-            let _ = ShowWindow(self.lock_edit, SW_HIDE);
-            let _ = ShowWindow(self.url_edit, SW_SHOW);
-            let _ = SetWindowPos(
-                self.url_edit,
-                None,
-                ed_x,
-                ed_y,
-                ed_w,
-                ed_h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-
-        // Find bar edit
-        unsafe {
-            if self.find_open {
-                let fy = tab_h + bar_h + 7.0;
-                let _ = SetWindowPos(
-                    self.find_edit,
-                    None,
-                    dip_to_px((w_dip - 300.0).max(16.0), dpi),
-                    dip_to_px(fy, dpi),
-                    dip_to_px(210.0, dpi),
-                    dip_to_px(24.0, dpi),
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            } else {
+        if in_fullscreen {
+            self.omnibox_rect = LogicalRect::new(0.0, 0.0, 0.0, 0.0);
+            unsafe {
+                let _ = ShowWindow(self.lock_edit, SW_HIDE);
+                let _ = ShowWindow(self.url_edit, SW_HIDE);
                 let _ = ShowWindow(self.find_edit, SW_HIDE);
+            }
+        } else {
+            // Compute omnibox bounds in Row 2
+            let role_name = self.active_tab().map(|t| t.entry.profile_key.as_str()).unwrap_or("Role");
+            let role_name_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, role_name);
+            let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
+            let app_mode = self.core.preferences.lock().unwrap().app_mode;
+            let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
+            self.omnibox_rect = nav.omnibox_rect;
+
+            let zoom_w = if self.active_tab().is_some_and(|t| !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01) {
+                48.0
+            } else {
+                0.0
+            };
+            let (eff_muted, adblock_w) = {
+                let p = self.core.preferences.lock().unwrap();
+                let (_, m) = p.effective_audio_state();
+                let ab_w = self.omnibox_adblock_chip_width(&p.adblock, self.omnibox_rect.w);
+                (m, ab_w)
+            };
+            let show_audio_chip = (eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
+                && self.omnibox_rect.w > 150.0;
+            let audio_w = if show_audio_chip { 26.0 } else { 0.0 };
+            let fallback_text_h = dip_to_px(18.0, dpi);
+            let text_h = measure_font_line_height_px(self.hwnd, self.edit_font.get(), fallback_text_h);
+            let omni_y_px = dip_to_px(self.omnibox_rect.y, dpi);
+            let omni_h_px = dip_to_px(self.omnibox_rect.h, dpi);
+            let ed_x = dip_to_px(self.omnibox_rect.x + 28.0, dpi);
+            let (ed_y, ed_h) = compute_centered_edit_box(omni_y_px, omni_h_px, text_h);
+            let ed_w = dip_to_px(
+                (self.omnibox_rect.w - 60.0 - zoom_w - audio_w - adblock_w).max(40.0),
+                dpi,
+            );
+            unsafe {
+                let _ = ShowWindow(self.lock_edit, SW_HIDE);
+                let _ = ShowWindow(self.url_edit, SW_SHOW);
+                let _ = SetWindowPos(
+                    self.url_edit,
+                    None,
+                    ed_x,
+                    ed_y,
+                    ed_w,
+                    ed_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+
+            // Find bar edit
+            unsafe {
+                if self.find_open {
+                    let fy = tab_h + bar_h + 7.0;
+                    let _ = SetWindowPos(
+                        self.find_edit,
+                        None,
+                        dip_to_px((w_dip - 300.0).max(16.0), dpi),
+                        dip_to_px(fy, dpi),
+                        dip_to_px(210.0, dpi),
+                        dip_to_px(24.0, dpi),
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                } else {
+                    let _ = ShowWindow(self.find_edit, SW_HIDE);
+                }
             }
         }
 
@@ -1951,6 +2130,7 @@ impl BrowserWindow {
         let vp_px = self.viewport_px_rect();
         let ctrls = self.controllers.borrow();
         let mut mobile_emu_updates: Vec<(String, u32, u32, bool)> = Vec::new();
+        let html_fs_ctrl = self.html_fullscreen_ctrl.as_deref();
         for t in &mut self.tabs {
             let vis = self.active_tab_id.as_deref() == Some(t.entry.id.as_str())
                 && !t.entry.is_sleeping
@@ -1958,26 +2138,43 @@ impl BrowserWindow {
                 && !is_blank_url(&t.entry.url);
             let mkey = mobile_ctrl_key(&t.entry.id);
             if t.split.enabled {
-                let sl = compute_split_layout(
-                    self.viewport_rect_dip.x,
-                    self.viewport_rect_dip.y,
-                    self.viewport_rect_dip.w,
-                    self.viewport_rect_dip.h,
-                    &t.split,
-                );
-                if let Some(ctrl) = ctrls.get(&t.entry.id) {
-                    ctrl.set_bounds(logical_to_px_rect(split_rect_to_logical(sl.desktop), dpi), vis);
-                    ctrl.set_zoom(sl.desktop_zoom);
-                }
-                if let Some(mctrl) = ctrls.get(&mkey) {
-                    mctrl.set_bounds(logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi), vis);
-                    mctrl.set_zoom(1.0);
-                    let mw = sl.mobile.w.round().max(240.0) as u32;
-                    let mh = sl.mobile.h.round().max(320.0) as u32;
-                    let next_emu = (mw, mh, t.split.mobile_ua);
-                    if t.last_mobile_emulation != Some(next_emu) {
-                        t.last_mobile_emulation = Some(next_emu);
-                        mobile_emu_updates.push((mkey, mw, mh, t.split.mobile_ua));
+                let (show_desk, show_mob, use_split) =
+                    resolve_split_fullscreen_visibility(&t.entry.id, &mkey, vis, html_fs_ctrl);
+                if use_split {
+                    let sl = compute_split_layout(
+                        self.viewport_rect_dip.x,
+                        self.viewport_rect_dip.y,
+                        self.viewport_rect_dip.w,
+                        self.viewport_rect_dip.h,
+                        &t.split,
+                    );
+                    if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                        ctrl.set_bounds(logical_to_px_rect(split_rect_to_logical(sl.desktop), dpi), vis);
+                        ctrl.set_zoom(sl.desktop_zoom);
+                    }
+                    if let Some(mctrl) = ctrls.get(&mkey) {
+                        mctrl.set_bounds(logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi), vis);
+                        mctrl.set_zoom(1.0);
+                        let mw = sl.mobile.w.round().max(240.0) as u32;
+                        let mh = sl.mobile.h.round().max(320.0) as u32;
+                        let next_emu = (mw, mh, t.split.mobile_ua);
+                        if t.last_mobile_emulation != Some(next_emu) {
+                            t.last_mobile_emulation = Some(next_emu);
+                            mobile_emu_updates.push((mkey, mw, mh, t.split.mobile_ua));
+                        }
+                    }
+                } else {
+                    if let Some(ctrl) = ctrls.get(&t.entry.id) {
+                        ctrl.set_bounds(vp_px, show_desk);
+                        if show_desk {
+                            ctrl.set_zoom(1.0);
+                        }
+                    }
+                    if let Some(mctrl) = ctrls.get(&mkey) {
+                        mctrl.set_bounds(vp_px, show_mob);
+                        if show_mob {
+                            mctrl.set_zoom(1.0);
+                        }
                     }
                 }
             } else {
@@ -2287,6 +2484,8 @@ impl BrowserWindow {
             return;
         }
 
+        let in_fullscreen = self.is_fullscreen();
+        if !in_fullscreen {
         // ---- Row 1: Tab Strip ----
         let right_caption_w = 166.0_f32; // overflow + 3 window buttons
         let add_controls_w = 34.0_f32;
@@ -2750,12 +2949,16 @@ impl BrowserWindow {
             hits.push(HitZone { rect: nxt, action: HitAction::FindNext, in_caption_bar: false });
             hits.push(HitZone { rect: cls, action: HitAction::FindClose, in_caption_bar: false });
         }
+        }
 
         // ---- Viewport overlays (split bar, sleeping, crashed, or clean Start Screen when blank) ----
         if let Some(t) = self.active_tab() {
             let mut vp = self.viewport_rect_dip;
             if !t.entry.is_sleeping && t.entry.crash_kind.is_none() {
-                if let Some(sl) = self.active_split_layout(t) {
+                if let Some(sl) = self
+                    .active_split_layout(t)
+                    .filter(|_| self.html_fullscreen_ctrl.is_none())
+                {
                     let sbr = compute_split_bar_rects(sl.bar);
                     if sbr.sync_click_btn.w > 0.0 {
                         tooltips.push(TooltipZone {
@@ -3460,13 +3663,24 @@ impl BrowserWindow {
                 opt("sndmute:off", "Aktif", !prefs.sound_muted),
                 opt("sndmute:on", "Dibisukan", prefs.sound_muted),
             ],
-            DropdownKind::SoundVolume => [0_u8, 25, 50, 75, 100]
-                .into_iter()
-                .map(|v| {
-                    let lbl = if v == 0 { "0% (Bisu)".into() } else { format!("{v}%") };
-                    opt(&format!("sndvol:{v}"), &lbl, prefs.sound_volume == v)
-                })
-                .collect(),
+            DropdownKind::SoundVolume => {
+                let presets = [0_u8, 25, 50, 75, 100];
+                let is_custom = !presets.contains(&prefs.sound_volume);
+                let mut rows: Vec<MenuRow> = presets
+                    .into_iter()
+                    .map(|v| {
+                        let lbl = if v == 0 { "0% (Bisu)".into() } else { format!("{v}%") };
+                        opt(&format!("sndvol:{v}"), &lbl, prefs.sound_volume == v)
+                    })
+                    .collect();
+                let custom_lbl = if is_custom {
+                    format!("Custom ({}%)", prefs.sound_volume)
+                } else {
+                    "Custom...".to_string()
+                };
+                rows.push(opt("sndvol:custom", &custom_lbl, is_custom));
+                rows
+            }
             DropdownKind::BrowserLockAction => {
                 if lock_enabled {
                     vec![
@@ -3803,7 +4017,13 @@ impl BrowserWindow {
                 self.repaint();
             }
             DropdownKind::SoundVolume => {
-                if let Some(v) = id.strip_prefix("sndvol:").and_then(|s| s.parse::<u8>().ok()) {
+                if id == "sndvol:custom" {
+                    let init_val = self.core.preferences.lock().unwrap().sound_volume.to_string();
+                    self.pending_modal = Some(PendingModal::CustomSoundVolume {
+                        init_val,
+                        error: None,
+                    });
+                } else if let Some(v) = id.strip_prefix("sndvol:").and_then(|s| s.parse::<u8>().ok()) {
                     self.handle_drawer_action(DrawerAction::SetSoundVolume(v));
                 }
             }
@@ -4314,6 +4534,9 @@ impl BrowserWindow {
         if dt == DrawerTab::DeveloperToolbox && !self.is_dev_mode() {
             return;
         }
+        if self.is_fullscreen() {
+            self.exit_fullscreen(true);
+        }
         if self.drawer == Some(dt) {
             self.drawer = None;
             self.drawer_win.hide();
@@ -4790,13 +5013,31 @@ impl BrowserWindow {
                 }
             }
             "new_ephemeral_tab" => self.open_tab("ephemeral".into(), true, None),
-            "focus_address_bar" => unsafe {
-                let _ = SetFocus(Some(self.url_edit));
-                SendMessageW(self.url_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
-            },
+            "focus_address_bar" => {
+                if self.is_fullscreen() {
+                    self.exit_fullscreen(true);
+                }
+                unsafe {
+                    let _ = SetFocus(Some(self.url_edit));
+                    SendMessageW(self.url_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
+                }
+            }
             "reload_tab" => self.handle_action(HitAction::NavReload),
+            "toggle_fullscreen" => {
+                if self.is_fullscreen() {
+                    self.exit_fullscreen(true);
+                } else {
+                    self.manual_fullscreen = true;
+                    self.sync_fullscreen_window_state();
+                    self.layout_children();
+                    self.repaint();
+                }
+            }
             "toggle_devtools" => self.handle_action(HitAction::DevTools),
             "find_in_page" => {
+                if self.is_fullscreen() {
+                    self.exit_fullscreen(true);
+                }
                 self.find_open = true;
                 self.layout_children();
                 unsafe {
@@ -4990,6 +5231,9 @@ impl BrowserWindow {
                     }
                 }
                 AppEvent::ProcessFailed { tab_id, kind } => {
+                    if self.html_fullscreen_ctrl.as_deref() == Some(tab_id.as_str()) {
+                        self.clear_html_fullscreen(false);
+                    }
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     if pane == PaneRole::Desktop {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
@@ -5720,6 +5964,29 @@ impl BrowserWindow {
                         }
                     }
                 }
+                AppEvent::FullScreenChanged { ctrl_key, is_fullscreen } => {
+                    let (base_id, _) = split_ctrl_key(&ctrl_key);
+                    if is_fullscreen {
+                        if !self.core.lock.is_locked()
+                            && self.active_tab_id.as_deref() == Some(base_id)
+                        {
+                            self.html_fullscreen_ctrl = Some(ctrl_key.clone());
+                            self.sync_fullscreen_window_state();
+                            self.layout_children();
+                            if let Some(ctrl) = self.controllers.borrow().get(&ctrl_key) {
+                                ctrl.focus();
+                            }
+                            self.repaint();
+                        } else if let Some(ctrl) = self.controllers.borrow().get(&ctrl_key) {
+                            ctrl.exit_dom_fullscreen();
+                        }
+                    } else if self.html_fullscreen_ctrl.as_deref() == Some(ctrl_key.as_str()) {
+                        self.html_fullscreen_ctrl = None;
+                        self.sync_fullscreen_window_state();
+                        self.layout_children();
+                        self.repaint();
+                    }
+                }
             }
         }
     }
@@ -5810,6 +6077,16 @@ unsafe extern "system" fn edit_subclass_proc(
                     bw.url_dirty = false;
                     bw.popup.hide();
                     bw.repaint();
+                }
+            }
+            (1 | 2, WM_KEYDOWN) if wparam.0 == 0x7A => {
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                if !ctrl && !shift {
+                    if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                        bw.handle_shortcut("toggle_fullscreen");
+                    }
+                    return LRESULT(0);
                 }
             }
             (1, WM_KEYDOWN) => {
@@ -6772,6 +7049,29 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::CustomSoundVolume { init_val, error } => {
+            let mut cur_val = init_val;
+            let mut cur_err = error;
+            while let Some(raw) = show_custom_sound_volume_modal(
+                hwnd,
+                factories.clone(),
+                palette,
+                &cur_val,
+                cur_err.as_deref(),
+            ) {
+                match parse_sound_volume_input(&raw) {
+                    Ok(vol) => {
+                        let mut bw = bundle.state.borrow_mut();
+                        bw.handle_drawer_action(DrawerAction::SetSoundVolume(vol));
+                        break;
+                    }
+                    Err(e) => {
+                        cur_val = raw;
+                        cur_err = Some(e);
+                    }
+                }
+            }
+        }
         PendingModal::ConfirmSyncClick(tid) => {
             let warning_msg = concat!(
                 "Aktifkan Sync Click hanya saat menguji UI aman (tab, modal, drawer).\n\n",
@@ -6889,6 +7189,10 @@ unsafe extern "system" fn main_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_CAPTION.0) == 0 {
+            return LRESULT(0);
+        }
         let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
         let orig_top = params.rgrc[0].top;
         let _ = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -6965,6 +7269,9 @@ unsafe extern "system" fn main_wnd_proc(
             let Ok(bw) = bundle.state.try_borrow() else {
                 return LRESULT(HTCLIENT as isize);
             };
+            if bw.is_fullscreen() {
+                return LRESULT(HTCLIENT as isize);
+            }
             let density = bw.core.preferences.lock().unwrap().ui_density;
             let (tab_h, _) = shell_metrics(density);
             if py < tab_h {
@@ -7413,5 +7720,26 @@ mod tests {
         assert_eq!(compute_omnibox_adblock_chip_w(260.0, false, true), 0.0);
         assert_eq!(compute_omnibox_adblock_chip_w(260.0, true, false), 28.0);
         assert_eq!(compute_omnibox_adblock_chip_w(260.0, true, true), 48.0);
+    }
+
+    #[test]
+    fn computes_fullscreen_viewport_and_split_visibility() {
+        let norm = compute_viewport_rect_dip(1280.0, 800.0, 78.0, false);
+        assert_eq!((norm.x, norm.y, norm.w, norm.h), (0.0, 78.0, 1280.0, 722.0));
+        let fs = compute_viewport_rect_dip(1920.0, 1080.0, 78.0, true);
+        assert_eq!((fs.x, fs.y, fs.w, fs.h), (0.0, 0.0, 1920.0, 1080.0));
+
+        assert_eq!(
+            resolve_split_fullscreen_visibility("tab-1", "tab-1::mobile", true, None),
+            (true, true, true)
+        );
+        assert_eq!(
+            resolve_split_fullscreen_visibility("tab-1", "tab-1::mobile", true, Some("tab-1")),
+            (true, false, false)
+        );
+        assert_eq!(
+            resolve_split_fullscreen_visibility("tab-1", "tab-1::mobile", true, Some("tab-1::mobile")),
+            (false, true, false)
+        );
     }
 }

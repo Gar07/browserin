@@ -6,7 +6,7 @@
 
 **Satu jendela browser, banyak identitas role secara bersamaan tanpa bentrok sesi.**
 
-[![Halaman Releases](https://img.shields.io/github/v/release/insansimple/browserin?style=for-the-badge&label=Releases&color=0f766e)](https://github.com/insansimple/browserin/releases)
+[![Halaman Releases](https://img.shields.io/github/v/release/insansimple/browserin?style=for-the-badge&label=Releases&color=0f766e)](https://github.com/insansimple/browserin/releases) [![Total Downloads](https://img.shields.io/github/downloads/insansimple/browserin/total?style=for-the-badge&label=Downloads&color=0369a1)](https://github.com/insansimple/browserin/releases)
 
 </div>
 
@@ -115,6 +115,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 | `Ctrl + F` | Cari teks di halaman (*Find-in-Page*) |
 | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Perbesar / Perkecil / Reset Zoom tab |
 | `F5` / `Ctrl + R` | Muat ulang halaman |
+| `F11` | Masuk / keluar mode layar penuh (*Fullscreen*) |
 | `F12` | Buka/tutup Developer Tools tab aktif (Mode Developer) |
 
 ---
@@ -150,7 +151,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.2" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.3" packaging/windows/browserin.iss
 ```
 
 </details>

@@ -42,8 +42,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserProcessExitedEventHandler,
-    BytesReceivedChangedEventHandler, ContextMenuRequestedEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
@@ -330,6 +330,10 @@ pub enum AppEvent {
         pane: PaneRole,
         payload_json: String,
     },
+    FullScreenChanged {
+        ctrl_key: String,
+        is_fullscreen: bool,
+    },
 }
 
 pub fn mobile_ctrl_key(tab_id: &str) -> String {
@@ -428,6 +432,9 @@ pub fn read_process_memory_mb(pid: u32) -> Option<u64> {
 pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static str> {
     if vk == 0x74 && !ctrl && !shift {
         return Some("reload_tab");
+    }
+    if vk == 0x7A && !ctrl && !shift {
+        return Some("toggle_fullscreen");
     }
     if vk == 0x7B && !ctrl && !shift {
         return Some("toggle_devtools");
@@ -583,6 +590,15 @@ impl TabWebView {
     pub fn open_devtools(&self) {
         unsafe {
             let _ = self.core.OpenDevToolsWindow();
+        }
+    }
+
+    pub fn exit_dom_fullscreen(&self) {
+        let script = windows::core::HSTRING::from(
+            "if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(function(){}); }",
+        );
+        unsafe {
+            let _ = self.core.ExecuteScript(&script, None);
         }
     }
 
@@ -1734,6 +1750,29 @@ fn wire_events(
         let _ = core.add_HistoryChanged(&hist_h, &mut token);
     }
 
+    // ContainsFullScreenElementChanged (HTML5 video/DOM fullscreen)
+    let tx_fs = tx.clone();
+    let tid_fs = params.tab_id.clone();
+    let fs_h = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |wv, _| unsafe {
+        if let Some(wv) = wv {
+            let mut is_fs = BOOL::default();
+            if wv.ContainsFullScreenElement(&mut is_fs).is_ok() {
+                post_event(
+                    parent_hwnd,
+                    &tx_fs,
+                    AppEvent::FullScreenChanged {
+                        ctrl_key: tid_fs.clone(),
+                        is_fullscreen: is_fs.as_bool(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.add_ContainsFullScreenElementChanged(&fs_h, &mut token);
+    }
+
     // NavigationCompleted
     let tx_done = tx.clone();
     let tid_done = params.tab_id.clone();
@@ -2443,4 +2482,18 @@ fn wire_events(
     }
 
     let _ = (E_FAIL, HWND_TOP, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_accelerator_key;
+
+    #[test]
+    fn maps_f11_and_core_browser_accelerators() {
+        assert_eq!(map_accelerator_key(0x7A, false, false), Some("toggle_fullscreen"));
+        assert_eq!(map_accelerator_key(0x7A, true, false), None);
+        assert_eq!(map_accelerator_key(0x74, false, false), Some("reload_tab"));
+        assert_eq!(map_accelerator_key(0x7B, false, false), Some("toggle_devtools"));
+        assert_eq!(map_accelerator_key(0x4C, true, true), Some("lock_browser"));
+    }
 }
