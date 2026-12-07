@@ -3,6 +3,7 @@
 //! Browserin Multi-Role & Dual-View Browser — 100% Native Rust + Win32 + Direct2D + WebView2.
 
 mod app_window;
+mod audio;
 mod d2d;
 mod dialog;
 mod drawer;

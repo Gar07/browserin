@@ -222,6 +222,8 @@ fn show_confirm_modal_impl(
             confirm_label: confirm_label.into(),
             show_name_input: false,
             single_input: false,
+            mask_inputs: false,
+            single_hint: None,
             allow_torrent_file: false,
             allow_empty_confirm: false,
             first_label: String::new(),
@@ -255,6 +257,8 @@ pub fn show_download_url_modal(
             confirm_label: "Mulai Unduh".into(),
             show_name_input: true,
             single_input: false,
+            mask_inputs: false,
+            single_hint: None,
             allow_torrent_file: false,
             allow_empty_confirm: false,
             first_label: "URL Unduhan (http / https)".into(),
@@ -295,12 +299,49 @@ pub fn show_torrent_prompt_modal(
             confirm_label: "Mulai Unduh".into(),
             show_name_input: true,
             single_input: true,
+            mask_inputs: false,
+            single_hint: None,
             allow_torrent_file: true,
             allow_empty_confirm: false,
             first_label: "Link magnet:? / URL .torrent / Path file".into(),
             second_label: String::new(),
             empty_error: "Masukkan tautan magnet, URL, atau pilih berkas .torrent.".into(),
             initial_name: initial_input.into(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: error_msg.map(str::to_string),
+        },
+    )
+    .map(|r| r.name)
+}
+
+/// Quick modal for adding a domain to the Ad Blocker whitelist (silent single input).
+pub fn show_adblock_whitelist_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    error_msg: Option<&str>,
+) -> Option<String> {
+    run_modal(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Tambah Whitelist".into(),
+            message: None,
+            is_warning: false,
+            confirm_label: "Simpan".into(),
+            show_name_input: true,
+            single_input: true,
+            mask_inputs: false,
+            single_hint: Some("Subdomain ikut dikecualikan (contoh: staging.company.com).".into()),
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: "Nama Domain (contoh: example.com)".into(),
+            second_label: String::new(),
+            empty_error: "Domain whitelist tidak boleh kosong.".into(),
+            initial_name: String::new(),
             initial_default_url: String::new(),
             presets: vec![],
             selected_color: String::new(),
@@ -329,12 +370,82 @@ pub fn show_torrent_proxy_modal(
             confirm_label: "Simpan".into(),
             show_name_input: true,
             single_input: true,
+            mask_inputs: false,
+            single_hint: Some("Saat SOCKS5 aktif, DHT torrent otomatis dimatikan.".into()),
             allow_torrent_file: false,
             allow_empty_confirm: true,
             first_label: "Alamat SOCKS5 (contoh: 127.0.0.1:1080, kosong = Direct)".into(),
             second_label: String::new(),
             empty_error: String::new(),
             initial_name: initial_proxy.into(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: error_msg.map(str::to_string),
+        },
+    )
+    .map(|r| r.name)
+}
+
+pub fn show_setup_browser_lock_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    error_msg: Option<&str>,
+) -> Option<(String, String)> {
+    run_modal(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Atur Sandi Browser".into(),
+            message: None,
+            is_warning: false,
+            confirm_label: "Simpan".into(),
+            show_name_input: true,
+            single_input: false,
+            mask_inputs: true,
+            single_hint: None,
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: "Sandi Baru (min. 4 karakter)".into(),
+            second_label: "Konfirmasi Sandi Baru".into(),
+            empty_error: "Sandi browser tidak boleh kosong.".into(),
+            initial_name: String::new(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: error_msg.map(str::to_string),
+        },
+    )
+    .map(|r| (r.name, r.default_url))
+}
+
+pub fn show_disable_browser_lock_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    error_msg: Option<&str>,
+) -> Option<String> {
+    run_modal(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Hapus Sandi Browser".into(),
+            message: None,
+            is_warning: false,
+            confirm_label: "Hapus Sandi".into(),
+            show_name_input: true,
+            single_input: true,
+            mask_inputs: true,
+            single_hint: Some("Menonaktifkan kunci tidak menghapus kata sandi situs tersimpan.".into()),
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: "Masukkan Sandi Browser Saat Ini".into(),
+            second_label: String::new(),
+            empty_error: "Masukkan sandi browser saat ini.".into(),
+            initial_name: String::new(),
             initial_default_url: String::new(),
             presets: vec![],
             selected_color: String::new(),
@@ -367,6 +478,8 @@ pub fn show_profile_form_modal(
             confirm_label: confirm_label.into(),
             show_name_input: true,
             single_input: false,
+            mask_inputs: false,
+            single_hint: None,
             allow_torrent_file: false,
             allow_empty_confirm: false,
             first_label: "Nama Profil".into(),
@@ -388,6 +501,8 @@ struct ModalSpec {
     confirm_label: String,
     show_name_input: bool,
     single_input: bool,
+    mask_inputs: bool,
+    single_hint: Option<String>,
     allow_torrent_file: bool,
     allow_empty_confirm: bool,
     first_label: String,
@@ -529,7 +644,14 @@ fn run_modal(
 
     if state.spec.borrow().show_name_input {
         let init_w = HSTRING::from(state.spec.borrow().initial_name.as_str());
-        let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        let mask_inputs = state.spec.borrow().mask_inputs;
+        let mut style = WS_CHILD
+            | WS_VISIBLE
+            | WS_TABSTOP
+            | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+        if mask_inputs {
+            style |= windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_PASSWORD as u32);
+        }
         let edit = unsafe {
             CreateWindowExW(
                 Default::default(),
@@ -620,10 +742,13 @@ fn run_modal(
     }
 
     if *state.accepted.borrow() {
+        let trim_out = !state.spec.borrow().mask_inputs;
+        let name_val = state.result_name.borrow().clone();
+        let url_val = state.result_url.borrow().clone();
         Some(ProfileFormResult {
-            name: state.result_name.borrow().trim().to_string(),
+            name: if trim_out { name_val.trim().to_string() } else { name_val },
             color: state.spec.borrow().selected_color.clone(),
-            default_url: state.result_url.borrow().trim().to_string(),
+            default_url: if trim_out { url_val.trim().to_string() } else { url_val },
         })
     } else {
         None
@@ -632,11 +757,13 @@ fn run_modal(
 
 impl ModalState {
     fn accept(&self) {
+        let mask_inputs = self.spec.borrow().mask_inputs;
         if !self.edit_hwnd.is_invalid() {
             let mut buf = [0_u16; 4096];
             let len = unsafe { GetWindowTextW(self.edit_hwnd, &mut buf) } as usize;
-            let text = String::from_utf16_lossy(&buf[..len]).trim().to_string();
-            if text.is_empty() && !self.spec.borrow().allow_empty_confirm {
+            let raw = String::from_utf16_lossy(&buf[..len]);
+            let text = if mask_inputs { raw } else { raw.trim().to_string() };
+            if text.trim().is_empty() && !self.spec.borrow().allow_empty_confirm {
                 let err_txt = self.spec.borrow().empty_error.clone();
                 self.spec.borrow_mut().error_msg = Some(err_txt);
                 unsafe {
@@ -649,7 +776,8 @@ impl ModalState {
         if !self.url_edit_hwnd.is_invalid() {
             let mut ubuf = [0_u16; 4096];
             let ulen = unsafe { GetWindowTextW(self.url_edit_hwnd, &mut ubuf) } as usize;
-            *self.result_url.borrow_mut() = String::from_utf16_lossy(&ubuf[..ulen]).trim().to_string();
+            let raw_u = String::from_utf16_lossy(&ubuf[..ulen]);
+            *self.result_url.borrow_mut() = if mask_inputs { raw_u } else { raw_u.trim().to_string() };
         }
         *self.accepted.borrow_mut() = true;
         *self.done.borrow_mut() = true;
@@ -715,14 +843,16 @@ impl ModalState {
                     TextAlign::Left,
                 );
             } else if spec.single_input {
-                draw_text(
-                    &rt,
-                    &self.factories.ui_11,
-                    "Saat SOCKS5 aktif, DHT torrent otomatis dimatikan.",
-                    LogicalRect::new(18.0, 84.0, w_dip - 36.0, 22.0),
-                    pal.text_muted,
-                    TextAlign::Left,
-                );
+                if let Some(hint) = &spec.single_hint {
+                    draw_text(
+                        &rt,
+                        &self.factories.ui_11,
+                        hint,
+                        LogicalRect::new(18.0, 84.0, w_dip - 36.0, 22.0),
+                        pal.text_muted,
+                        TextAlign::Left,
+                    );
+                }
             } else {
                 draw_text(
                     &rt,
@@ -929,6 +1059,12 @@ pub struct CredentialModalResult {
     pub password: String,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ThreeFieldMode {
+    Credential { profile_name: String },
+    ChangeBrowserLock,
+}
+
 struct CredModalState {
     hwnd: HWND,
     origin_hwnd: HWND,
@@ -938,7 +1074,7 @@ struct CredModalState {
     factories: Rc<D2dFactorySet>,
     rt: RefCell<Option<ID2D1HwndRenderTarget>>,
     palette: ThemePalette,
-    profile_name: String,
+    mode: ThreeFieldMode,
     error_msg: RefCell<Option<String>>,
     done: RefCell<bool>,
     accepted: RefCell<bool>,
@@ -955,6 +1091,51 @@ pub fn show_credential_modal(
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
     profile_name: &str,
+    initial_origin: &str,
+    initial_user: &str,
+    error_msg: Option<&str>,
+) -> Option<CredentialModalResult> {
+    run_three_field_modal(
+        owner,
+        factories,
+        palette,
+        ThreeFieldMode::Credential {
+            profile_name: profile_name.to_string(),
+        },
+        &format!("Tambah Akun - {profile_name}"),
+        initial_origin,
+        initial_user,
+        error_msg,
+    )
+}
+
+/// Focused 3-input dialog (`Sandi Lama`, `Sandi Baru`, `Konfirmasi`) for changing Browser Password.
+pub fn show_change_browser_lock_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    error_msg: Option<&str>,
+) -> Option<(String, String, String)> {
+    run_three_field_modal(
+        owner,
+        factories,
+        palette,
+        ThreeFieldMode::ChangeBrowserLock,
+        "Ubah Sandi Browser",
+        "",
+        "",
+        error_msg,
+    )
+    .map(|r| (r.origin, r.username, r.password))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_three_field_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    mode: ThreeFieldMode,
+    window_title: &str,
     initial_origin: &str,
     initial_user: &str,
     error_msg: Option<&str>,
@@ -1014,7 +1195,7 @@ pub fn show_credential_modal(
         factories,
         rt: RefCell::new(None),
         palette,
-        profile_name: profile_name.to_string(),
+        mode: mode.clone(),
         error_msg: RefCell::new(error_msg.map(str::to_string)),
         done: RefCell::new(false),
         accepted: RefCell::new(false),
@@ -1023,7 +1204,7 @@ pub fn show_credential_modal(
         out_pass: RefCell::new(String::new()),
     });
 
-    let title_w = HSTRING::from(format!("Tambah Akun - {profile_name}"));
+    let title_w = HSTRING::from(window_title);
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_DLGMODALFRAME,
@@ -1063,6 +1244,8 @@ pub fn show_credential_modal(
         | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32);
     let pw_style = base_style
         | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_PASSWORD as u32);
+    let mask_all = mode == ThreeFieldMode::ChangeBrowserLock;
+    let first_style = if mask_all { pw_style } else { base_style };
     let orig_w = HSTRING::from(initial_origin);
     let user_w = HSTRING::from(initial_user);
     let orig_h = unsafe {
@@ -1070,7 +1253,7 @@ pub fn show_credential_modal(
             Default::default(),
             w!("EDIT"),
             &orig_w,
-            base_style,
+            first_style,
             dip_to_px(24.0, dpi),
             dip_to_px(58.0, dpi),
             dip_to_px(w_dip - 48.0, dpi),
@@ -1087,7 +1270,7 @@ pub fn show_credential_modal(
             Default::default(),
             w!("EDIT"),
             &user_w,
-            base_style,
+            first_style,
             dip_to_px(24.0, dpi),
             dip_to_px(118.0, dpi),
             dip_to_px(w_dip - 48.0, dpi),
@@ -1189,6 +1372,23 @@ fn read_cred_edit(hwnd: HWND) -> String {
 impl CredModalState {
     fn accept(&self) {
         let raw_origin = read_cred_edit(self.origin_hwnd);
+        if self.mode == ThreeFieldMode::ChangeBrowserLock {
+            let new_pw = read_cred_edit(self.user_hwnd);
+            let confirm_pw = read_cred_edit(self.pass_hwnd);
+            if raw_origin.trim().is_empty() || new_pw.trim().is_empty() || confirm_pw.trim().is_empty() {
+                *self.error_msg.borrow_mut() = Some("Semua kolom sandi wajib diisi.".into());
+                unsafe {
+                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                }
+                return;
+            }
+            *self.out_origin.borrow_mut() = raw_origin;
+            *self.out_user.borrow_mut() = new_pw;
+            *self.out_pass.borrow_mut() = confirm_pw;
+            *self.accepted.borrow_mut() = true;
+            *self.done.borrow_mut() = true;
+            return;
+        }
         let user = read_cred_edit(self.user_hwnd).trim().to_string();
         let pass = read_cred_edit(self.pass_hwnd);
         let origin = match normalize_manual_password_origin(&raw_origin) {
@@ -1253,20 +1453,32 @@ impl CredModalState {
 
         let pal = self.palette;
         fill_rect(&rt, LogicalRect::new(0.0, 0.0, w_dip, h_dip), pal.surface_bg);
+        let (header_lbl, fields) = match &self.mode {
+            ThreeFieldMode::Credential { profile_name } => (
+                format!("Profil: {profile_name}"),
+                [
+                    ("URL Situs (https://...)", 32.0_f32, 52.0_f32),
+                    ("Username / Email", 92.0, 112.0),
+                    ("Kata Sandi", 152.0, 172.0),
+                ],
+            ),
+            ThreeFieldMode::ChangeBrowserLock => (
+                "Verifikasi sandi lama untuk memperbarui".to_string(),
+                [
+                    ("Sandi Saat Ini", 32.0_f32, 52.0_f32),
+                    ("Sandi Baru (min. 4 karakter)", 92.0, 112.0),
+                    ("Konfirmasi Sandi Baru", 152.0, 172.0),
+                ],
+            ),
+        };
         draw_text(
             &rt,
             &self.factories.ui_12_bold,
-            &format!("Profil: {}", self.profile_name),
+            &header_lbl,
             LogicalRect::new(18.0, 10.0, w_dip - 36.0, 20.0),
             pal.text_main,
             TextAlign::Left,
         );
-
-        let fields = [
-            ("URL Situs (https://...)", 32.0_f32, 52.0_f32),
-            ("Username / Email", 92.0, 112.0),
-            ("Kata Sandi", 152.0, 172.0),
-        ];
         for (lbl, ly, by) in fields {
             draw_text(
                 &rt,

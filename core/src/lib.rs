@@ -2,6 +2,7 @@
 //! profile isolation store, per-profile history, address parsing, downloads routing,
 //! zip export/import, workspaces, tab sleep heuristics, and updater manifest evaluation.
 
+pub mod adblock;
 pub mod downloads;
 pub mod ffi;
 pub mod history;
@@ -11,6 +12,7 @@ pub mod profile;
 pub mod profile_transfer;
 pub mod responsive;
 pub mod runtime_check;
+pub mod security;
 pub mod state;
 pub mod torrent;
 pub mod updater;

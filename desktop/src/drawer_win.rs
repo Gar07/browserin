@@ -37,7 +37,7 @@ use crate::d2d::{
 };
 use crate::drawer::{
     clamp_drawer_scroll, has_pinned_subbar, paint_drawer, DrawerAction, DrawerHit, DrawerSnapshot,
-    DrawerTab,
+    DrawerTab, DrawerTooltip,
 };
 use crate::theme::ThemePalette;
 use crate::webview_host::{post_event, AppEvent};
@@ -62,8 +62,13 @@ struct DrawerInner {
     snapshot: RefCell<Option<DrawerSnapshot>>,
     scroll_y: Cell<f32>,
     max_scroll: Cell<f32>,
+    bottom_scroll_y: Cell<f32>,
+    bottom_max_scroll: Cell<f32>,
+    split_y: Cell<Option<f32>>,
     hover_pt: Cell<Option<(f32, f32)>>,
     hits: RefCell<Vec<DrawerHit>>,
+    tooltips: RefCell<Vec<DrawerTooltip>>,
+    tooltip_key: RefCell<Option<String>>,
     visible: Cell<bool>,
     suppress_edit: Cell<bool>,
 }
@@ -122,8 +127,13 @@ impl FloatingDrawer {
             snapshot: RefCell::new(None),
             scroll_y: Cell::new(0.0),
             max_scroll: Cell::new(0.0),
+            bottom_scroll_y: Cell::new(0.0),
+            bottom_max_scroll: Cell::new(0.0),
+            split_y: Cell::new(None),
             hover_pt: Cell::new(None),
             hits: RefCell::new(Vec::new()),
+            tooltips: RefCell::new(Vec::new()),
+            tooltip_key: RefCell::new(None),
             visible: Cell::new(false),
             suppress_edit: Cell::new(false),
         });
@@ -207,6 +217,14 @@ impl FloatingDrawer {
     pub fn hide(&self) {
         if self.inner.visible.get() {
             self.inner.visible.set(false);
+            self.inner.hover_pt.set(None);
+            if self.inner.tooltip_key.borrow_mut().take().is_some() {
+                post_event(
+                    self.inner.parent_hwnd,
+                    &self.inner.tx,
+                    AppEvent::DrawerTooltipChanged { tooltip: None },
+                );
+            }
             unsafe {
                 let _ = ShowWindow(self.inner.hwnd, SW_HIDE);
             }
@@ -234,6 +252,7 @@ impl FloatingDrawer {
             snapshot.active == DrawerTab::Monitor && prev_sub != Some(snapshot.monitor_subtab);
         if reset_scroll || tab_changed || sub_changed {
             self.inner.scroll_y.set(0.0);
+            self.inner.bottom_scroll_y.set(0.0);
         }
         if tab_changed {
             self.clear_edit();
@@ -241,6 +260,7 @@ impl FloatingDrawer {
                 DrawerTab::History => "Cari riwayat...",
                 DrawerTab::Downloads => "Cari file unduhan...",
                 DrawerTab::Workspaces => "Nama workspace...",
+                DrawerTab::DeveloperToolbox => "Cari developer tool...",
                 _ => "",
             };
             let cue_w = HSTRING::from(cue);
@@ -310,7 +330,7 @@ impl DrawerInner {
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
-                Some(DrawerTab::Downloads) => {
+                Some(DrawerTab::Downloads) | Some(DrawerTab::DeveloperToolbox) => {
                     let _ = SetWindowPos(
                         self.edit_hwnd,
                         None,
@@ -369,6 +389,9 @@ impl DrawerInner {
         let prev_max = self.max_scroll.get();
         let clamped_pre = self.scroll_y.get().clamp(0.0, prev_max.max(0.0));
         self.scroll_y.set(clamped_pre);
+        let prev_bmax = self.bottom_max_scroll.get();
+        let clamped_bpre = self.bottom_scroll_y.get().clamp(0.0, prev_bmax.max(0.0));
+        self.bottom_scroll_y.set(clamped_bpre);
 
         unsafe {
             rt.SetDpi(dpi as f32, dpi as f32);
@@ -386,10 +409,14 @@ impl DrawerInner {
             LogicalRect::new(0.0, 0.0, w_dip, h_dip),
             self.hover_pt.get(),
             self.scroll_y.get(),
+            self.bottom_scroll_y.get(),
             snap,
         );
         self.max_scroll.set(out.max_scroll);
+        self.bottom_max_scroll.set(out.bottom_max_scroll);
+        self.split_y.set(out.split_y);
         *self.hits.borrow_mut() = out.hits;
+        *self.tooltips.borrow_mut() = out.tooltips;
 
         unsafe {
             if rt.EndDraw(None, None).is_err() {
@@ -399,11 +426,50 @@ impl DrawerInner {
 
         // If content height just shrank (e.g. deleted last history rows), clamp & schedule 1 repaint
         let clamped_post = self.scroll_y.get().clamp(0.0, out.max_scroll);
-        if (clamped_post - self.scroll_y.get()).abs() > 0.5 {
+        let clamped_bpost = self.bottom_scroll_y.get().clamp(0.0, out.bottom_max_scroll);
+        if (clamped_post - self.scroll_y.get()).abs() > 0.5
+            || (clamped_bpost - self.bottom_scroll_y.get()).abs() > 0.5
+        {
             self.scroll_y.set(clamped_post);
+            self.bottom_scroll_y.set(clamped_bpost);
             unsafe {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
+        }
+        self.sync_hover_tooltip();
+    }
+
+    fn sync_hover_tooltip(&self) {
+        let target = self
+            .hover_pt
+            .get()
+            .and_then(|(hx, hy)| self.tooltips.borrow().iter().find(|tz| tz.rect.contains(hx, hy)).cloned());
+        if let Some(tz) = target {
+            if self.tooltip_key.borrow().as_deref() == Some(tz.key) {
+                return;
+            }
+            let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+            let mut pt = POINT {
+                x: dip_to_px(tz.rect.x + tz.rect.w * 0.5, dpi),
+                y: dip_to_px(tz.rect.y + tz.rect.h + 4.0, dpi),
+            };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut pt);
+            }
+            *self.tooltip_key.borrow_mut() = Some(tz.key.to_string());
+            post_event(
+                self.parent_hwnd,
+                &self.tx,
+                AppEvent::DrawerTooltipChanged {
+                    tooltip: Some((tz.key.to_string(), tz.text, pt.x, pt.y)),
+                },
+            );
+        } else if self.tooltip_key.borrow_mut().take().is_some() {
+            post_event(
+                self.parent_hwnd,
+                &self.tx,
+                AppEvent::DrawerTooltipChanged { tooltip: None },
+            );
         }
     }
 }
@@ -522,6 +588,10 @@ unsafe extern "system" fn drawer_wnd_proc(
                             inner.scroll_y.set(0.0);
                             post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerDownloadQuery(q));
                         }
+                        DrawerTab::DeveloperToolbox => {
+                            inner.scroll_y.set(0.0);
+                            post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerDevToolsQuery(q));
+                        }
                         _ => {}
                     }
                 }
@@ -547,21 +617,35 @@ unsafe extern "system" fn drawer_wnd_proc(
             let px = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, dpi);
             let py = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, dpi);
             inner.hover_pt.set(Some((px, py)));
+            inner.sync_hover_tooltip();
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_MOUSELEAVE_MSG => {
             inner.hover_pt.set(None);
+            inner.sync_hover_tooltip();
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let cur = inner.scroll_y.get();
-            let max_s = inner.max_scroll.get();
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let py_dip = px_to_dip(pt.y, dpi);
+            let in_bottom = inner.split_y.get().is_some_and(|sy| py_dip >= sy);
+            let (cell_cur, max_s) = if in_bottom {
+                (&inner.bottom_scroll_y, inner.bottom_max_scroll.get())
+            } else {
+                (&inner.scroll_y, inner.max_scroll.get())
+            };
+            let cur = cell_cur.get();
             let next = clamp_drawer_scroll(cur - delta * 0.35, max_s + 1.0, 1.0);
             if (next - cur).abs() > 0.1 {
-                inner.scroll_y.set(next);
+                cell_cur.set(next);
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
             LRESULT(0)
@@ -578,12 +662,19 @@ unsafe extern "system" fn drawer_wnd_proc(
                 .find(|h| h.rect.contains(px, py))
                 .cloned();
             if let Some(h) = hit {
+                *inner.tooltip_key.borrow_mut() = None;
                 let mut pt = POINT {
                     x: dip_to_px(h.rect.x, dpi),
                     y: dip_to_px(h.rect.y + h.rect.h + 2.0, dpi),
                 };
-                if let DrawerAction::ProfileMenu(_) = h.action {
-                    pt.x = dip_to_px((h.rect.x + h.rect.w - 190.0).max(8.0), dpi);
+                match &h.action {
+                    DrawerAction::ProfileMenu(_) => {
+                        pt.x = dip_to_px((h.rect.x + h.rect.w - 190.0).max(8.0), dpi);
+                    }
+                    DrawerAction::OpenDropdown(_) => {
+                        pt.x = dip_to_px(h.rect.x + h.rect.w, dpi);
+                    }
+                    _ => {}
                 }
                 let _ = ClientToScreen(hwnd, &mut pt);
                 post_event(

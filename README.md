@@ -14,9 +14,11 @@
 
 ## Apa Itu Browserin?
 
-Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela *Incognito*, atau memasang tiga browser berbeda hanya untuk menguji akun **Admin**, **Kasir**, dan **User** di aplikasi web yang sama?
+Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela *Incognito*, atau memasang beberapa browser sekaligus hanya untuk membuka akun **Admin**, **Kasir**, dan **User** di aplikasi web yang sama?
 
-**Browserin** adalah browser desktop ringan untuk **Windows 10 & Windows 11** di mana **setiap tab dapat terikat ke profil peran (role) yang berbeda**. Cookies, LocalStorage, dan sesi login setiap profil terpisah 100%, namun tetap tersusun rapi dalam satu jendela tab seperti Chrome atau Edge.
+**Browserin** adalah browser desktop ringan untuk **Windows 10 & Windows 11** yang mengikat setiap tab ke profil peran (*role*) yang berbeda. Cookies, `LocalStorage`, riwayat, kata sandi, Proxy, hingga DNS tiap profil terpisah 100%, namun tetap tersusun rapi dalam satu jendela tab bergaya browser desktop modern.
+
+Browserin tersedia dalam **Mode Kasual** yang ringkas untuk pemakaian harian maupun **Mode Developer** dengan **Developer Toolbox** khusus untuk pengujian aplikasi web dan responsivitas.
 
 ---
 
@@ -34,45 +36,67 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 
 ---
 
-## Mengapa Pakai Browserin? (Kegunaan Nyata)
+## Mengapa Pakai Browserin?
 
 | Masalah di Browser Biasa | Solusi di Browserin |
 | --- | --- |
 | Login akun baru menimpa sesi akun lama di tab sebelah | Setiap profil punya ruang data terisolasi (`.data_directory()`); buka **Admin** dan **User** berdampingan tanpa saling ganggu |
-| Menguji 2–3 akun anonim baru berulang kali merepotkan | Mode **Ephemeral** membuat ruang sesi sekali pakai yang terpisah per tab dan otomatis bersih saat ditutup |
-| Harus membuka ulang banyak tab satu per satu tiap pagi | Simpan kombinasi tab & URL favorit ke **Workspace**, lalu buka semua role sekaligus dalam **1 klik** |
-| Membuka banyak tab menguras RAM laptop | **Smart Tab Sleep** menidurkan tab latar belakang yang diam otomatis, tetap menjaga tab **Audio** atau yang di-**Pin** |
-| Perlu mengetes akses lewat jaringan/VPN berbeda | Setiap profil dapat memakai pengaturan **Proxy** masing-masing (`Direct`, `HTTP`, atau `SOCKS5`) |
+| Menguji akun sementara berulang kali merepotkan | Mode **Ephemeral** membuat sesi sekali pakai yang terpisah per tab dan otomatis dibersihkan saat tab ditutup |
+| Harus membuka ulang banyak tab satu per satu tiap hari | Simpan kombinasi tab role & URL favorit ke **Workspace**, lalu buka semuanya dalam **1 klik** |
+| Membuka banyak tab menguras RAM laptop | **Smart Tab Sleep** menidurkan tab latar belakang yang diam otomatis, sambil tetap menjaga tab **Audio** atau yang di-**Pin** |
+| Situs penuh iklan dan pop-up liar mengganggu pengujian maupun browsing | **Ad Blocker Engine** offline memblokir iklan jaringan, elemen kosmetik, overlay klik tersembunyi, dan pop-up iklan tanpa mengganggu pop-up login OAuth/SSO |
+| Perlu mengetes akses lewat jaringan/VPN berbeda | Setiap profil bisa memakai **Proxy** (`Direct`, `HTTP`, `SOCKS5`) dan **DNS over HTTPS (DoH)** masing-masing |
 
 ### Cocok Untuk:
-- **QA Engineer & Tester:** Menguji alur RBAC end-to-end (misalnya pengajuan oleh *Staff* $\rightarrow$ persetujuan *Manager* $\rightarrow$ cek laporan oleh *Admin*) secara langsung dalam hitungan detik.
-- **Full-Stack & Frontend Developer:** Menguji `localhost` atau staging lintas akun/role lengkap dengan **DevTools (`F12`)** di tiap tab.
-- **Tim Operasional & Multi-Akun:** Mengelola beberapa akun dashboard SaaS, portal internal, atau marketplace dalam satu aplikasi yang rapi tanpa tertukar sesi.
+- **QA Engineer & Tester:** Menguji alur RBAC end-to-end (misalnya pengajuan *Staff* ke persetujuan *Manager* lalu audit *Admin*) serta tampilan Desktop vs Mobile secara langsung dalam satu jendela.
+- **Full-Stack & Frontend Developer:** Menguji `localhost` atau staging lintas role lengkap dengan **Mode Developer**, **Dual-View Responsive**, dan **DevTools (`F12`)**.
+- **Tim Operasional & Pengguna Multi-Akun:** Mengelola beberapa akun dashboard SaaS, portal internal, atau marketplace secara paralel tanpa tertukar sesi dan bebas iklan mengganggu.
 
 ---
 
-## Fitur Unggulan
+## Fitur Utama
 
-- **Dual-View Responsive (Desktop + Mobile):** Uji tampilan desktop (bingkai monitor berskala proporsional) dan smartphone (`360 px` / `390 px` / `430 px` skala `1:1`) bersebelahan dalam satu sesi login dan navigasi, lengkap dengan *Mobile UA*, opsi *Sync Scroll* / *Sync Input* / *Sync Click*, dan pemilih *DevTools*.
-- **Profil Role Berwarna & Terisolasi:** Bedakan setiap tab secara instan lewat badge warna role (`adm`, `usr`, `eph`, dll.).
-- **Proxy, DNS over HTTPS (DoH) & Kata Sandi per Profil:** Atur Proxy (`Direct`, `HTTP`, `SOCKS5`), DNS khusus (`System`, preset DoH, atau Custom), serta kelola simpan/autofill kredensial terenkripsi lokal (DPAPI) terisolasi per profil.
-- **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan ulang kapan saja.
-- **Klik Kanan Tautan ke Profil Lain:** Klik kanan link di halaman Admin $\rightarrow$ *Buka Link di Profil* $\rightarrow$ langsung buka di tab User atau Ephemeral.
-- **Export & Import Profil (`.zip`):** Pindahkan profil beserta sesi login, proxy, dan pengaturan DNS antar komputer tim dengan aman.
-- **Task Monitor & Crash Recovery:** Pantau pemakaian RAM & PID per profil, dan pulihkan tab yang crash tanpa mematikan tab lainnya.
-- **Download Manager & Built-in Torrent Engine:** Unduhan multi-thread HTTP dan torrent (`magnet:` maupun `.torrent`) terpadu dalam satu sidebar **Unduhan**, lengkap dengan perapian folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, opsi *Auto-Stop Seeding*, serta dukungan **Proxy Torrent (`SOCKS5`)**.
-- **Floating Sidebar Overlay:** Panel Riwayat, Unduhan, Workspace, dan Monitor/Setelan tampil mengambang di atas halaman tanpa mengubah ukuran viewport web yang sedang dibuka.
-- **Zoom & Find-in-Page (`Ctrl+F`) per Tab:** Atur zoom independen (`25%`–`300%`) dan cari teks di halaman dengan cepat.
-- **OAuth / SSO Popup Friendly & Auto-Updater:** Login Google/Microsoft/Auth0 via `window.open()` berjalan normal sesuai sesi tab pemanggil, lengkap dengan pemeriksaan pembaruan otomatis dari halaman rilis GitHub.
+### Isolasi Multi-Profil & Manajemen Tab
+- **Profil Role Berwarna:** Bedakan tiap tab secara instan melalui badge warna role (`Admin`, `User`, `Ephemeral`, dan profil kustom).
+- **Tab Ephemeral:** Tab anonim terisolasi yang otomatis membersihkan data sesinya begitu ditutup.
+- **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan kembali kapan saja.
+- **Klik Kanan Tautan ke Profil Lain:** Klik kanan tautan di halaman mana pun lalu pilih **Buka Link di Profil** untuk langsung membukanya sebagai peran lain.
+- **Export & Import Profil (`.zip`):** Pindahkan profil lengkap beserta data sesi, pengaturan Proxy, dan DNS antar perangkat.
+- **Smart Tab Sleep & Audio Pin Guard:** Tab idle ditidurkan otomatis sesuai jadwal, tetapi tab yang sedang memutar audio atau disematkan tetap aktif.
+
+### Mode Kasual & Mode Developer (`Developer Toolbox`)
+- **Mode Kasual (Default):** Antarmuka bersih dengan 5 panel utama (**Riwayat**, **Profil**, **Unduhan**, **Workspace**, dan **Monitor & Setelan**) tanpa memenuhi layar dengan kontrol teknis.
+- **Mode Developer:** Mengaktifkan tombol **Developer Toolbox** dengan tata letak sidebar *split-vertical* (daftar *Tool* di atas dan konfigurasi dinamis di bawah) serta membuka akses **`F12` DevTools**.
+- **Dual-View Responsive QA:** Menampilkan viewport Desktop (skala proporsional) dan Mobile (`360 px` / `390 px` / `430 px`) berdampingan dalam satu sesi login, lengkap dengan preset perangkat, *Mobile UA*, *Sync Scroll*, *Sync Input*, dan *Sync Click*.
+
+### Ad Blocker & Pemblokir Pop-Up Offline
+- **Pemblokiran Jaringan & Kosmetik (`adblock-rust`):** Menyaring skrip/domain iklan dan pelacak di tingkat permintaan web serta menyembunyikan banner iklan dan *transparent click-overlay* di halaman.
+- **Pemblokir Pop-Up Cerdas:** Menahan banjir pop-up iklan (`NewWindowRequested`) dan jendela mini liar sambil tetap meloloskan pop-up autentikasi **OAuth / SSO** dan navigasi tautan normal.
+- **Indikator Perisai Address Bar:** Menampilkan status proteksi serta jumlah elemen terblokir pada tab aktif beserta popup cepat untuk **Bypass Situs Ini** atau mematikan proteksi sementara. Saat Ad Blocker dinonaktifkan, indikator perisai disembunyikan sepenuhnya agar Address Bar tetap lega.
+- **Kontrol & Whitelist:** Atur tingkat blokir (`Standar` / `Agresif`), blokir pop-up, tampilan angka blokir, serta daftar **Whitelist** domain melalui tab **Pengaturan**.
+
+### Jaringan, Audio, Riwayat & Keamanan Lokal
+- **Proxy & DNS per Profil:** Konfigurasi **Proxy** (`Direct`, `HTTP`, `SOCKS5`) dan **DNS** (`System`, preset *DNS over HTTPS*, atau *Custom DoH*) terpisah untuk setiap profil.
+- **Kontrol Suara Universal & Per Tab:** Atur volume master, mute global, serta pantau atau bisukan suara langsung pada tiap tab (termasuk proses audio turunan WebView2).
+- **Riwayat per Profil & Saran Omnibox:** Riwayat kunjungan dipisah per profil, dapat dicari langsung dari Address Bar, dan mendukung pengaturan masa simpan (`7` / `30` / `90` hari atau selamanya).
+- **Password Vault Terenkripsi:** Penyimpanan dan *autofill* kata sandi terisolasi per profil menggunakan enkripsi **ChaCha20-Poly1305 AEAD (`BRV2`)** dengan kunci master tersegel **Windows DPAPI** di luar folder sesi WebView2.
+- **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi berbasis **Argon2id**, dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif, dan pintasan cepat `Ctrl + Shift + L`.
+
+### Download Manager, Torrent & Produktivitas
+- **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent (`magnet:` maupun `.torrent` via `librqbit`) terpadu dalam satu sidebar **Unduhan**, lengkap dengan opsi pengelompokan folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.
+- **Floating Sidebar Overlay:** Panel **Riwayat**, **Profil**, **Unduhan**, **Workspace**, **Monitor & Setelan**, serta **Developer Toolbox** mengambang di atas halaman tanpa menggeser ukuran viewport web aktif.
+- **Task Monitor & Crash Recovery:** Pantau penggunaan memori dan PID per profil, serta pulihkan tab yang mengalami crash tanpa mematikan tab lain.
+- **Zoom, Find-in-Page & Auto-Updater:** Atur zoom independen (`25%`–`300%`) per tab, cari teks dengan `Ctrl + F`, dan periksa pembaruan langsung dari GitHub Releases.
 
 ---
 
 ## Cara Mulai Cepat
 
 1. Unduh paket rilis terbaru dari halaman **[Releases](https://github.com/insansimple/browserin/releases/latest)**:
-   - **Installer (`Browserin-win-x64-setup.exe`):** Pemasangan resmi per akun pengguna tanpa hak Administrator (lengkap dengan shortcut Start Menu/Desktop & uninstaller).
+   - **Installer (`Browserin-win-x64-setup.exe`):** Pemasangan resmi per akun pengguna tanpa memerlukan hak Administrator (lengkap dengan shortcut Start Menu / Desktop & uninstaller).
    - **Portable (`Browserin-win-x64.exe` atau `.zip`):** File tunggal siap dijalankan langsung tanpa instalasi.
-2. Jalankan **Browserin**, buat profil pertama Anda (misal `Admin` merah dan `User` biru), lalu buka tab berdampingan tanpa bentrok login.
+2. Jalankan **Browserin**, buat profil peran pertama Anda (misal `Admin` dan `User`), lalu buka tab berdampingan tanpa bentrok login.
+3. Aktifkan **Mode Developer** di tab **Pengaturan** apabila ingin memakai **Developer Toolbox** (seperti **Dual-View Responsive QA**) dan **`F12` DevTools**.
 
 ---
 
@@ -82,20 +106,24 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 | --- | --- |
 | `Ctrl + T` | Buka tab baru sesuai role tab aktif |
 | `Ctrl + Shift + N` | Buka tab Ephemeral (anonim terisolasi) |
+| `Ctrl + N` | Buka jendela Browserin baru |
 | `Ctrl + W` | Tutup tab aktif |
-| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Pindah antar tab |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Pindah ke tab berikutnya / sebelumnya |
 | `Ctrl + L` | Fokus ke Address Bar |
-| `Ctrl + F` | Cari teks di halaman (`Find-in-Page`) |
+| `Ctrl + Shift + L` | Kunci browser (*Browser Lock*, bila diaktifkan) |
+| `Ctrl + H` | Buka sidebar Riwayat profil aktif |
+| `Ctrl + F` | Cari teks di halaman (*Find-in-Page*) |
 | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Perbesar / Perkecil / Reset Zoom tab |
 | `F5` / `Ctrl + R` | Muat ulang halaman |
-| `F12` | Buka Developer Tools tab aktif |
+| `F12` | Buka/tutup Developer Tools tab aktif (Mode Developer) |
 
 ---
 
 ## Keamanan & Privasi
 
-- **100% Lokal:** Seluruh sesi login, cookies, preferensi, DNS profil, kata sandi terenkripsi (Windows DPAPI), dan workspace hanya tersimpan di direktori lokal Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
-- **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan kontrol jembatan tervalidasi tanpa membuka API sistem host secara bebas.
+- **100% Lokal Tanpa Telemetri:** Seluruh sesi login, cookies, preferensi, DNS profil, riwayat, Ad Blocker filter/whitelist, kata sandi vault, dan workspace tersimpan lokal di direktori Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
+- **Kriptografi Lokal Modern:** *Browser Lock* memakai hash **Argon2id**, sedangkan *Password Vault* per profil dienkripsi dengan **ChaCha20-Poly1305 AEAD** dan master key yang dilindungi **Windows DPAPI**.
+- **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan jembatan pesan tervalidasi tanpa mengekspos API sistem host secara bebas.
 
 ---
 
@@ -106,8 +134,13 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - Windows 10 / 11 (x64) dengan Microsoft Edge WebView2 Runtime
 - Rust (stable)
 
+### Struktur Workspace (`app/`)
+- `core/` (`roletab_core`) - Logika inti: manajemen profil, workspace, riwayat, download HTTP & torrent, Password Vault, Browser Lock, Ad Blocker engine, responsive split layout, state, dan FFI.
+- `desktop/` (`browserin`) - Shell native Windows (Win32 + Direct2D/DirectWrite + WebView2 COM host).
+- `packaging/windows/` - Konfigurasi installer Inno Setup 6 (`browserin.iss`).
+
 ```powershell
-# 1. Jalankan seluruh unit & QA suite workspace (core & desktop)
+# 1. Jalankan seluruh unit & integration test workspace (core & desktop)
 cargo test --workspace
 
 # 2. Jalankan mode development
@@ -117,7 +150,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.1" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.2" packaging/windows/browserin.iss
 ```
 
 </details>

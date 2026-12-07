@@ -1,18 +1,21 @@
 //! Pure Rust `webview2-com` host for isolated per-profile & ephemeral WebView2 controllers,
 //! navigation events, favicons, OAuth popups, downloads, memory metrics, and suspend/resume.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use roletab_core::adblock::AdblockManager;
 use roletab_core::downloads::{probe_http_download, resolve_unique_download_path, HttpProbeInfo};
 use roletab_core::responsive::{
     build_apply_click_script, build_apply_input_script, build_apply_scroll_script,
     build_dom_sync_hook_script, build_scroll_hook_script, PaneRole, ANDROID_MOBILE_USER_AGENT,
 };
-use roletab_core::state::{DownloadStatus, TabCrashKind};
+use roletab_core::state::{CoreContext, DownloadStatus, TabCrashKind};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, GetAvailableCoreWebView2BrowserVersionString,
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2CookieList,
@@ -29,6 +32,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserProcessExitedEventHandler,
@@ -40,18 +50,108 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
-    WebMessageReceivedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{implement, w, Interface, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{IStream, STATSTG, STATFLAG_NONAME};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, PostMessageW, SetWindowPos, ShowWindow, HWND_TOP, SW_SHOW,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, WM_APP, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
+    GetWindowLongPtrW, IsWindow, LoadImageW, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWLP_USERDATA, HICON, HWND_TOP, IMAGE_ICON, LR_DEFAULTCOLOR,
+    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW,
+    WM_APP, WM_CLOSE, WM_NCDESTROY, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
+
+static REG_WEBPOPUP: OnceLock<()> = OnceLock::new();
+
+struct WebPopupState {
+    ctrl: RefCell<Option<ICoreWebView2Controller>>,
+}
+
+unsafe extern "system" fn webpopup_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WebPopupState;
+    match msg {
+        WM_SIZE => {
+            if !ptr.is_null() {
+                let st = &*ptr;
+                if let Some(ctrl) = st.ctrl.borrow().as_ref() {
+                    let mut cr = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut cr);
+                    let _ = ctrl.SetBounds(cr);
+                    let _ = ctrl.NotifyParentWindowPositionChanged();
+                }
+            }
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            if !ptr.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let boxed = Box::from_raw(ptr as *mut WebPopupState);
+                let taken = boxed.ctrl.borrow_mut().take();
+                if let Some(ctrl) = taken {
+                    let _ = ctrl.Close();
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn ensure_webpopup_class() {
+    REG_WEBPOPUP.get_or_init(|| unsafe {
+        let hinst: windows::Win32::Foundation::HINSTANCE =
+            GetModuleHandleW(None).unwrap_or_default().into();
+        let icon_big = LoadImageW(
+            Some(hinst),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR,
+        )
+        .ok()
+        .map(|h| HICON(h.0))
+        .unwrap_or_default();
+        let icon_sm = LoadImageW(
+            Some(hinst),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
+        .ok()
+        .map(|h| HICON(h.0))
+        .unwrap_or(icon_big);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(webpopup_wnd_proc),
+            hInstance: hinst,
+            hIcon: icon_big,
+            hIconSm: icon_sm,
+            hCursor: crate::d2d::arrow_cursor(),
+            lpszClassName: w!("BrowserinWebPopupClass"),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    });
+}
 
 pub const WM_APP_EVENT: u32 = WM_APP + 42;
 
@@ -167,8 +267,17 @@ pub enum AppEvent {
         anchor_x: i32,
         anchor_y: i32,
     },
+    DrawerTooltipChanged {
+        tooltip: Option<(String, String, i32, i32)>,
+    },
     DrawerHistoryQuery(String),
     DrawerDownloadQuery(String),
+    DrawerDevToolsQuery(String),
+    AdblockStatsChanged {
+        tab_id: String,
+        blocked_count: u64,
+    },
+    AdblockQuickAction(String),
     ManualDownloadReady {
         tab_id: String,
         profile_id: String,
@@ -332,6 +441,7 @@ pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static 
         (0x4E, false) => Some("new_window"),
         (0x4E, true) => Some("new_ephemeral_tab"),
         (0x4C, false) => Some("focus_address_bar"),
+        (0x4C, true) => Some("lock_browser"),
         (0x52, false) => Some("reload_tab"),
         (0x46, false) => Some("find_in_page"),
         (0x48, false) => Some("open_history"),
@@ -404,6 +514,7 @@ impl webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2GetFaviconCompl
 pub struct TabWebView {
     pub controller: ICoreWebView2Controller,
     pub core: ICoreWebView2,
+    dev_hooks_installed: Rc<Cell<bool>>,
 }
 
 impl TabWebView {
@@ -472,6 +583,24 @@ impl TabWebView {
     pub fn open_devtools(&self) {
         unsafe {
             let _ = self.core.OpenDevToolsWindow();
+        }
+    }
+
+    pub fn ensure_dev_hooks(&self, pane_role: PaneRole) {
+        if self.dev_hooks_installed.get() {
+            return;
+        }
+        self.dev_hooks_installed.set(true);
+        let post_js = "function(m){ if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m); }";
+        let scroll_src = build_scroll_hook_script(post_js, pane_role);
+        let dom_src = build_dom_sync_hook_script(post_js, pane_role);
+        let scroll_script = windows::core::HSTRING::from(scroll_src);
+        let dom_script = windows::core::HSTRING::from(dom_src);
+        unsafe {
+            let _ = self.core.AddScriptToExecuteOnDocumentCreated(&scroll_script, None);
+            let _ = self.core.AddScriptToExecuteOnDocumentCreated(&dom_script, None);
+            let _ = self.core.ExecuteScript(&scroll_script, None);
+            let _ = self.core.ExecuteScript(&dom_script, None);
         }
     }
 
@@ -715,6 +844,14 @@ impl TabWebView {
         }
     }
 
+    pub fn set_muted(&self, muted: bool) {
+        unsafe {
+            if let Ok(wv8) = self.core.cast::<ICoreWebView2_8>() {
+                let _ = wv8.SetIsMuted(muted);
+            }
+        }
+    }
+
     pub fn close(&self) {
         unsafe {
             let _ = self.controller.Close();
@@ -943,6 +1080,40 @@ pub struct TabSpawnParams {
     pub zoom_factor: f64,
     pub bg_color: (u8, u8, u8),
     pub mobile_emulation: Option<(u32, u32, bool)>,
+    pub install_dev_hooks: bool,
+    pub core: Arc<CoreContext>,
+}
+
+const TRANSPARENT_GIF: [u8; 43] = [
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff, 0xff,
+    0xff, 0x00, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+];
+
+fn map_webview_resource_type(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+        "document"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+        "stylesheet"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+        "image"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+        "script"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+        "font"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+        "media"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+        || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+    {
+        "xmlhttprequest"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING {
+        "ping"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET {
+        "websocket"
+    } else {
+        "other"
+    }
 }
 
 pub fn create_tab_webview(
@@ -1101,6 +1272,7 @@ fn create_controller_with_env(
         let twv = TabWebView {
             controller: controller.clone(),
             core: core.clone(),
+            dev_hooks_installed: Rc::new(Cell::new(params.install_dev_hooks)),
         };
         twv.set_bounds(params.bounds, params.visible);
         if let Some((mw, mh, use_ua)) = params.mobile_emulation {
@@ -1317,6 +1489,7 @@ fn wire_events(
     params: &TabSpawnParams,
 ) {
     let mut token: i64 = 0;
+    let current_top_url = Rc::new(RefCell::new(params.initial_url.clone()));
 
     // Accelerator keys
     let tx_key = tx.clone();
@@ -1364,6 +1537,8 @@ fn wire_events(
     let tid_start = params.tab_id.clone();
     let pname_start = params.profile_name.clone();
     let dp_nav = params.download_prefs_provider.clone();
+    let core_nav = params.core.clone();
+    let top_url_nav = current_top_url.clone();
     let start_h = NavigationStartingEventHandler::create(Box::new(move |_, args| unsafe {
         if let Some(args) = args {
             let mut raw_uri = PWSTR::null();
@@ -1383,6 +1558,22 @@ fn wire_events(
                     );
                     return Ok(());
                 }
+                *top_url_nav.borrow_mut() = uri.clone();
+                let mut is_redir = BOOL::default();
+                let _ = args.IsRedirected(&mut is_redir);
+                let (base_id, pane_role) = split_ctrl_key(&tid_start);
+                if pane_role == PaneRole::Desktop && !is_redir.as_bool() {
+                    let ab = core_nav.preferences.lock().unwrap().adblock.clone();
+                    core_nav.adblock.set_tab_context(base_id, &uri, &ab);
+                    post_event(
+                        parent_hwnd,
+                        &tx_start,
+                        AppEvent::AdblockStatsChanged {
+                            tab_id: base_id.to_string(),
+                            blocked_count: 0,
+                        },
+                    );
+                }
             }
         }
         post_event(parent_hwnd, &tx_start, AppEvent::NavStarting { tab_id: tid_start.clone() });
@@ -1390,6 +1581,103 @@ fn wire_events(
     }));
     unsafe {
         let _ = core.add_NavigationStarting(&start_h, &mut token);
+    }
+
+    // Ad Blocker network request interception (`WebResourceRequested`)
+    if unsafe { core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) }.is_ok() {
+        let tx_ab = tx.clone();
+        let tid_ab = params.tab_id.clone();
+        let core_ab = params.core.clone();
+        let env_ab = env.clone();
+        let top_url_ab = current_top_url.clone();
+        let last_emit = Rc::new(Cell::new(Instant::now()));
+        let wr_h = WebResourceRequestedEventHandler::create(Box::new(move |wv, args| unsafe {
+            let Some(args) = args else { return Ok(()) };
+            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            if args.ResourceContext(&mut ctx).is_err()
+                || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            {
+                return Ok(());
+            }
+            let Ok(req) = args.Request() else { return Ok(()) };
+            let mut raw_uri = PWSTR::null();
+            if req.Uri(&mut raw_uri).is_err() {
+                return Ok(());
+            }
+            let req_url = take_pwstr(raw_uri);
+            let src_url = wv
+                .and_then(|w| {
+                    let mut raw_src = PWSTR::null();
+                    if w.Source(&mut raw_src).is_ok() {
+                        Some(take_pwstr(raw_src))
+                    } else {
+                        None
+                    }
+                })
+                .filter(|s| !s.is_empty() && s != "about:blank")
+                .unwrap_or_else(|| top_url_ab.borrow().clone());
+
+            let (base_id, _) = split_ctrl_key(&tid_ab);
+            let ab_prefs = core_ab.preferences.lock().unwrap().adblock.clone();
+            let rtype = map_webview_resource_type(ctx);
+            let check = core_ab
+                .adblock
+                .should_block_request(&ab_prefs, base_id, &req_url, &src_url, rtype);
+            if check.blocked {
+                let resp = if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+                    let stream = SHCreateMemStream(Some(&TRANSPARENT_GIF));
+                    env_ab.CreateWebResourceResponse(
+                        stream.as_ref(),
+                        200,
+                        w!("OK"),
+                        w!("Content-Type: image/gif\r\nCache-Control: no-store"),
+                    )
+                } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+                    let stream = SHCreateMemStream(Some(b"/* blocked */"));
+                    env_ab.CreateWebResourceResponse(
+                        stream.as_ref(),
+                        200,
+                        w!("OK"),
+                        w!("Content-Type: application/javascript; charset=utf-8\r\nCache-Control: no-store"),
+                    )
+                } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+                    let stream = SHCreateMemStream(Some(b""));
+                    env_ab.CreateWebResourceResponse(
+                        stream.as_ref(),
+                        200,
+                        w!("OK"),
+                        w!("Content-Type: text/css; charset=utf-8\r\nCache-Control: no-store"),
+                    )
+                } else {
+                    env_ab.CreateWebResourceResponse(
+                        None::<&IStream>,
+                        204,
+                        w!("No Content"),
+                        w!("Cache-Control: no-store"),
+                    )
+                };
+                if let Ok(resp) = resp {
+                    let _ = args.SetResponse(&resp);
+                }
+                let cnt = core_ab.adblock.tab_stats(base_id, &src_url, &ab_prefs).blocked_count;
+                let now = Instant::now();
+                if cnt <= 1 || now.duration_since(last_emit.get()).as_millis() >= 120 {
+                    last_emit.set(now);
+                    post_event(
+                        parent_hwnd,
+                        &tx_ab,
+                        AppEvent::AdblockStatsChanged {
+                            tab_id: base_id.to_string(),
+                            blocked_count: cnt,
+                        },
+                    );
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = core.add_WebResourceRequested(&wr_h, &mut token);
+        }
     }
 
     // SourceChanged (captures both standard navigations AND SPA pushState URL changes)
@@ -1449,20 +1737,12 @@ fn wire_events(
     // NavigationCompleted
     let tx_done = tx.clone();
     let tid_done = params.tab_id.clone();
+    let core_done = params.core.clone();
     let done_h = NavigationCompletedEventHandler::create(Box::new(move |wv, args| unsafe {
         let mut url = String::new();
         let mut back = BOOL::default();
         let mut fwd = BOOL::default();
         let mut pid = 0_u32;
-        if let Some(wv) = wv {
-            let mut raw = PWSTR::null();
-            if wv.Source(&mut raw).is_ok() {
-                url = take_pwstr(raw);
-            }
-            let _ = wv.CanGoBack(&mut back);
-            let _ = wv.CanGoForward(&mut fwd);
-            let _ = wv.BrowserProcessId(&mut pid);
-        }
         let mut is_ok = true;
         let mut cert_warn = false;
         if let Some(args) = args {
@@ -1472,6 +1752,44 @@ fn wire_events(
             let _ = args.WebErrorStatus(&mut ws);
             is_ok = s.as_bool();
             cert_warn = !is_ok && (1..=5).contains(&ws.0);
+        }
+        if let Some(wv) = wv {
+            let mut raw = PWSTR::null();
+            if wv.Source(&mut raw).is_ok() {
+                url = take_pwstr(raw);
+            }
+            let _ = wv.CanGoBack(&mut back);
+            let _ = wv.CanGoForward(&mut fwd);
+            let _ = wv.BrowserProcessId(&mut pid);
+            if is_ok {
+                let ab_prefs = core_done.preferences.lock().unwrap().adblock.clone();
+                if ab_prefs.enabled {
+                    let host = roletab_core::adblock::extract_http_host(&url).unwrap_or_default();
+                    let local_bypass = roletab_core::adblock::is_local_bypass_host(&host);
+                    let site_wl = !host.is_empty()
+                        && roletab_core::adblock::is_whitelisted(&host, &ab_prefs.whitelist);
+                    if !local_bypass && !site_wl {
+                        let css_opt = core_done.adblock.cosmetic_css_for_url(&ab_prefs, &url);
+                        if css_opt.is_some() || ab_prefs.cosmetic_enabled {
+                            let js = AdblockManager::build_cosmetic_inject_script(
+                                css_opt.as_deref().unwrap_or(""),
+                            );
+                            let w_js = windows::core::HSTRING::from(js);
+                            let _ = wv.ExecuteScript(&w_js, None);
+                        }
+                    }
+                }
+                let (base_id, _) = split_ctrl_key(&tid_done);
+                let final_cnt = core_done.adblock.tab_stats(base_id, &url, &ab_prefs).blocked_count;
+                post_event(
+                    parent_hwnd,
+                    &tx_done,
+                    AppEvent::AdblockStatsChanged {
+                        tab_id: base_id.to_string(),
+                        blocked_count: final_cnt,
+                    },
+                );
+            }
         }
         post_event(
             parent_hwnd,
@@ -1778,12 +2096,14 @@ fn wire_events(
         }
     }
 
-    // NewWindowRequested (OAuth popup vs target="_blank" tab)
+    // NewWindowRequested (OAuth popup vs target="_blank" tab, gated by Ad Blocker)
     let tx_nw = tx.clone();
     let tid_nw = params.tab_id.clone();
     let pname_nw = params.profile_name.clone();
     let env_nw = env.clone();
-    let nw_h = NewWindowRequestedEventHandler::create(Box::new(move |_, args| unsafe {
+    let core_nw = params.core.clone();
+    let top_url_nw = current_top_url.clone();
+    let nw_h = NewWindowRequestedEventHandler::create(Box::new(move |wv, args| unsafe {
         let Some(args) = args else { return Ok(()) };
         let mut raw_uri = PWSTR::null();
         let uri = if args.Uri(&mut raw_uri).is_ok() {
@@ -1791,6 +2111,9 @@ fn wire_events(
         } else {
             String::new()
         };
+
+        let mut is_user_init = BOOL::default();
+        let _ = args.IsUserInitiated(&mut is_user_init);
 
         let mut is_popup = false;
         let mut width = 540_u32;
@@ -1807,14 +2130,60 @@ fn wire_events(
             }
         }
 
+        let src_url = wv
+            .and_then(|w| {
+                let mut raw_src = PWSTR::null();
+                if w.Source(&mut raw_src).is_ok() {
+                    Some(take_pwstr(raw_src))
+                } else {
+                    None
+                }
+            })
+            .filter(|s| !s.is_empty() && s != "about:blank")
+            .unwrap_or_else(|| top_url_nw.borrow().clone());
+        let (base_id, _) = split_ctrl_key(&tid_nw);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let ab_prefs = core_nw.preferences.lock().unwrap().adblock.clone();
+        if core_nw
+            .adblock
+            .should_block_popup(
+                &ab_prefs,
+                base_id,
+                &uri,
+                &src_url,
+                is_user_init.as_bool(),
+                is_popup,
+                now_ms,
+            )
+            .blocked
+        {
+            let _ = args.SetHandled(true);
+            let cnt = core_nw.adblock.tab_stats(base_id, &src_url, &ab_prefs).blocked_count;
+            post_event(
+                parent_hwnd,
+                &tx_nw,
+                AppEvent::AdblockStatsChanged {
+                    tab_id: base_id.to_string(),
+                    blocked_count: cnt,
+                },
+            );
+            return Ok(());
+        }
+
         if is_popup {
             let Ok(def) = args.GetDeferral() else {
                 return Ok(());
             };
+            ensure_webpopup_class();
+            let hinst: windows::Win32::Foundation::HINSTANCE =
+                GetModuleHandleW(None).unwrap_or_default().into();
             let title = windows::core::HSTRING::from(format!("Browserin - {pname_nw}"));
             let popup_hwnd = CreateWindowExW(
                 Default::default(),
-                w!("STATIC"),
+                w!("BrowserinWebPopupClass"),
                 &title,
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                 160,
@@ -1823,7 +2192,7 @@ fn wire_events(
                 height.clamp(420, 920) as i32,
                 Some(parent_hwnd),
                 None,
-                None,
+                Some(hinst),
                 None,
             )
             .unwrap_or_default();
@@ -1831,14 +2200,23 @@ fn wire_events(
                 let _ = def.Complete();
                 return Ok(());
             }
+            let state_ptr = Box::into_raw(Box::new(WebPopupState {
+                ctrl: RefCell::new(None),
+            }));
+            SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, state_ptr as isize);
             let _ = ShowWindow(popup_hwnd, SW_SHOW);
             let args_c = args.clone();
             let def_c = def.clone();
             let ch = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, c_opt| {
                 if hr.is_ok() {
                     if let Some(ctrl) = c_opt {
+                        if !IsWindow(Some(popup_hwnd)).as_bool() {
+                            let _ = ctrl.Close();
+                            let _ = def_c.Complete();
+                            return Ok(());
+                        }
                         let mut cr = RECT::default();
-                        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(popup_hwnd, &mut cr);
+                        let _ = GetClientRect(popup_hwnd, &mut cr);
                         let _ = ctrl.SetBounds(cr);
                         let _ = ctrl.SetIsVisible(true);
                         if let Ok(core_p) = ctrl.CoreWebView2() {
@@ -1847,19 +2225,23 @@ fn wire_events(
                             let mut wt = 0_i64;
                             let close_h = webview2_com::WindowCloseRequestedEventHandler::create(Box::new(
                                 move |_, _| {
-                                    let _ = DestroyWindow(popup_hwnd);
+                                    let _ = PostMessageW(Some(popup_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                                     Ok(())
                                 },
                             ));
                             let _ = core_p.add_WindowCloseRequested(&close_h, &mut wt);
                         }
-                        std::mem::forget(ctrl); // owned until popup closes
+                        let ptr = GetWindowLongPtrW(popup_hwnd, GWLP_USERDATA) as *const WebPopupState;
+                        if !ptr.is_null() {
+                            *(*ptr).ctrl.borrow_mut() = Some(ctrl);
+                        }
                     }
                 }
                 let _ = def_c.Complete();
                 Ok(())
             }));
             if env_nw.CreateCoreWebView2Controller(popup_hwnd, &ch).is_err() {
+                let _ = DestroyWindow(popup_hwnd);
                 let _ = def.Complete();
             }
             return Ok(());
@@ -1973,15 +2355,17 @@ fn wire_events(
         let capture_script = windows::core::HSTRING::from(capture_src);
         let _ = core.AddScriptToExecuteOnDocumentCreated(&capture_script, None);
 
-        let (_, pane_role) = split_ctrl_key(&params.tab_id);
-        let post_js = "function(m){ if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m); }";
-        let scroll_src = build_scroll_hook_script(post_js, pane_role);
-        let scroll_script = windows::core::HSTRING::from(scroll_src);
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&scroll_script, None);
+        if params.install_dev_hooks {
+            let (_, pane_role) = split_ctrl_key(&params.tab_id);
+            let post_js = "function(m){ if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m); }";
+            let scroll_src = build_scroll_hook_script(post_js, pane_role);
+            let scroll_script = windows::core::HSTRING::from(scroll_src);
+            let _ = core.AddScriptToExecuteOnDocumentCreated(&scroll_script, None);
 
-        let dom_src = build_dom_sync_hook_script(post_js, pane_role);
-        let dom_script = windows::core::HSTRING::from(dom_src);
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&dom_script, None);
+            let dom_src = build_dom_sync_hook_script(post_js, pane_role);
+            let dom_script = windows::core::HSTRING::from(dom_src);
+            let _ = core.AddScriptToExecuteOnDocumentCreated(&dom_script, None);
+        }
 
         let tx_msg = tx.clone();
         let tid_msg = params.tab_id.clone();

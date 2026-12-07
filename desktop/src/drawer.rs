@@ -9,9 +9,10 @@ use roletab_core::downloads::{
 use roletab_core::history::HistoryEntry;
 use roletab_core::passwords::SavedPasswordEntry;
 use roletab_core::profile::{DnsMode, ProfileSummary, ProxyMode};
+use roletab_core::responsive::ResponsiveSplitConfig;
 use roletab_core::state::{
-    AppPreferences, DownloadEngineKind, DownloadEntry, DownloadStatus, Language, TabEntry,
-    ThemeMode, UiDensity,
+    filter_dev_tools, AppMode, AppPreferences, DevToolId, DownloadEngineKind, DownloadEntry,
+    DownloadStatus, Language, TabEntry, ThemeMode, UiDensity,
 };
 use roletab_core::torrent::{resolve_torrent_open_path, TorrentState, TorrentTaskEntry};
 use roletab_core::updater::UpdateCheckResult;
@@ -19,8 +20,8 @@ use roletab_core::workspace::WorkspacePreset;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 
 use crate::d2d::{
-    draw_line, draw_rounded, draw_text, fill_rect, fill_rounded, D2dFactorySet, LogicalRect,
-    TextAlign,
+    draw_line, draw_rounded, draw_text, fill_rect, fill_rounded, measure_text_width,
+    D2dFactorySet, LogicalRect, TextAlign,
 };
 use crate::icons::{draw_icon, IconKind};
 use crate::theme::{contrast_fg, parse_hex_color, ThemePalette};
@@ -32,6 +33,7 @@ pub enum DrawerTab {
     Downloads,
     Workspaces,
     Monitor,
+    DeveloperToolbox,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -79,6 +81,38 @@ pub fn compute_monitor_tab_rects(area_x: f32, area_w: f32, y: f32, h: f32) -> [L
     compute_subtab_rects(area_x, area_w, y, h, [0.68_f32, 1.14, 1.09, 1.09])
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropdownKind {
+    AppMode,
+    Theme,
+    Density,
+    SleepMinutes,
+    SaveHistory,
+    HistoryRetention,
+    SavePasswords,
+    AdblockEnabled,
+    AdblockCosmetic,
+    DownloadsDir,
+    GroupDownloads,
+    SegmentedDownloads,
+    DownloadThreads,
+    TorrentEnabled,
+    TorrentAutoStop,
+    TorrentDht,
+    TorrentMaxDown,
+    TorrentMaxUp,
+    TorrentProxy,
+    SoundMuted,
+    SoundVolume,
+    BrowserLockAction,
+    AutoLockMinutes,
+    NetworkProfile,
+    ProfileDns(String),
+    ProfileProxy(String),
+    DualViewDesktopPreset,
+    DualViewMobilePreset,
+}
+
 #[derive(Clone, Debug)]
 pub enum DrawerAction {
     Close,
@@ -107,26 +141,11 @@ pub enum DrawerAction {
     TorrentReveal(String),
     DownloadsPickFolder,
     DownloadsResetFolder,
-    ToggleGroupDownloads,
-    ToggleSegmentedDownloads,
-    CycleDownloadThreads,
-    ToggleTorrentEnabled,
-    ToggleTorrentAutoStop,
-    ToggleTorrentDht,
-    CycleTorrentMaxDown,
-    CycleTorrentMaxUp,
     EditTorrentProxy,
     WorkspaceCreate,
     WorkspaceLaunch(String),
     WorkspaceDelete(String),
     TabSleep(String),
-    CycleTheme,
-    CycleDensity,
-    CycleSleepMinutes,
-    ToggleSaveHistory,
-    CycleHistoryRetention,
-    ToggleSavePasswords,
-    MonitorCycleProfile,
     ProfileSetDnsPreset(String, DnsMode),
     ProfileEditDnsCustom(String),
     ProfileSetProxyDirect(String),
@@ -137,8 +156,32 @@ pub enum DrawerAction {
     PasswordCopy(String),
     PasswordDelete(String, String),
     PasswordResetNever(String),
+    ToggleSoundMuted,
+    SetSoundVolume(u8),
+    LockSetupOpen,
+    LockNow,
+    LockChangeOpen,
+    LockDisableOpen,
+    AdblockAddWhitelist,
+    AdblockRemoveWhitelist(String),
+    OpenDropdown(DropdownKind),
+    DevClearQuery,
+    DevToggleTool(DevToolId),
+    DevSelectConfigTab(DevToolId),
+    DevSplitToggleSyncScroll,
+    DevSplitToggleSyncInput,
+    DevSplitToggleSyncClick,
+    DevSplitToggleMobileUa,
+    DevOpenDevTools,
     CheckUpdate,
     InstallUpdate,
+}
+
+#[derive(Clone)]
+pub struct DrawerTooltip {
+    pub rect: LogicalRect,
+    pub key: &'static str,
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -172,10 +215,18 @@ pub struct DrawerSnapshot {
     pub tabs: Vec<TabEntry>,
     pub total_memory_mb: u64,
     pub prefs: AppPreferences,
+    pub lock_enabled: bool,
+    pub vault_format_label: String,
     pub update_result: Option<UpdateCheckResult>,
     pub update_status: String,
     pub update_percent: Option<u8>,
     pub webview2_version: String,
+    pub dev_query: String,
+    pub dev_dual_view_active: bool,
+    pub dev_split_config: ResponsiveSplitConfig,
+    pub dev_desktop_zoom_pct: u32,
+    pub dev_active_config_tab: DevToolId,
+    pub dev_can_devtools: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -281,9 +332,125 @@ fn push_clipped_hit(
     }
 }
 
+fn push_clipped_tooltip(
+    tooltips: &mut Vec<DrawerTooltip>,
+    r: LogicalRect,
+    key: &'static str,
+    text: String,
+    clip_top: f32,
+    clip_bottom: f32,
+) {
+    let top = r.y.max(clip_top);
+    let bottom = (r.y + r.h).min(clip_bottom);
+    if bottom > top + 1.0 {
+        tooltips.push(DrawerTooltip {
+            rect: LogicalRect::new(r.x, top, r.w, bottom - top),
+            key,
+            text,
+        });
+    }
+}
+
 pub struct DrawerPaintOutput {
     pub hits: Vec<DrawerHit>,
+    pub tooltips: Vec<DrawerTooltip>,
     pub max_scroll: f32,
+    pub bottom_max_scroll: f32,
+    pub split_y: Option<f32>,
+}
+
+#[derive(Clone)]
+pub struct ToolboxSplitGeometry {
+    pub top_clip: LogicalRect,
+    pub split_y: Option<f32>,
+    pub bot_header: Option<LogicalRect>,
+    pub bot_tab_strip: Option<LogicalRect>,
+    pub bot_clip: Option<LogicalRect>,
+}
+
+pub fn compute_toolbox_split_geometry(
+    area_x: f32,
+    area_w: f32,
+    scroll_top: f32,
+    body_bottom: f32,
+    has_active_config_tools: bool,
+) -> ToolboxSplitGeometry {
+    let body_h = (body_bottom - scroll_top).max(1.0);
+    if !has_active_config_tools {
+        return ToolboxSplitGeometry {
+            top_clip: LogicalRect::new(area_x, scroll_top, area_w, body_h),
+            split_y: None,
+            bot_header: None,
+            bot_tab_strip: None,
+            bot_clip: None,
+        };
+    }
+    let min_top = 128.0_f32.min(body_h * 0.45);
+    let max_top = (body_h - 170.0).max(min_top);
+    let top_h = (body_h * 0.42).clamp(min_top, max_top);
+    let split_y = scroll_top + top_h;
+    let bot_hdr = LogicalRect::new(area_x + 1.0, split_y + 1.0, (area_w - 1.0).max(1.0), 26.0);
+    let bot_tab_y = split_y + 27.0;
+    let bot_tab = LogicalRect::new(area_x, bot_tab_y, area_w, 34.0);
+    let bot_content_top = bot_tab_y + 34.0;
+    let bot_content_h = (body_bottom - bot_content_top).max(1.0);
+    ToolboxSplitGeometry {
+        top_clip: LogicalRect::new(area_x, scroll_top, area_w, (split_y - scroll_top).max(1.0)),
+        split_y: Some(split_y),
+        bot_header: Some(bot_hdr),
+        bot_tab_strip: Some(bot_tab),
+        bot_clip: Some(LogicalRect::new(area_x, bot_content_top, area_w, bot_content_h)),
+    }
+}
+
+pub fn compute_toolbox_grid_rects(
+    x: f32,
+    card_w: f32,
+    start_y: f32,
+    count: usize,
+) -> Vec<LogicalRect> {
+    let col_gap = 8.0_f32;
+    let row_gap = 8.0_f32;
+    let tile_h = 70.0_f32;
+    let tile_w = ((card_w - col_gap) * 0.5).max(80.0);
+    (0..count)
+        .map(|i| {
+            let col = (i % 2) as f32;
+            let row = (i / 2) as f32;
+            LogicalRect::new(
+                x + col * (tile_w + col_gap),
+                start_y + row * (tile_h + row_gap),
+                tile_w,
+                tile_h,
+            )
+        })
+        .collect()
+}
+
+pub fn compute_subtab_rects_dyn(
+    area_x: f32,
+    area_w: f32,
+    y: f32,
+    h: f32,
+    count: usize,
+) -> Vec<LogicalRect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let left = area_x + 1.0;
+    let avail = (area_w - 1.0).max(80.0);
+    let mut out = Vec::with_capacity(count);
+    let mut cx = left;
+    for i in 0..count {
+        let tw = if i + 1 == count {
+            (left + avail - cx).max(16.0)
+        } else {
+            (avail / count as f32).round()
+        };
+        out.push(LogicalRect::new(cx, y, tw, h));
+        cx += tw;
+    }
+    out
 }
 
 pub fn clamp_drawer_scroll(scroll_y: f32, content_height: f32, viewport_height: f32) -> f32 {
@@ -301,6 +468,189 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
+}
+
+fn draw_anchor_link(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: ThemePalette,
+    r: LogicalRect,
+    label: &str,
+    danger: bool,
+    hover: Option<(f32, f32)>,
+    align: TextAlign,
+) {
+    let hovered = hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+    let fg = if danger { pal.danger } else { pal.accent };
+    draw_text(rt, &f.ui_11, label, r, fg, align);
+    let tw = measure_text_width(&f.dwrite, &f.ui_11, label).min(r.w);
+    let ux = match align {
+        TextAlign::Left => r.x,
+        TextAlign::Right => r.x + r.w - tw,
+        TextAlign::Center => r.x + (r.w - tw) * 0.5,
+    };
+    let uy = r.y + r.h * 0.5 + 7.5;
+    let line_col = if hovered {
+        fg
+    } else {
+        windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: 0.45, ..fg }
+    };
+    draw_line(rt, ux, uy, ux + tw, uy, 1.0, line_col);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dropdown(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: ThemePalette,
+    r: LogicalRect,
+    value_text: &str,
+    badge_color: Option<&str>,
+    hover: Option<(f32, f32)>,
+) {
+    let hovered = hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+    fill_rounded(
+        rt,
+        r,
+        8.0,
+        if hovered { pal.hover_overlay } else { pal.panel_bg },
+    );
+    draw_rounded(rt, r, 8.0, 1.0, if hovered { pal.accent } else { pal.border });
+    let mut tx = r.x + 8.0;
+    if let Some(hex) = badge_color {
+        let dot_col = parse_hex_color(hex, pal.accent);
+        fill_rounded(
+            rt,
+            LogicalRect::new(tx, r.y + (r.h - 8.0) * 0.5, 8.0, 8.0),
+            4.0,
+            dot_col,
+        );
+        tx += 13.0;
+    }
+    let text_w = (r.x + r.w - 22.0 - tx).max(16.0);
+    draw_text(
+        rt,
+        &f.ui_11,
+        value_text,
+        LogicalRect::new(tx, r.y, text_w, r.h),
+        pal.text_main,
+        TextAlign::Left,
+    );
+    draw_icon(
+        f,
+        rt,
+        IconKind::ChevronDown,
+        LogicalRect::new(r.x + r.w - 20.0, r.y, 16.0, r.h),
+        10.5,
+        pal.text_muted,
+    );
+}
+
+struct SettingGroupRow<'a> {
+    label: &'a str,
+    tooltip_key: &'static str,
+    tooltip: String,
+    value: String,
+    badge_color: Option<&'a str>,
+    dropdown: DropdownKind,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_setting_group_card(
+    rt: &ID2D1HwndRenderTarget,
+    f: &D2dFactorySet,
+    pal: ThemePalette,
+    x: f32,
+    y: f32,
+    card_w: f32,
+    title: &str,
+    subtitle: Option<&str>,
+    rows: Vec<SettingGroupRow<'_>>,
+    scroll_top: f32,
+    clip_bottom: f32,
+    body_hover: Option<(f32, f32)>,
+    hits: &mut Vec<DrawerHit>,
+    tooltips: &mut Vec<DrawerTooltip>,
+) -> f32 {
+    let header_h = if subtitle.is_some() { 52.0 } else { 32.0 };
+    let row_h = 34.0_f32;
+    let card_h = header_h + rows.len() as f32 * row_h + 6.0;
+    let card = LogicalRect::new(x, y, card_w, card_h);
+    if card.y + card.h >= scroll_top && card.y <= clip_bottom {
+        fill_rounded(rt, card, 8.0, pal.surface_bg);
+        draw_rounded(rt, card, 8.0, 1.0, pal.border);
+        draw_text(
+            rt,
+            &f.ui_12_bold,
+            title,
+            LogicalRect::new(card.x + 12.0, card.y + 8.0, card_w - 24.0, 18.0),
+            pal.text_main,
+            TextAlign::Left,
+        );
+        if let Some(sub) = subtitle {
+            draw_text(
+                rt,
+                &f.ui_11,
+                sub,
+                LogicalRect::new(card.x + 12.0, card.y + 28.0, card_w - 24.0, 16.0),
+                pal.text_muted,
+                TextAlign::Left,
+            );
+        }
+        let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            a: 0.45,
+            ..pal.border
+        };
+        let dd_w = 134.0_f32.min((card_w * 0.44).max(96.0));
+        for (idx, row) in rows.into_iter().enumerate() {
+            let ry = card.y + header_h + idx as f32 * row_h;
+            if idx > 0 {
+                draw_line(
+                    rt,
+                    card.x + 12.0,
+                    ry,
+                    card.x + card_w - 12.0,
+                    ry,
+                    1.0,
+                    sep_col,
+                );
+            }
+            let lbl_r = LogicalRect::new(card.x + 12.0, ry + 5.0, card_w - dd_w - 30.0, 24.0);
+            draw_text(rt, &f.ui_11, row.label, lbl_r, pal.text_main, TextAlign::Left);
+            push_clipped_tooltip(
+                tooltips,
+                lbl_r,
+                row.tooltip_key,
+                row.tooltip,
+                scroll_top,
+                clip_bottom,
+            );
+
+            let dd_r = LogicalRect::new(card.x + card_w - dd_w - 12.0, ry + 5.0, dd_w, 24.0);
+            draw_dropdown(rt, f, pal, dd_r, &row.value, row.badge_color, body_hover);
+            push_clipped_hit(
+                hits,
+                dd_r,
+                DrawerAction::OpenDropdown(row.dropdown),
+                scroll_top,
+                clip_bottom,
+            );
+        }
+    }
+    card_h
+}
+
+fn compact_folder_label(full_path: &str) -> String {
+    let trimmed = full_path.trim();
+    if trimmed.is_empty() {
+        return "Bawaan OS".to_string();
+    }
+    std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| trimmed.to_string())
 }
 
 fn draw_btn(
@@ -431,6 +781,7 @@ pub fn has_pinned_subbar(tab: DrawerTab) -> bool {
             | DrawerTab::Downloads
             | DrawerTab::Workspaces
             | DrawerTab::Monitor
+            | DrawerTab::DeveloperToolbox
     )
 }
 
@@ -441,9 +792,11 @@ pub fn paint_drawer(
     area: LogicalRect,
     hover: Option<(f32, f32)>,
     scroll_y: f32,
+    scroll_bottom_y: f32,
     data: &DrawerSnapshot,
 ) -> DrawerPaintOutput {
     let mut hits = Vec::new();
+    let mut tooltips: Vec<DrawerTooltip> = Vec::new();
     fill_rect(rt, area, pal.panel_bg);
 
     // Header (fixed, square, full-bleed inside left border)
@@ -465,6 +818,7 @@ pub fn paint_drawer(
         DrawerTab::Downloads => "Unduhan",
         DrawerTab::Workspaces => "Workspace",
         DrawerTab::Monitor => "Monitor & Setelan",
+        DrawerTab::DeveloperToolbox => "Developer Toolbox",
     };
     let close_r = LogicalRect::new(area.x + area.w - 38.0, area.y + 7.0, 30.0, 30.0);
     let title_w = if data.active == DrawerTab::Downloads {
@@ -481,6 +835,20 @@ pub fn paint_drawer(
             action: DrawerAction::DownloadPromptTorrent,
         });
         (url_r.x - area.x - 20.0).max(52.0)
+    } else if data.active == DrawerTab::Monitor && data.prefs.app_mode == AppMode::Developer {
+        let tw = measure_text_width(&f.dwrite, &f.ui_14_bold, title);
+        let badge_x = (area.x + 14.0 + tw + 8.0).min(close_r.x - 42.0);
+        let dev_badge = LogicalRect::new(badge_x, area.y + 13.0, 34.0, 18.0);
+        fill_rounded(rt, dev_badge, 6.0, pal.accent);
+        draw_text(
+            rt,
+            &f.ui_10_bold,
+            "DEV",
+            dev_badge,
+            contrast_fg(pal.accent),
+            TextAlign::Center,
+        );
+        (badge_x - area.x - 18.0).max(52.0)
     } else {
         area.w - 54.0
     };
@@ -626,6 +994,30 @@ pub fn paint_drawer(
             );
             scroll_top += sub_h;
         }
+        DrawerTab::DeveloperToolbox => {
+            let sub_y = scroll_top + 9.0;
+            let search_box = LogicalRect::new(x, sub_y, card_w, 32.0);
+            fill_rounded(rt, search_box, 8.0, pal.omnibox_bg);
+            draw_rounded(rt, search_box, 8.0, 1.0, pal.border);
+            if !data.dev_query.is_empty() {
+                let clr_q_r = LogicalRect::new(
+                    search_box.x + search_box.w - 28.0,
+                    sub_y + 3.0,
+                    26.0,
+                    26.0,
+                );
+                if hover.is_some_and(|(hx, hy)| clr_q_r.contains(hx, hy)) {
+                    fill_rounded(rt, clr_q_r, 6.0, pal.hover_overlay);
+                }
+                draw_icon(f, rt, IconKind::Xmark, clr_q_r, 11.0, pal.text_muted);
+                hits.push(DrawerHit {
+                    rect: clr_q_r,
+                    action: DrawerAction::DevClearQuery,
+                });
+            }
+            scroll_top += 50.0;
+            draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
+        }
     }
 
     let footer_h = if data.active == DrawerTab::Downloads { 48.0_f32 } else { 0.0 };
@@ -634,6 +1026,10 @@ pub fn paint_drawer(
     let clip_bottom = body_bottom;
     let content_start_y = scroll_top + pad;
     let body_hover = hover.filter(|&(_, hy)| hy >= scroll_top && hy <= body_bottom);
+
+    let mut top_max_scroll_override: Option<f32> = None;
+    let mut bottom_max_scroll = 0.0_f32;
+    let mut out_split_y: Option<f32> = None;
 
     unsafe {
         rt.PushAxisAlignedClip(
@@ -1482,8 +1878,8 @@ pub fn paint_drawer(
                                         TextAlign::Right,
                                     );
                                     if !t.is_sleeping {
-                                        let slp = LogicalRect::new(mem_card.x + card_w - 62.0, ty + 1.0, 50.0, 20.0);
-                                        draw_btn(rt, f, pal, slp, "Sleep", false, false, body_hover);
+                                        let slp = LogicalRect::new(mem_card.x + card_w - 60.0, ty + 1.0, 48.0, 20.0);
+                                        draw_anchor_link(rt, f, pal, slp, "Sleep", false, body_hover, TextAlign::Right);
                                         push_clipped_hit(
                                             &mut hits,
                                             slp,
@@ -1539,226 +1935,578 @@ pub fn paint_drawer(
                             pal.text_muted,
                             TextAlign::Left,
                         );
-                        let btn_y = up_card.y + up_card_h - 38.0;
-                        let chk_r = LogicalRect::new(up_card.x + 12.0, btn_y, 120.0, 28.0);
-                        draw_btn(rt, f, pal, chk_r, "Cek Pembaruan", false, false, body_hover);
+                        let lnk_y = up_card.y + up_card_h - 32.0;
+                        let chk_r = LogicalRect::new(up_card.x + 12.0, lnk_y, 108.0, 22.0);
+                        draw_anchor_link(rt, f, pal, chk_r, "Cek Pembaruan", false, body_hover, TextAlign::Left);
                         push_clipped_hit(&mut hits, chk_r, DrawerAction::CheckUpdate, scroll_top, clip_bottom);
 
                         if data.update_result.as_ref().is_some_and(|u| u.available && u.download_url.is_some()) {
-                            let ins_r = LogicalRect::new(up_card.x + 140.0, btn_y, 120.0, 28.0);
-                            draw_btn(rt, f, pal, ins_r, "Pasang Update", true, false, body_hover);
+                            let sep_x = chk_r.x + chk_r.w + 4.0;
+                            draw_text(
+                                rt,
+                                &f.ui_11,
+                                "|",
+                                LogicalRect::new(sep_x, lnk_y, 10.0, 22.0),
+                                pal.text_muted,
+                                TextAlign::Center,
+                            );
+                            let ins_r = LogicalRect::new(sep_x + 14.0, lnk_y, 106.0, 22.0);
+                            draw_anchor_link(rt, f, pal, ins_r, "Pasang Update", false, body_hover, TextAlign::Left);
                             push_clipped_hit(&mut hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
                         }
                     }
                     unscroll_h += up_card.h;
                 }
                 MonitorSubTab::Settings => {
-                    let set_card = LogicalRect::new(x, y, card_w, 572.0);
-                    if set_card.y + set_card.h >= scroll_top && set_card.y <= clip_bottom {
-                        fill_rounded(rt, set_card, 8.0, pal.surface_bg);
-                        draw_rounded(rt, set_card, 8.0, 1.0, pal.border);
-                        draw_text(
-                            rt,
-                            &f.ui_12_bold,
-                            "Pengaturan",
-                            LogicalRect::new(set_card.x + 12.0, set_card.y + 8.0, card_w - 24.0, 20.0),
-                            pal.text_main,
-                            TextAlign::Left,
-                        );
+                    let mode_val = match data.prefs.app_mode {
+                        AppMode::Casual => "Kasual",
+                        AppMode::Developer => "Developer",
+                    };
+                    let theme_val = match data.prefs.theme {
+                        ThemeMode::System => "Sistem",
+                        ThemeMode::Dark => "Gelap",
+                        ThemeMode::Light => "Terang",
+                    };
+                    let dens_val = match data.prefs.ui_density {
+                        UiDensity::Comfortable => "Nyaman",
+                        UiDensity::Compact => "Ringkas",
+                    };
+                    let sleep_val = if data.prefs.sleep_idle_minutes == 0 {
+                        "Mati".to_string()
+                    } else {
+                        format!("{} menit", data.prefs.sleep_idle_minutes)
+                    };
+                    let hist_val = if data.prefs.save_history { "Aktif" } else { "Mati" };
+                    let ret_val = if data.prefs.history_retention_days == 0 {
+                        "Selamanya".to_string()
+                    } else {
+                        format!("{} Hari", data.prefs.history_retention_days)
+                    };
+                    let pw_val = if data.prefs.save_passwords { "Aktif" } else { "Mati" };
+                    let ab_en_val = if data.prefs.adblock.enabled { "Aktif" } else { "Mati" };
+                    let ab_cos_val = if data.prefs.adblock.cosmetic_enabled { "Aktif" } else { "Mati" };
 
-                        let theme_val = match data.prefs.theme {
-                            ThemeMode::System => "Sistem",
-                            ThemeMode::Dark => "Gelap",
-                            ThemeMode::Light => "Terang",
-                        };
-                        let dens_val = match data.prefs.ui_density {
-                            UiDensity::Comfortable => "Nyaman",
-                            UiDensity::Compact => "Ringkas",
-                        };
-                        let sleep_val = if data.prefs.sleep_idle_minutes == 0 {
-                            "Mati".to_string()
+                    let dl_loc_val = if data.has_custom_downloads_dir {
+                        compact_folder_label(&data.downloads_dir_display)
+                    } else {
+                        "Bawaan OS".to_string()
+                    };
+                    let grp_val = if data.prefs.group_downloads_by_profile { "Aktif" } else { "Mati" };
+                    let seg_val = if data.prefs.segmented_downloads_enabled { "Aktif" } else { "Mati" };
+                    let th_val = format!("{} Thread", data.prefs.download_threads.clamp(1, 8));
+                    let tor_en_val = if data.prefs.torrent.enabled { "Aktif" } else { "Mati" };
+                    let tor_stop_val = if data.prefs.torrent.auto_stop_seed { "Ya" } else { "Tidak" };
+                    let has_socks = data
+                        .prefs
+                        .torrent
+                        .socks5_proxy
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+                    let tor_dht_val = if has_socks {
+                        "Mati (SOCKS5)"
+                    } else if data.prefs.torrent.enable_dht {
+                        "Aktif"
+                    } else {
+                        "Mati"
+                    };
+                    let tor_px_val = if has_socks { "SOCKS5" } else { "Direct" };
+                    let fmt_limit = |kbps: u32| -> String {
+                        if kbps == 0 {
+                            "Bebas".to_string()
+                        } else if kbps >= 1024 && kbps % 1024 == 0 {
+                            format!("{} MB/s", kbps / 1024)
                         } else {
-                            format!("{} menit", data.prefs.sleep_idle_minutes)
-                        };
-                        let hist_val = if data.prefs.save_history { "Aktif" } else { "Mati" };
-                        let ret_val = if data.prefs.history_retention_days == 0 {
-                            "Selamanya".to_string()
-                        } else {
-                            format!("{} Hari", data.prefs.history_retention_days)
-                        };
-                        let pw_val = if data.prefs.save_passwords { "Aktif" } else { "Mati" };
-                        let grp_val = if data.prefs.group_downloads_by_profile { "Aktif" } else { "Mati" };
-                        let seg_val = if data.prefs.segmented_downloads_enabled { "Aktif" } else { "Mati" };
-                        let th_val = format!("{} Thread", data.prefs.download_threads.clamp(1, 8));
-                        let tor_en_val = if data.prefs.torrent.enabled { "Aktif" } else { "Mati" };
-                        let tor_stop_val = if data.prefs.torrent.auto_stop_seed { "Ya" } else { "Tidak" };
-                        let has_socks = data
-                            .prefs
-                            .torrent
-                            .socks5_proxy
-                            .as_deref()
-                            .is_some_and(|s| !s.trim().is_empty());
-                        let tor_dht_val = if has_socks {
-                            "Mati (SOCKS5)"
-                        } else if data.prefs.torrent.enable_dht {
-                            "Aktif"
-                        } else {
-                            "Mati"
-                        };
-                        let tor_px_val = if has_socks { "SOCKS5" } else { "Direct" };
-                        let fmt_limit = |kbps: u32| -> String {
-                            if kbps == 0 {
-                                "Bebas".to_string()
-                            } else if kbps >= 1024 && kbps % 1024 == 0 {
-                                format!("{} MB/s", kbps / 1024)
+                            format!("{kbps} KB/s")
+                        }
+                    };
+                    let (cur_vol, cur_eff_muted) = data.prefs.effective_audio_state();
+                    let sound_status_val = if data.prefs.sound_muted { "Dibisukan" } else { "Aktif" };
+                    let sound_vol_val = if cur_eff_muted && cur_vol == 0 {
+                        "0% (Bisu)".to_string()
+                    } else {
+                        format!("{cur_vol}%")
+                    };
+                    let lock_status_val = if data.lock_enabled { "Aktif" } else { "Nonaktif" };
+                    let auto_lock_val = if data.prefs.auto_lock_minutes == 0 {
+                        "Mati".to_string()
+                    } else {
+                        format!("{} menit", data.prefs.auto_lock_minutes)
+                    };
+
+                    // 0. Mode Aplikasi
+                    let h0 = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Mode Aplikasi",
+                        Some("Mode Developer membuka Developer Toolbox & F12."),
+                        vec![SettingGroupRow {
+                            label: "Mode Saat Ini",
+                            tooltip_key: "set_mode",
+                            tooltip: "Kasual menyembunyikan alat debug; Developer membuka Developer Toolbox dan Dual-View.".into(),
+                            value: mode_val.into(),
+                            badge_color: if data.prefs.app_mode == AppMode::Developer {
+                                Some("#2563EB")
                             } else {
-                                format!("{kbps} KB/s")
-                            }
-                        };
+                                None
+                            },
+                            dropdown: DropdownKind::AppMode,
+                        }],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += h0 + 10.0;
+                    unscroll_h += h0 + 10.0;
 
-                        let setting_rows = [
-                            ("Tema Tampilan", theme_val.to_string(), DrawerAction::CycleTheme),
-                            ("Kepadatan UI", dens_val.to_string(), DrawerAction::CycleDensity),
-                            ("Sleep Otomatis", sleep_val, DrawerAction::CycleSleepMinutes),
-                            ("Simpan Riwayat", hist_val.to_string(), DrawerAction::ToggleSaveHistory),
-                            ("Retensi Riwayat", ret_val, DrawerAction::CycleHistoryRetention),
-                            ("Simpan Sandi", pw_val.to_string(), DrawerAction::ToggleSavePasswords),
-                            ("Folder per Profil", grp_val.to_string(), DrawerAction::ToggleGroupDownloads),
-                            ("Download Multi-Thread", seg_val.to_string(), DrawerAction::ToggleSegmentedDownloads),
-                            ("Koneksi per File", th_val, DrawerAction::CycleDownloadThreads),
-                            ("Engine Torrent", tor_en_val.to_string(), DrawerAction::ToggleTorrentEnabled),
-                            ("Stop Seed Otomatis", tor_stop_val.to_string(), DrawerAction::ToggleTorrentAutoStop),
-                            ("Aktifkan DHT", tor_dht_val.to_string(), DrawerAction::ToggleTorrentDht),
-                            ("Batas Unduh Torrent", fmt_limit(data.prefs.torrent.max_download_kbps), DrawerAction::CycleTorrentMaxDown),
-                            ("Batas Unggah Torrent", fmt_limit(data.prefs.torrent.max_upload_kbps), DrawerAction::CycleTorrentMaxUp),
-                            ("Proxy Torrent", tor_px_val.to_string(), DrawerAction::EditTorrentProxy),
-                        ];
-                        let val_btn_w = 110.0;
-                        for (idx, (label, val, act)) in setting_rows.into_iter().enumerate() {
-                            let row_y = set_card.y + 34.0 + idx as f32 * 30.0;
-                            draw_text(
-                                rt,
-                                &f.ui_11,
-                                label,
-                                LogicalRect::new(set_card.x + 12.0, row_y + 2.0, card_w - val_btn_w - 30.0, 20.0),
-                                pal.text_main,
-                                TextAlign::Left,
-                            );
-                            let btn_r = LogicalRect::new(set_card.x + card_w - val_btn_w - 12.0, row_y, val_btn_w, 24.0);
-                            draw_btn(rt, f, pal, btn_r, &val, false, false, body_hover);
-                            push_clipped_hit(&mut hits, btn_r, act, scroll_top, clip_bottom);
-                        }
+                    // 1. Tampilan & Tab
+                    let h1 = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Tampilan & Tab",
+                        None,
+                        vec![
+                            SettingGroupRow {
+                                label: "Tema Tampilan",
+                                tooltip_key: "set_theme",
+                                tooltip: "Pilih warna tema gelap, terang, atau mengikuti sistem Windows.".into(),
+                                value: theme_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::Theme,
+                            },
+                            SettingGroupRow {
+                                label: "Kepadatan UI",
+                                tooltip_key: "set_density",
+                                tooltip: "Atur tinggi bilah tab dan toolbar atas (Nyaman atau Ringkas).".into(),
+                                value: dens_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::Density,
+                            },
+                            SettingGroupRow {
+                                label: "Sleep Otomatis",
+                                tooltip_key: "set_sleep",
+                                tooltip: "Tidurkan tab latar belakang yang diam otomatis untuk menghemat RAM.".into(),
+                                value: sleep_val,
+                                badge_color: None,
+                                dropdown: DropdownKind::SleepMinutes,
+                            },
+                        ],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += h1 + 10.0;
+                    unscroll_h += h1 + 10.0;
 
-                        let div_y = set_card.y + 488.0;
-                        draw_line(
-                            rt,
-                            set_card.x + 12.0,
-                            div_y,
-                            set_card.x + card_w - 12.0,
-                            div_y,
-                            1.0,
-                            pal.border,
-                        );
+                    // 2. Privasi & Kata Sandi
+                    let h2 = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Privasi & Data",
+                        None,
+                        vec![
+                            SettingGroupRow {
+                                label: "Simpan Riwayat",
+                                tooltip_key: "set_hist",
+                                tooltip: "Catat halaman kunjungan per profil untuk saran Address Bar.".into(),
+                                value: hist_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::SaveHistory,
+                            },
+                            SettingGroupRow {
+                                label: "Retensi Riwayat",
+                                tooltip_key: "set_ret",
+                                tooltip: "Lama penyimpanan riwayat kunjungan sebelum dibersihkan otomatis.".into(),
+                                value: ret_val,
+                                badge_color: None,
+                                dropdown: DropdownKind::HistoryRetention,
+                            },
+                            SettingGroupRow {
+                                label: "Simpan Sandi",
+                                tooltip_key: "set_pw",
+                                tooltip: "Tawarkan simpan kredensial login dan isi form otomatis terenkripsi.".into(),
+                                value: pw_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::SavePasswords,
+                            },
+                        ],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += h2 + 10.0;
+                    unscroll_h += h2 + 10.0;
 
-                        let dl_y = div_y + 8.0;
-                        draw_text(
-                            rt,
-                            &f.ui_11,
-                            "Lokasi Unduhan",
-                            LogicalRect::new(set_card.x + 12.0, dl_y, card_w - 24.0, 16.0),
-                            pal.text_main,
-                            TextAlign::Left,
-                        );
-                        draw_text(
-                            rt,
-                            &f.ui_11,
-                            &data.downloads_dir_display,
-                            LogicalRect::new(set_card.x + 12.0, dl_y + 18.0, card_w - 24.0, 16.0),
-                            pal.text_muted,
-                            TextAlign::Left,
-                        );
-                        let pick_r = LogicalRect::new(set_card.x + 12.0, dl_y + 40.0, 110.0, 26.0);
-                        draw_btn(rt, f, pal, pick_r, "Pilih Folder", false, false, body_hover);
-                        push_clipped_hit(&mut hits, pick_r, DrawerAction::DownloadsPickFolder, scroll_top, clip_bottom);
+                    // 2b. Ad Blocker & Whitelist Domain
+                    let h_ab = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Ad Blocker",
+                        None,
+                        vec![
+                            SettingGroupRow {
+                                label: "Ad Blocker Global",
+                                tooltip_key: "set_ab_global",
+                                tooltip: "Blokir request iklan dan tracker pihak ketiga dengan filter offline.".into(),
+                                value: ab_en_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::AdblockEnabled,
+                            },
+                            SettingGroupRow {
+                                label: "Cosmetic Filter",
+                                tooltip_key: "set_ab_cosmetic",
+                                tooltip: "Sembunyikan kontainer slot iklan kosong di halaman web.".into(),
+                                value: ab_cos_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::AdblockCosmetic,
+                            },
+                        ],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += h_ab + 10.0;
+                    unscroll_h += h_ab + 10.0;
 
-                        if data.has_custom_downloads_dir {
-                            let rst_r = LogicalRect::new(set_card.x + 130.0, dl_y + 40.0, 114.0, 26.0);
-                            draw_btn(rt, f, pal, rst_r, "Folder Bawaan", false, false, body_hover);
-                            push_clipped_hit(&mut hits, rst_r, DrawerAction::DownloadsResetFolder, scroll_top, clip_bottom);
-                        }
-                    }
-                    unscroll_h += set_card.h;
-                }
-                MonitorSubTab::Dns => {
-                    let dns_card_h = if profile_target.is_some() { 154.0 } else { 72.0 };
-                    let dns_card = LogicalRect::new(x, y, card_w, dns_card_h);
-                    if dns_card.y + dns_card.h >= scroll_top && dns_card.y <= clip_bottom {
-                        fill_rounded(rt, dns_card, 8.0, pal.surface_bg);
-                        draw_rounded(rt, dns_card, 8.0, 1.0, pal.border);
+                    let wl = &data.prefs.adblock.whitelist;
+                    let wl_h = if wl.is_empty() {
+                        68.0
+                    } else {
+                        40.0 + (wl.len() as f32) * 32.0 + 4.0
+                    };
+                    let wl_card = LogicalRect::new(x, y, card_w, wl_h);
+                    if wl_card.y + wl_card.h >= scroll_top && wl_card.y <= clip_bottom {
+                        fill_rounded(rt, wl_card, 8.0, pal.surface_bg);
+                        draw_rounded(rt, wl_card, 8.0, 1.0, pal.border);
                         draw_text(
                             rt,
                             &f.ui_12_bold,
-                            "DNS Profil",
-                            LogicalRect::new(dns_card.x + 12.0, dns_card.y + 8.0, 90.0, 20.0),
+                            "Whitelist Domain",
+                            LogicalRect::new(wl_card.x + 12.0, wl_card.y + 8.0, card_w - 134.0, 20.0),
                             pal.text_main,
                             TextAlign::Left,
                         );
-
-                        if let Some(prof) = profile_target {
-                            let chip_w = 136.0_f32.min((card_w - 116.0).max(80.0));
-                            let chip_r = LogicalRect::new(dns_card.x + card_w - chip_w - 12.0, dns_card.y + 6.0, chip_w, 22.0);
-                            if data.profiles.len() > 1 && body_hover.is_some_and(|(hx, hy)| chip_r.contains(hx, hy)) {
-                                fill_rounded(rt, chip_r, 6.0, pal.hover_overlay);
-                            }
-                            let dot_col = parse_hex_color(&prof.color, pal.accent);
-                            fill_rounded(rt, LogicalRect::new(chip_r.x + 6.0, chip_r.y + 7.0, 8.0, 8.0), 4.0, dot_col);
+                        let add_wl_r = LogicalRect::new(wl_card.x + card_w - 114.0, wl_card.y + 6.0, 102.0, 24.0);
+                        draw_btn(rt, f, pal, add_wl_r, "Tambah Domain", false, false, body_hover);
+                        push_clipped_hit(
+                            &mut hits,
+                            add_wl_r,
+                            DrawerAction::AdblockAddWhitelist,
+                            scroll_top,
+                            clip_bottom,
+                        );
+                        if wl.is_empty() {
                             draw_text(
                                 rt,
                                 &f.ui_11,
-                                &prof.name,
-                                LogicalRect::new(chip_r.x + 18.0, chip_r.y, chip_r.w - 22.0, chip_r.h),
-                                pal.text_main,
+                                "0 domain dikecualikan",
+                                LogicalRect::new(wl_card.x + 12.0, wl_card.y + 38.0, card_w - 24.0, 18.0),
+                                pal.text_muted,
                                 TextAlign::Left,
                             );
-                            if data.profiles.len() > 1 {
-                                draw_rounded(rt, chip_r, 6.0, 1.0, pal.border);
+                        } else {
+                            let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                                a: 0.45,
+                                ..pal.border
+                            };
+                            for (idx, dom) in wl.iter().enumerate() {
+                                let ry = wl_card.y + 38.0 + (idx as f32) * 32.0;
+                                if idx > 0 {
+                                    draw_line(
+                                        rt,
+                                        wl_card.x + 12.0,
+                                        ry,
+                                        wl_card.x + card_w - 12.0,
+                                        ry,
+                                        1.0,
+                                        sep_col,
+                                    );
+                                }
+                                draw_text(
+                                    rt,
+                                    &f.ui_11,
+                                    dom,
+                                    LogicalRect::new(wl_card.x + 12.0, ry + 4.0, card_w - 84.0, 24.0),
+                                    pal.text_main,
+                                    TextAlign::Left,
+                                );
+                                let del_r = LogicalRect::new(wl_card.x + card_w - 64.0, ry + 5.0, 52.0, 22.0);
+                                draw_anchor_link(rt, f, pal, del_r, "Hapus", true, body_hover, TextAlign::Right);
                                 push_clipped_hit(
                                     &mut hits,
-                                    chip_r,
-                                    DrawerAction::MonitorCycleProfile,
+                                    del_r,
+                                    DrawerAction::AdblockRemoveWhitelist(dom.clone()),
                                     scroll_top,
                                     clip_bottom,
                                 );
                             }
+                        }
+                    }
+                    y += wl_h + 10.0;
+                    unscroll_h += wl_h + 10.0;
 
-                            let modes = [
-                                (DnsMode::System, "Sistem"),
-                                (DnsMode::Cloudflare, "Cloudflare"),
-                                (DnsMode::Google, "Google"),
-                                (DnsMode::Quad9, "Quad9"),
-                                (DnsMode::AdGuard, "AdGuard"),
-                                (DnsMode::Custom, "Custom URL"),
-                            ];
-                            let col_gap = 6.0_f32;
-                            let col_w = ((card_w - 24.0 - col_gap * 2.0) / 3.0).max(60.0);
-                            for (idx, (mode, label)) in modes.into_iter().enumerate() {
-                                let col = (idx % 3) as f32;
-                                let row = (idx / 3) as f32;
-                                let r = LogicalRect::new(
-                                    dns_card.x + 12.0 + col * (col_w + col_gap),
-                                    dns_card.y + 36.0 + row * 32.0,
-                                    col_w,
-                                    26.0,
-                                );
-                                let is_active = prof.dns_mode == mode;
-                                draw_btn(rt, f, pal, r, label, is_active, false, body_hover);
-                                let action = if mode == DnsMode::Custom {
-                                    DrawerAction::ProfileEditDnsCustom(prof.id.clone())
-                                } else {
-                                    DrawerAction::ProfileSetDnsPreset(prof.id.clone(), mode)
-                                };
-                                push_clipped_hit(&mut hits, r, action, scroll_top, clip_bottom);
-                            }
+                    // 3. Unduhan & Torrent (including Lokasi Unduhan)
+                    let h3 = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Unduhan & Torrent",
+                        None,
+                        vec![
+                            SettingGroupRow {
+                                label: "Lokasi Unduhan",
+                                tooltip_key: "set_dl_dir",
+                                tooltip: format!("Folder saat ini: {}", data.downloads_dir_display),
+                                value: dl_loc_val,
+                                badge_color: None,
+                                dropdown: DropdownKind::DownloadsDir,
+                            },
+                            SettingGroupRow {
+                                label: "Folder per Profil",
+                                tooltip_key: "set_dl_grp",
+                                tooltip: "Kelompokkan berkas unduhan ke subfolder sesuai nama profil.".into(),
+                                value: grp_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::GroupDownloads,
+                            },
+                            SettingGroupRow {
+                                label: "Unduhan Multi-Thread",
+                                tooltip_key: "set_dl_seg",
+                                tooltip: "Unduh file besar dengan beberapa koneksi paralel agar lebih cepat.".into(),
+                                value: seg_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::SegmentedDownloads,
+                            },
+                            SettingGroupRow {
+                                label: "Koneksi per File",
+                                tooltip_key: "set_dl_th",
+                                tooltip: "Jumlah thread paralel per file untuk pengunduh multi-thread.".into(),
+                                value: th_val,
+                                badge_color: None,
+                                dropdown: DropdownKind::DownloadThreads,
+                            },
+                            SettingGroupRow {
+                                label: "Engine Torrent",
+                                tooltip_key: "set_tor_en",
+                                tooltip: "Aktifkan pengunduh magnet:? dan berkas .torrent bawaan browser.".into(),
+                                value: tor_en_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::TorrentEnabled,
+                            },
+                            SettingGroupRow {
+                                label: "Stop Seed Otomatis",
+                                tooltip_key: "set_tor_stop",
+                                tooltip: "Hentikan seeding otomatis begitu unduhan torrent mencapai 100%.".into(),
+                                value: tor_stop_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::TorrentAutoStop,
+                            },
+                            SettingGroupRow {
+                                label: "Aktifkan DHT",
+                                tooltip_key: "set_tor_dht",
+                                tooltip: "Gunakan jaringan DHT untuk mencari peer (nonaktif otomatis saat SOCKS5 aktif).".into(),
+                                value: tor_dht_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::TorrentDht,
+                            },
+                            SettingGroupRow {
+                                label: "Batas Unduh Torrent",
+                                tooltip_key: "set_tor_down",
+                                tooltip: "Batasi kecepatan unduh maksimal engine torrent.".into(),
+                                value: fmt_limit(data.prefs.torrent.max_download_kbps),
+                                badge_color: None,
+                                dropdown: DropdownKind::TorrentMaxDown,
+                            },
+                            SettingGroupRow {
+                                label: "Batas Unggah Torrent",
+                                tooltip_key: "set_tor_up",
+                                tooltip: "Batasi kecepatan unggah maksimal saat proses torrent berjalan.".into(),
+                                value: fmt_limit(data.prefs.torrent.max_upload_kbps),
+                                badge_color: None,
+                                dropdown: DropdownKind::TorrentMaxUp,
+                            },
+                            SettingGroupRow {
+                                label: "Proxy Torrent",
+                                tooltip_key: "set_tor_px",
+                                tooltip: "Arahkan koneksi peer torrent melalui proxy SOCKS5 atau Direct.".into(),
+                                value: tor_px_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::TorrentProxy,
+                            },
+                        ],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += h3 + 10.0;
+                    unscroll_h += h3 + 10.0;
+
+                    // 4. Suara Universal
+                    let h4 = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Suara Universal",
+                        None,
+                        vec![
+                            SettingGroupRow {
+                                label: "Status Suara",
+                                tooltip_key: "set_snd_mute",
+                                tooltip: "Bisukan atau aktifkan seluruh output suara tab WebView2.".into(),
+                                value: sound_status_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::SoundMuted,
+                            },
+                            SettingGroupRow {
+                                label: "Volume Suara",
+                                tooltip_key: "set_snd_vol",
+                                tooltip: "Atur persentase volume suara universal untuk semua profil.".into(),
+                                value: sound_vol_val,
+                                badge_color: None,
+                                dropdown: DropdownKind::SoundVolume,
+                            },
+                        ],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += h4 + 10.0;
+                    unscroll_h += h4 + 10.0;
+
+                    // 5. Keamanan & Kunci Browser
+                    let mut sec_rows = vec![SettingGroupRow {
+                        label: "Kunci Browser",
+                        tooltip_key: "set_lock",
+                        tooltip: "Kunci akses membuka Browserin dan vault kata sandi dengan sandi utama.".into(),
+                        value: lock_status_val.into(),
+                        badge_color: None,
+                        dropdown: DropdownKind::BrowserLockAction,
+                    }];
+                    if data.lock_enabled {
+                        sec_rows.push(SettingGroupRow {
+                            label: "Kunci Otomatis",
+                            tooltip_key: "set_autolock",
+                            tooltip: "Kunci browser otomatis setelah tidak ada aktivitas selama durasi terpilih.".into(),
+                            value: auto_lock_val,
+                            badge_color: None,
+                            dropdown: DropdownKind::AutoLockMinutes,
+                        });
+                    }
+                    let sec_sub = format!("Vault Default: {}", data.vault_format_label);
+                    let h5 = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Keamanan & Kunci Browser",
+                        Some(&sec_sub),
+                        sec_rows,
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    unscroll_h += h5;
+                }
+                MonitorSubTab::Dns => {
+                    if let Some(prof) = profile_target {
+                        let dns_val = match prof.dns_mode {
+                            DnsMode::System => "Sistem",
+                            DnsMode::Cloudflare => "Cloudflare",
+                            DnsMode::Google => "Google",
+                            DnsMode::Quad9 => "Quad9",
+                            DnsMode::AdGuard => "AdGuard",
+                            DnsMode::Custom => "Custom URL",
+                        };
+                        let px_val = match prof.proxy_mode {
+                            ProxyMode::Direct => "Direct",
+                            ProxyMode::Http => "HTTP",
+                            ProxyMode::Socks5 => "SOCKS5",
+                        };
+                        let net_h = draw_setting_group_card(
+                            rt,
+                            f,
+                            pal,
+                            x,
+                            y,
+                            card_w,
+                            "Jaringan Profil",
+                            None,
+                            vec![
+                                SettingGroupRow {
+                                    label: "Profil Aktif",
+                                    tooltip_key: "net_prof",
+                                    tooltip: "Pilih profil persisten yang pengaturan DNS dan Proxy-nya ingin diatur.".into(),
+                                    value: prof.name.clone(),
+                                    badge_color: Some(&prof.color),
+                                    dropdown: DropdownKind::NetworkProfile,
+                                },
+                                SettingGroupRow {
+                                    label: "DNS (DoH)",
+                                    tooltip_key: "net_dns",
+                                    tooltip: "Atur DNS over HTTPS khusus profil ini tanpa mengubah DNS Windows.".into(),
+                                    value: dns_val.into(),
+                                    badge_color: None,
+                                    dropdown: DropdownKind::ProfileDns(prof.id.clone()),
+                                },
+                                SettingGroupRow {
+                                    label: "Proxy Profil",
+                                    tooltip_key: "net_proxy",
+                                    tooltip: "Arahkan lalu lintas WebView2, Download HTTP, dan .torrent profil ini lewat proxy.".into(),
+                                    value: px_val.into(),
+                                    badge_color: None,
+                                    dropdown: DropdownKind::ProfileProxy(prof.id.clone()),
+                                },
+                            ],
+                            scroll_top,
+                            clip_bottom,
+                            body_hover,
+                            &mut hits,
+                            &mut tooltips,
+                        );
+                        unscroll_h += net_h + 10.0;
+
+                        let info_y = y + net_h + 10.0;
+                        let info_card = LogicalRect::new(x, info_y, card_w, 86.0);
+                        if info_card.y + info_card.h >= scroll_top && info_card.y <= clip_bottom {
+                            fill_rounded(rt, info_card, 8.0, pal.surface_bg);
+                            draw_rounded(rt, info_card, 8.0, 1.0, pal.border);
 
                             let endpoint = match prof.dns_mode {
                                 DnsMode::System => "DNS: Sistem (Windows)".to_string(),
@@ -1773,130 +2521,67 @@ pub fn paint_drawer(
                                     .map(|u| format!("DoH: {u}"))
                                     .unwrap_or_else(|| "DNS: Sistem".to_string()),
                             };
+                            let px_endpoint = match prof.proxy_mode {
+                                ProxyMode::Direct => "Proxy: Direct (Tanpa proxy)".to_string(),
+                                ProxyMode::Http => format!(
+                                    "Proxy: http://{}",
+                                    prof.proxy_address.as_deref().unwrap_or("-")
+                                ),
+                                ProxyMode::Socks5 => format!(
+                                    "Proxy: socks5://{}",
+                                    prof.proxy_address.as_deref().unwrap_or("-")
+                                ),
+                            };
+                            let pending = data.pending_dns_profiles.contains(&prof.id)
+                                || data.pending_proxy_profiles.contains(&prof.id);
+                            let hint = if data.is_ephemeral {
+                                "Tab Ephemeral mengikuti jaringan sistem (Direct)"
+                            } else if pending {
+                                "Tersimpan | Aktif di tab baru atau refresh manual"
+                            } else {
+                                "Perubahan berlaku di tab baru atau refresh manual"
+                            };
                             draw_text(
                                 rt,
                                 &f.ui_11,
                                 &endpoint,
-                                LogicalRect::new(dns_card.x + 12.0, dns_card.y + 104.0, card_w - 24.0, 18.0),
+                                LogicalRect::new(info_card.x + 12.0, info_card.y + 10.0, card_w - 24.0, 18.0),
                                 pal.text_muted,
                                 TextAlign::Left,
                             );
-
-                            let pending = data.pending_dns_profiles.contains(&prof.id);
-                            let hint = if data.is_ephemeral {
-                                "Tab Ephemeral ikut OS | Klik nama ganti profil"
-                            } else if pending {
-                                "Tersimpan | Aktif di tab baru / refresh manual"
-                            } else {
-                                "Berlaku pada tab baru atau refresh manual"
-                            };
-                            draw_text(
-                                rt,
-                                &f.ui_11,
-                                hint,
-                                LogicalRect::new(dns_card.x + 12.0, dns_card.y + 126.0, card_w - 24.0, 18.0),
-                                if pending { pal.accent } else { pal.text_muted },
-                                TextAlign::Left,
-                            );
-                        } else {
-                            draw_text(
-                                rt,
-                                &f.ui_11,
-                                "Belum ada profil persisten untuk diatur.",
-                                LogicalRect::new(dns_card.x + 12.0, dns_card.y + 34.0, card_w - 24.0, 20.0),
-                                pal.text_muted,
-                                TextAlign::Left,
-                            );
-                        }
-                    }
-                    unscroll_h += dns_card.h;
-
-                    if let Some(prof) = profile_target {
-                        let proxy_y = y + dns_card.h + 10.0;
-                        let proxy_card = LogicalRect::new(x, proxy_y, card_w, 134.0);
-                        if proxy_card.y + proxy_card.h >= scroll_top && proxy_card.y <= clip_bottom {
-                            fill_rounded(rt, proxy_card, 8.0, pal.surface_bg);
-                            draw_rounded(rt, proxy_card, 8.0, 1.0, pal.border);
-                            draw_text(
-                                rt,
-                                &f.ui_12_bold,
-                                "Proxy Profil",
-                                LogicalRect::new(proxy_card.x + 12.0, proxy_card.y + 8.0, card_w - 110.0, 20.0),
-                                pal.text_main,
-                                TextAlign::Left,
-                            );
-                            let edit_px_r = LogicalRect::new(proxy_card.x + card_w - 86.0, proxy_card.y + 7.0, 74.0, 22.0);
-                            draw_btn(rt, f, pal, edit_px_r, "Ubah", false, false, body_hover);
-                            push_clipped_hit(
-                                &mut hits,
-                                edit_px_r,
-                                DrawerAction::ProfileEditProxy(prof.id.clone(), None),
-                                scroll_top,
-                                clip_bottom,
-                            );
-
-                            let px_modes = [
-                                (ProxyMode::Direct, "Direct"),
-                                (ProxyMode::Http, "HTTP"),
-                                (ProxyMode::Socks5, "SOCKS5"),
-                            ];
-                            let col_gap = 6.0_f32;
-                            let col_w = ((card_w - 24.0 - col_gap * 2.0) / 3.0).max(60.0);
-                            for (idx, (pm, label)) in px_modes.into_iter().enumerate() {
-                                let r = LogicalRect::new(
-                                    proxy_card.x + 12.0 + idx as f32 * (col_w + col_gap),
-                                    proxy_card.y + 36.0,
-                                    col_w,
-                                    26.0,
-                                );
-                                let is_active = prof.proxy_mode == pm;
-                                draw_btn(rt, f, pal, r, label, is_active, false, body_hover);
-                                let action = if pm == ProxyMode::Direct {
-                                    DrawerAction::ProfileSetProxyDirect(prof.id.clone())
-                                } else {
-                                    DrawerAction::ProfileEditProxy(prof.id.clone(), Some(pm))
-                                };
-                                push_clipped_hit(&mut hits, r, action, scroll_top, clip_bottom);
-                            }
-
-                            let px_endpoint = match prof.proxy_mode {
-                                ProxyMode::Direct => "Proxy: Direct (Tanpa proxy)".to_string(),
-                                ProxyMode::Http => format!(
-                                    "http://{}",
-                                    prof.proxy_address.as_deref().unwrap_or("-")
-                                ),
-                                ProxyMode::Socks5 => format!(
-                                    "socks5://{}",
-                                    prof.proxy_address.as_deref().unwrap_or("-")
-                                ),
-                            };
                             draw_text(
                                 rt,
                                 &f.ui_11,
                                 &px_endpoint,
-                                LogicalRect::new(proxy_card.x + 12.0, proxy_card.y + 72.0, card_w - 24.0, 18.0),
+                                LogicalRect::new(info_card.x + 12.0, info_card.y + 32.0, card_w - 24.0, 18.0),
                                 pal.text_muted,
                                 TextAlign::Left,
                             );
-
-                            let px_pending = data.pending_proxy_profiles.contains(&prof.id);
-                            let px_hint = if data.is_ephemeral {
-                                "Tab Ephemeral langsung (Direct)"
-                            } else if px_pending {
-                                "Tersimpan | Aktif di tab baru / refresh manual"
-                            } else {
-                                "Mengatur WebView2, Download HTTP, & fetch .torrent"
-                            };
                             draw_text(
                                 rt,
                                 &f.ui_11,
-                                px_hint,
-                                LogicalRect::new(proxy_card.x + 12.0, proxy_card.y + 94.0, card_w - 24.0, 18.0),
-                                if px_pending { pal.accent } else { pal.text_muted },
+                                hint,
+                                LogicalRect::new(info_card.x + 12.0, info_card.y + 56.0, card_w - 24.0, 18.0),
+                                if pending { pal.accent } else { pal.text_muted },
                                 TextAlign::Left,
                             );
                         }
-                        unscroll_h += 10.0 + proxy_card.h;
+                        unscroll_h += info_card.h;
+                    } else {
+                        let empty_card = LogicalRect::new(x, y, card_w, 64.0);
+                        if empty_card.y + empty_card.h >= scroll_top && empty_card.y <= clip_bottom {
+                            fill_rounded(rt, empty_card, 8.0, pal.surface_bg);
+                            draw_rounded(rt, empty_card, 8.0, 1.0, pal.border);
+                            draw_text(
+                                rt,
+                                &f.ui_11,
+                                "Belum ada profil persisten untuk diatur.",
+                                LogicalRect::new(empty_card.x + 12.0, empty_card.y + 20.0, card_w - 24.0, 20.0),
+                                pal.text_muted,
+                                TextAlign::Left,
+                            );
+                        }
+                        unscroll_h += empty_card.h;
                     }
                 }
                 MonitorSubTab::Passwords => {
@@ -1907,7 +2592,7 @@ pub fn paint_drawer(
                             (data.passwords.len() as f32) * 58.0
                         };
                         let never_h = if data.password_never_count > 0 { 28.0 } else { 0.0 };
-                        42.0 + list_h + never_h
+                        62.0 + list_h + never_h
                     } else {
                         64.0
                     };
@@ -1934,35 +2619,37 @@ pub fn paint_drawer(
                                 clip_bottom,
                             );
 
-                            let chip_w = (add_r.x - (vault_card.x + 102.0) - 6.0).min(126.0);
-                            if chip_w >= 54.0 {
-                                let chip_r = LogicalRect::new(add_r.x - chip_w - 6.0, vault_card.y + 7.0, chip_w, 22.0);
-                                if data.profiles.len() > 1 && body_hover.is_some_and(|(hx, hy)| chip_r.contains(hx, hy)) {
-                                    fill_rounded(rt, chip_r, 6.0, pal.hover_overlay);
-                                }
-                                let dot_col = parse_hex_color(&prof.color, pal.accent);
-                                fill_rounded(rt, LogicalRect::new(chip_r.x + 5.0, chip_r.y + 7.0, 8.0, 8.0), 4.0, dot_col);
-                                draw_text(
+                            let chip_w = (add_r.x - (vault_card.x + 102.0) - 6.0).min(134.0);
+                            if chip_w >= 64.0 {
+                                let chip_r = LogicalRect::new(add_r.x - chip_w - 6.0, vault_card.y + 6.0, chip_w, 24.0);
+                                draw_dropdown(
                                     rt,
-                                    &f.ui_11,
+                                    f,
+                                    pal,
+                                    chip_r,
                                     &prof.name,
-                                    LogicalRect::new(chip_r.x + 16.0, chip_r.y, chip_r.w - 18.0, chip_r.h),
-                                    pal.text_main,
-                                    TextAlign::Left,
+                                    Some(&prof.color),
+                                    body_hover,
                                 );
-                                if data.profiles.len() > 1 {
-                                    draw_rounded(rt, chip_r, 6.0, 1.0, pal.border);
-                                    push_clipped_hit(
-                                        &mut hits,
-                                        chip_r,
-                                        DrawerAction::MonitorCycleProfile,
-                                        scroll_top,
-                                        clip_bottom,
-                                    );
-                                }
+                                push_clipped_hit(
+                                    &mut hits,
+                                    chip_r,
+                                    DrawerAction::OpenDropdown(DropdownKind::NetworkProfile),
+                                    scroll_top,
+                                    clip_bottom,
+                                );
                             }
 
-                            let mut py_row = vault_card.y + 36.0;
+                            draw_text(
+                                rt,
+                                &f.ui_11,
+                                &format!("Enkripsi Default: {}", data.vault_format_label),
+                                LogicalRect::new(vault_card.x + 12.0, vault_card.y + 32.0, card_w - 24.0, 16.0),
+                                pal.text_muted,
+                                TextAlign::Left,
+                            );
+
+                            let mut py_row = vault_card.y + 54.0;
                             if data.passwords.is_empty() {
                                 draw_text(
                                     rt,
@@ -2107,10 +2794,388 @@ pub fn paint_drawer(
                 }
             }
         }
+        DrawerTab::DeveloperToolbox => {
+            let mut active_config_tools: Vec<DevToolId> = Vec::new();
+            if data.dev_dual_view_active {
+                active_config_tools.push(DevToolId::DualView);
+            }
+            let geom = compute_toolbox_split_geometry(
+                area.x,
+                area.w,
+                scroll_top,
+                body_bottom,
+                !active_config_tools.is_empty(),
+            );
+            out_split_y = geom.split_y;
+
+            let tools = filter_dev_tools(&data.dev_query);
+            let top_clip = geom.top_clip;
+            let top_clip_bottom = top_clip.y + top_clip.h;
+            let top_hover = hover.filter(|&(_, hy)| hy >= top_clip.y && hy <= top_clip_bottom);
+
+            unsafe {
+                rt.PushAxisAlignedClip(
+                    &top_clip.to_d2d(),
+                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+            }
+
+            let tile_rects = compute_toolbox_grid_rects(x, card_w, y, tools.len());
+            let mut top_unscroll = pad * 2.0;
+            if tools.is_empty() {
+                let empty_r = LogicalRect::new(x, y, card_w, 84.0);
+                if empty_r.y + empty_r.h >= top_clip.y && empty_r.y <= top_clip_bottom {
+                    fill_rounded(rt, empty_r, 8.0, pal.surface_bg);
+                    draw_rounded(rt, empty_r, 8.0, 1.0, pal.border);
+                    draw_icon(
+                        f,
+                        rt,
+                        IconKind::Toolbox,
+                        LogicalRect::new(empty_r.x + (card_w - 24.0) * 0.5, empty_r.y + 14.0, 24.0, 24.0),
+                        20.0,
+                        pal.text_muted,
+                    );
+                    draw_text(
+                        rt,
+                        &f.ui_12,
+                        "0 alat ditemukan",
+                        LogicalRect::new(empty_r.x + 12.0, empty_r.y + 46.0, card_w - 24.0, 20.0),
+                        pal.text_muted,
+                        TextAlign::Center,
+                    );
+                }
+                top_unscroll += 84.0;
+            } else {
+                let rows_cnt = tools.len().div_ceil(2);
+                top_unscroll += rows_cnt as f32 * 70.0 + (rows_cnt.saturating_sub(1)) as f32 * 8.0;
+                for (tool, tr) in tools.iter().zip(tile_rects.iter()) {
+                    let is_active = match tool.id {
+                        DevToolId::DualView => data.dev_dual_view_active,
+                        DevToolId::DevTools => false,
+                    };
+                    if tr.y + tr.h >= top_clip.y && tr.y <= top_clip_bottom {
+                        let hovered = top_hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
+                        let bg = if hovered { pal.hover_overlay } else { pal.surface_bg };
+                        let brd = if is_active { pal.accent } else { pal.border };
+                        fill_rounded(rt, *tr, 8.0, bg);
+                        draw_rounded(rt, *tr, 8.0, if is_active { 1.4 } else { 1.0 }, brd);
+
+                        let ico = match tool.id {
+                            DevToolId::DualView => IconKind::ResponsiveSplit,
+                            DevToolId::DevTools => IconKind::Code,
+                        };
+                        let ico_col = if is_active { pal.accent } else { pal.text_main };
+                        draw_icon(
+                            f,
+                            rt,
+                            ico,
+                            LogicalRect::new(tr.x + 10.0, tr.y + 9.0, 20.0, 20.0),
+                            16.0,
+                            ico_col,
+                        );
+
+                        let status_lbl = if is_active { "Aktif" } else { "Siap" };
+                        let st_w = if is_active { 40.0 } else { 36.0 };
+                        let st_r = LogicalRect::new(tr.x + tr.w - st_w - 8.0, tr.y + 10.0, st_w, 17.0);
+                        let st_bg = if is_active { pal.accent } else { pal.omnibox_bg };
+                        let st_fg = if is_active { contrast_fg(pal.accent) } else { pal.text_muted };
+                        fill_rounded(rt, st_r, 6.0, st_bg);
+                        if !is_active {
+                            draw_rounded(rt, st_r, 6.0, 1.0, pal.border);
+                        }
+                        draw_text(rt, &f.ui_10_bold, status_lbl, st_r, st_fg, TextAlign::Center);
+
+                        draw_text(
+                            rt,
+                            &f.ui_12_bold,
+                            tool.title,
+                            LogicalRect::new(tr.x + 10.0, tr.y + 33.0, tr.w - 18.0, 18.0),
+                            pal.text_main,
+                            TextAlign::Left,
+                        );
+                        draw_text(
+                            rt,
+                            &f.ui_11,
+                            tool.summary,
+                            LogicalRect::new(tr.x + 10.0, tr.y + 50.0, tr.w - 18.0, 15.0),
+                            pal.text_muted,
+                            TextAlign::Left,
+                        );
+                    }
+                    push_clipped_hit(
+                        &mut hits,
+                        *tr,
+                        DrawerAction::DevToggleTool(tool.id),
+                        top_clip.y,
+                        top_clip_bottom,
+                    );
+                }
+            }
+
+            let top_max = (top_unscroll - top_clip.h).max(0.0);
+            if top_max > 0.5 && top_clip.h > 20.0 && geom.split_y.is_some() {
+                let track_h = top_clip.h - 8.0;
+                let thumb_h = ((top_clip.h / top_unscroll) * track_h).clamp(24.0, track_h);
+                let thumb_y = top_clip.y + 4.0 + (scroll_y.clamp(0.0, top_max) / top_max) * (track_h - thumb_h);
+                fill_rounded(
+                    rt,
+                    LogicalRect::new(area.x + area.w - 6.0, thumb_y, 3.5, thumb_h),
+                    1.75,
+                    pal.border,
+                );
+            }
+
+            unsafe {
+                rt.PopAxisAlignedClip();
+            }
+
+            if let (Some(split_y), Some(bot_hdr), Some(bot_tab_r), Some(bot_clip)) =
+                (geom.split_y, geom.bot_header, geom.bot_tab_strip, geom.bot_clip)
+            {
+                top_max_scroll_override = Some(top_max);
+                unscroll_h = 0.0;
+
+                draw_line(rt, area.x + 1.0, split_y, area.x + area.w, split_y, 1.0, pal.border);
+                fill_rect(rt, bot_hdr, pal.surface_bg);
+                draw_text(
+                    rt,
+                    &f.ui_12_bold,
+                    "Konfigurasi Space",
+                    LogicalRect::new(bot_hdr.x + 12.0, bot_hdr.y, bot_hdr.w - 24.0, bot_hdr.h),
+                    pal.text_muted,
+                    TextAlign::Left,
+                );
+                draw_line(
+                    rt,
+                    area.x + 1.0,
+                    bot_hdr.y + bot_hdr.h,
+                    area.x + area.w,
+                    bot_hdr.y + bot_hdr.h,
+                    1.0,
+                    pal.border,
+                );
+
+                // Horizontal configuration tabs matching Unduhan subtab style
+                let tab_rects = compute_subtab_rects_dyn(
+                    bot_tab_r.x,
+                    bot_tab_r.w,
+                    bot_tab_r.y,
+                    bot_tab_r.h,
+                    active_config_tools.len(),
+                );
+                fill_rect(
+                    rt,
+                    LogicalRect::new(bot_tab_r.x + 1.0, bot_tab_r.y, (bot_tab_r.w - 1.0).max(1.0), bot_tab_r.h),
+                    pal.surface_bg,
+                );
+                let tab_hover = hover.filter(|&(_, hy)| hy >= bot_tab_r.y && hy <= bot_tab_r.y + bot_tab_r.h);
+                let selected_tool = if active_config_tools.contains(&data.dev_active_config_tab) {
+                    data.dev_active_config_tab
+                } else {
+                    active_config_tools[0]
+                };
+                let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    a: 0.35,
+                    ..pal.text_muted
+                };
+                for (idx, (tid, tr)) in active_config_tools.iter().zip(tab_rects.iter()).enumerate() {
+                    let active = *tid == selected_tool;
+                    let hovered = tab_hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
+                    if active {
+                        fill_rect(rt, *tr, pal.panel_bg);
+                        fill_rect(rt, LogicalRect::new(tr.x, bot_tab_r.y, tr.w, 2.5), pal.accent);
+                        if idx > 0 {
+                            draw_line(rt, tr.x + 0.5, bot_tab_r.y, tr.x + 0.5, bot_tab_r.y + bot_tab_r.h, 1.0, pal.border);
+                        }
+                        if idx + 1 < tab_rects.len() {
+                            draw_line(rt, tr.x + tr.w - 0.5, bot_tab_r.y, tr.x + tr.w - 0.5, bot_tab_r.y + bot_tab_r.h, 1.0, pal.border);
+                        }
+                    } else {
+                        if hovered {
+                            fill_rect(rt, LogicalRect::new(tr.x, bot_tab_r.y, tr.w, bot_tab_r.h - 1.0), pal.hover_overlay);
+                        }
+                        draw_line(rt, tr.x, bot_tab_r.y + bot_tab_r.h - 0.5, tr.x + tr.w, bot_tab_r.y + bot_tab_r.h - 0.5, 1.0, pal.border);
+                        if idx + 1 < tab_rects.len() && active_config_tools[idx + 1] != selected_tool {
+                            draw_line(rt, tr.x + tr.w - 0.5, bot_tab_r.y + 8.0, tr.x + tr.w - 0.5, bot_tab_r.y + bot_tab_r.h - 8.0, 1.0, sep_col);
+                        }
+                    }
+                    let lbl = match tid {
+                        DevToolId::DualView => "Dual-View",
+                        DevToolId::DevTools => "DevTools",
+                    };
+                    draw_text(
+                        rt,
+                        if active { &f.ui_12_bold } else { &f.ui_12 },
+                        lbl,
+                        *tr,
+                        if active { pal.text_main } else { pal.text_muted },
+                        TextAlign::Center,
+                    );
+                    hits.push(DrawerHit {
+                        rect: *tr,
+                        action: DrawerAction::DevSelectConfigTab(*tid),
+                    });
+                }
+
+                // Bottom pane clipped scrollable config body
+                let bot_clip_bottom = bot_clip.y + bot_clip.h;
+                let bot_hover = hover.filter(|&(_, hy)| hy >= bot_clip.y && hy <= bot_clip_bottom);
+                unsafe {
+                    rt.PushAxisAlignedClip(
+                        &bot_clip.to_d2d(),
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                }
+
+                let mut by = bot_clip.y + pad - scroll_bottom_y.max(0.0);
+                let mut bot_unscroll = pad * 2.0;
+
+                if selected_tool == DevToolId::DualView {
+                    let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                        a: 0.45,
+                        ..pal.border
+                    };
+                    let desk_lbl = format!(
+                        "{} - {}%",
+                        data.dev_split_config.desktop_preset.label(),
+                        data.dev_desktop_zoom_pct
+                    );
+                    let vp_h = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        by,
+                        card_w,
+                        "Preset Viewport",
+                        None,
+                        vec![
+                            SettingGroupRow {
+                                label: "Desktop",
+                                tooltip_key: "dv_desktop",
+                                tooltip: "Pilih lebar target viewport Desktop untuk simulasi responsif.".into(),
+                                value: desk_lbl,
+                                badge_color: None,
+                                dropdown: DropdownKind::DualViewDesktopPreset,
+                            },
+                            SettingGroupRow {
+                                label: "Mobile",
+                                tooltip_key: "dv_mobile",
+                                tooltip: "Pilih lebar perangkat Mobile untuk simulasi responsif.".into(),
+                                value: data.dev_split_config.mobile_preset.label().into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::DualViewMobilePreset,
+                            },
+                        ],
+                        bot_clip.y,
+                        bot_clip_bottom,
+                        bot_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    by += vp_h + 10.0;
+                    bot_unscroll += vp_h + 10.0;
+
+                    // Card 2: Sinkronisasi & Emulasi
+                    let sync_items = [
+                        ("Mobile UA", data.dev_split_config.mobile_ua, DrawerAction::DevSplitToggleMobileUa, "Gunakan User-Agent Android mobile pada pane Mobile."),
+                        ("Sync Scroll", data.dev_split_config.sync_scroll, DrawerAction::DevSplitToggleSyncScroll, "Gulir halaman bersamaan di pane Desktop dan Mobile."),
+                        ("Sync Input", data.dev_split_config.sync_input, DrawerAction::DevSplitToggleSyncInput, "Sinkronkan ketikan input antar pane."),
+                        ("Sync Click", data.dev_split_config.sync_click, DrawerAction::DevSplitToggleSyncClick, "Tiru klik antar pane (berisiko double POST pada tombol aksi)."),
+                    ];
+                    let sync_card_h = 34.0 + sync_items.len() as f32 * 32.0 + 4.0;
+                    let sync_card = LogicalRect::new(x, by, card_w, sync_card_h);
+                    if sync_card.y + sync_card.h >= bot_clip.y && sync_card.y <= bot_clip_bottom {
+                        fill_rounded(rt, sync_card, 8.0, pal.surface_bg);
+                        draw_rounded(rt, sync_card, 8.0, 1.0, pal.border);
+                        draw_text(
+                            rt,
+                            &f.ui_12_bold,
+                            "Sinkronisasi & Emulasi",
+                            LogicalRect::new(sync_card.x + 12.0, sync_card.y + 8.0, card_w - 24.0, 18.0),
+                            pal.text_main,
+                            TextAlign::Left,
+                        );
+                        for (idx, (lbl, checked, act, tip)) in sync_items.into_iter().enumerate() {
+                            let ry = sync_card.y + 34.0 + idx as f32 * 32.0;
+                            if idx > 0 {
+                                draw_line(rt, sync_card.x + 12.0, ry, sync_card.x + card_w - 12.0, ry, 1.0, sep_col);
+                            }
+                            let row_r = LogicalRect::new(sync_card.x + 8.0, ry + 2.0, card_w - 16.0, 28.0);
+                            if bot_hover.is_some_and(|(hx, hy)| row_r.contains(hx, hy)) {
+                                fill_rounded(rt, row_r, 6.0, pal.hover_overlay);
+                            }
+                            let lbl_r = LogicalRect::new(sync_card.x + 14.0, ry + 4.0, card_w - 56.0, 24.0);
+                            draw_text(rt, &f.ui_11, lbl, lbl_r, pal.text_main, TextAlign::Left);
+                            let tip_key = match idx {
+                                0 => "dv_ua",
+                                1 => "dv_scroll",
+                                2 => "dv_input",
+                                _ => "dv_click",
+                            };
+                            push_clipped_tooltip(&mut tooltips, lbl_r, tip_key, tip.into(), bot_clip.y, bot_clip_bottom);
+
+                            let chk_r = LogicalRect::new(sync_card.x + card_w - 30.0, ry + 8.0, 16.0, 16.0);
+                            if checked {
+                                fill_rounded(rt, chk_r, 4.0, pal.accent);
+                                draw_icon(f, rt, IconKind::Check, chk_r, 11.0, contrast_fg(pal.accent));
+                            } else {
+                                fill_rounded(rt, chk_r, 4.0, pal.omnibox_bg);
+                                draw_rounded(rt, chk_r, 4.0, 1.0, pal.border);
+                            }
+                            push_clipped_hit(&mut hits, row_r, act, bot_clip.y, bot_clip_bottom);
+                        }
+                    }
+                    by += sync_card_h + 10.0;
+                    bot_unscroll += sync_card_h + 10.0;
+
+                    // Actions Row: Buka DevTools + Matikan
+                    let act_h = 32.0_f32;
+                    let half_w = ((card_w - 8.0) * 0.5).max(80.0);
+                    let dt_r = LogicalRect::new(x, by, half_w, act_h);
+                    let off_r = LogicalRect::new(x + half_w + 8.0, by, card_w - half_w - 8.0, act_h);
+                    if by + act_h >= bot_clip.y && by <= bot_clip_bottom {
+                        if data.dev_can_devtools {
+                            draw_btn(rt, f, pal, dt_r, "Buka DevTools", false, false, bot_hover);
+                            push_clipped_hit(&mut hits, dt_r, DrawerAction::DevOpenDevTools, bot_clip.y, bot_clip_bottom);
+                        } else {
+                            draw_disabled_btn(rt, f, pal, dt_r, "Buka DevTools");
+                        }
+                        draw_btn(rt, f, pal, off_r, "Matikan", false, true, bot_hover);
+                        push_clipped_hit(
+                            &mut hits,
+                            off_r,
+                            DrawerAction::DevToggleTool(DevToolId::DualView),
+                            bot_clip.y,
+                            bot_clip_bottom,
+                        );
+                    }
+                    bot_unscroll += act_h;
+                }
+
+                bottom_max_scroll = (bot_unscroll - bot_clip.h).max(0.0);
+                if bottom_max_scroll > 0.5 && bot_clip.h > 20.0 {
+                    let track_h = bot_clip.h - 8.0;
+                    let thumb_h = ((bot_clip.h / bot_unscroll) * track_h).clamp(24.0, track_h);
+                    let thumb_y = bot_clip.y + 4.0 + (scroll_bottom_y.clamp(0.0, bottom_max_scroll) / bottom_max_scroll) * (track_h - thumb_h);
+                    fill_rounded(
+                        rt,
+                        LogicalRect::new(area.x + area.w - 6.0, thumb_y, 3.5, thumb_h),
+                        1.75,
+                        pal.border,
+                    );
+                }
+                unsafe {
+                    rt.PopAxisAlignedClip();
+                }
+            } else {
+                unscroll_h = top_unscroll;
+            }
+        }
     }
 
-    let max_scroll = (unscroll_h - body_h).max(0.0);
-    if max_scroll > 0.5 && body_h > 20.0 {
+    let max_scroll = top_max_scroll_override.unwrap_or_else(|| (unscroll_h - body_h).max(0.0));
+    if top_max_scroll_override.is_none() && max_scroll > 0.5 && body_h > 20.0 {
         let track_h = body_h - 8.0;
         let thumb_h = ((body_h / unscroll_h) * track_h).clamp(24.0, track_h);
         let thumb_y = scroll_top + 4.0 + (scroll_y.clamp(0.0, max_scroll) / max_scroll) * (track_h - thumb_h);
@@ -2166,7 +3231,13 @@ pub fn paint_drawer(
     );
 
     let _ = Language::Id;
-    DrawerPaintOutput { hits, max_scroll }
+    DrawerPaintOutput {
+        hits,
+        tooltips,
+        max_scroll,
+        bottom_max_scroll,
+        split_y: out_split_y,
+    }
 }
 
 #[cfg(test)]
@@ -2308,7 +3379,7 @@ mod tests {
         push_clipped_hit(
             &mut hits,
             LogicalRect::new(10.0, 10.0, 50.0, 20.0),
-            DrawerAction::CycleTheme,
+            DrawerAction::Close,
             44.0,
             400.0,
         );
@@ -2317,12 +3388,73 @@ mod tests {
         push_clipped_hit(
             &mut hits,
             LogicalRect::new(10.0, 36.0, 50.0, 24.0),
-            DrawerAction::CycleTheme,
+            DrawerAction::Close,
             44.0,
             400.0,
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rect.y, 44.0);
         assert_eq!(hits[0].rect.h, 16.0);
+    }
+
+    #[test]
+    fn push_clipped_tooltip_clips_and_compact_folder_formats_cleanly() {
+        let mut tips = Vec::new();
+        super::push_clipped_tooltip(
+            &mut tips,
+            LogicalRect::new(12.0, 20.0, 140.0, 24.0),
+            "out",
+            "hidden".into(),
+            50.0,
+            400.0,
+        );
+        assert!(tips.is_empty());
+
+        super::push_clipped_tooltip(
+            &mut tips,
+            LogicalRect::new(12.0, 40.0, 140.0, 24.0),
+            "set_theme",
+            "Tema".into(),
+            50.0,
+            400.0,
+        );
+        assert_eq!(tips.len(), 1);
+        assert_eq!(tips[0].rect.y, 50.0);
+        assert_eq!(tips[0].rect.h, 14.0);
+
+        assert_eq!(super::compact_folder_label("C:\\Users\\QA\\Downloads"), "Downloads");
+        assert_eq!(super::compact_folder_label("  "), "Bawaan OS");
+    }
+
+    #[test]
+    fn computes_toolbox_full_and_split_vertical_geometry_within_bounds() {
+        let full = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, false);
+        assert_eq!(full.split_y, None);
+        assert!(full.bot_clip.is_none());
+        assert_eq!(full.top_clip.y, 94.0);
+        assert_eq!(full.top_clip.h, 626.0);
+
+        let split = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, true);
+        let sy = split.split_y.expect("split divider expected");
+        let hdr = split.bot_header.expect("bottom header expected");
+        let tabs = split.bot_tab_strip.expect("bottom tab strip expected");
+        let bot = split.bot_clip.expect("bottom content expected");
+        assert!((split.top_clip.y + split.top_clip.h - sy).abs() < 0.01);
+        assert!(sy < hdr.y && hdr.y + hdr.h <= tabs.y + 0.01);
+        assert!((tabs.y + tabs.h - bot.y).abs() < 0.01);
+        assert!((bot.y + bot.h - 720.0).abs() < 0.01);
+
+        let tiles = super::compute_toolbox_grid_rects(12.0, 362.0, 106.0, 2);
+        assert_eq!(tiles.len(), 2);
+        assert!(tiles[0].x + tiles[0].w <= tiles[1].x);
+        assert!(tiles[1].x + tiles[1].w <= 390.0);
+
+        let dyn_tabs = super::compute_subtab_rects_dyn(tabs.x, tabs.w, tabs.y, tabs.h, 3);
+        assert_eq!(dyn_tabs.len(), 3);
+        assert!((dyn_tabs[0].x + dyn_tabs[0].w - dyn_tabs[1].x).abs() < 0.01);
+        assert!((dyn_tabs[1].x + dyn_tabs[1].w - dyn_tabs[2].x).abs() < 0.01);
+        assert!((dyn_tabs[2].x + dyn_tabs[2].w - 390.0).abs() < 0.01);
+
+        assert_eq!(clamp_drawer_scroll(120.0, 240.0, 180.0), 60.0);
     }
 }

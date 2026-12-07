@@ -37,6 +37,7 @@ pub enum IconKind {
     Layers,
     Moon,
     Volume,
+    VolumeMute,
     Pin,
     Update,
     Minimize,
@@ -45,6 +46,9 @@ pub enum IconKind {
     Globe,
     MoreVert,
     ResponsiveSplit,
+    Toolbox,
+    ShieldCheck,
+    ShieldOff,
     Check,
 }
 
@@ -116,6 +120,9 @@ fn shapes_for(kind: IconKind) -> &'static [SvgShape] {
         IconKind::Volume => &[Path(
             "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728",
         )],
+        IconKind::VolumeMute => &[Path(
+            "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M22 9l-6 6 M16 9l6 6",
+        )],
         IconKind::Pin => &[Path(
             "M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
         )],
@@ -139,6 +146,16 @@ fn shapes_for(kind: IconKind) -> &'static [SvgShape] {
             Path("M5.5 17.5h5.5 M8.25 13.5v4 M18.75 16h1"),
             Rect { x: 16.5, y: 6.0, w: 5.5, h: 12.0, rx: 1.2 },
         ],
+        IconKind::Toolbox => &[
+            Rect { x: 3.0, y: 7.0, w: 18.0, h: 13.0, rx: 2.0 },
+            Path("M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2 M3 12h18 M9 12v2 M15 12v2"),
+        ],
+        IconKind::ShieldCheck => &[Path(
+            "M12 22 c4 -2 8 -5.5 8 -10 V5 l-8 -3 l-8 3 v7 c0 4.5 4 8 8 10 M9 12 l2 2 l4 -4",
+        )],
+        IconKind::ShieldOff => &[Path(
+            "M12 22 c4 -2 8 -5.5 8 -10 V5 l-8 -3 l-8 3 v7 c0 4.5 4 8 8 10 M9.5 9.5 l5 5 M14.5 9.5 l-5 5",
+        )],
         IconKind::Check => &[Path("M5 12.5l4.5 4.5L19 7")],
     }
 }
@@ -295,6 +312,7 @@ fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
     let mut cmd = b' ';
     let mut cur = (0.0_f32, 0.0_f32);
     let mut sub_start = (0.0_f32, 0.0_f32);
+    let mut last_cubic_ctrl: Option<(f32, f32)> = None;
     let mut ops = Vec::new();
 
     loop {
@@ -330,6 +348,7 @@ fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
                 };
                 cur = abs(x, y, cur);
                 sub_start = cur;
+                last_cubic_ctrl = None;
                 ops.push(SvgOp::MoveTo(cur.0, cur.1));
                 // Subsequent coordinate pairs after M/m are implicit L/l in SVG spec
                 cmd = if rel { b'l' } else { b'L' };
@@ -339,16 +358,19 @@ fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
                     break;
                 };
                 cur = abs(x, y, cur);
+                last_cubic_ctrl = None;
                 ops.push(SvgOp::LineTo(cur.0, cur.1));
             }
             b'H' | b'h' => {
                 let Some(x) = next_number(b, &mut i) else { break };
                 cur.0 = if rel { cur.0 + x } else { x };
+                last_cubic_ctrl = None;
                 ops.push(SvgOp::LineTo(cur.0, cur.1));
             }
             b'V' | b'v' => {
                 let Some(y) = next_number(b, &mut i) else { break };
                 cur.1 = if rel { cur.1 + y } else { y };
+                last_cubic_ctrl = None;
                 ops.push(SvgOp::LineTo(cur.0, cur.1));
             }
             b'C' | b'c' => {
@@ -365,6 +387,25 @@ fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
                 let c1 = abs(x1, y1, cur);
                 let c2 = abs(x2, y2, cur);
                 cur = abs(x, y, cur);
+                last_cubic_ctrl = Some(c2);
+                ops.push(SvgOp::CubicTo(c1.0, c1.1, c2.0, c2.1, cur.0, cur.1));
+            }
+            b'S' | b's' => {
+                let (Some(x2), Some(y2), Some(x), Some(y)) = (
+                    next_number(b, &mut i),
+                    next_number(b, &mut i),
+                    next_number(b, &mut i),
+                    next_number(b, &mut i),
+                ) else {
+                    break;
+                };
+                let c1 = match last_cubic_ctrl {
+                    Some((lx, ly)) => (2.0 * cur.0 - lx, 2.0 * cur.1 - ly),
+                    None => cur,
+                };
+                let c2 = abs(x2, y2, cur);
+                cur = abs(x, y, cur);
+                last_cubic_ctrl = Some(c2);
                 ops.push(SvgOp::CubicTo(c1.0, c1.1, c2.0, c2.1, cur.0, cur.1));
             }
             b'A' | b'a' => {
@@ -380,6 +421,7 @@ fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
                     break;
                 };
                 cur = abs(x, y, cur);
+                last_cubic_ctrl = None;
                 ops.push(SvgOp::ArcTo {
                     rx,
                     ry,
@@ -511,6 +553,7 @@ mod tests {
             IconKind::Layers,
             IconKind::Moon,
             IconKind::Volume,
+            IconKind::VolumeMute,
             IconKind::Pin,
             IconKind::Update,
             IconKind::Minimize,
@@ -519,6 +562,9 @@ mod tests {
             IconKind::Globe,
             IconKind::MoreVert,
             IconKind::ResponsiveSplit,
+            IconKind::Toolbox,
+            IconKind::ShieldCheck,
+            IconKind::ShieldOff,
             IconKind::Check,
         ];
         for kind in all {
@@ -529,6 +575,10 @@ mod tests {
                     assert!(
                         matches!(ops[0], SvgOp::MoveTo(_, _)),
                         "path for {kind:?} must start with MoveTo"
+                    );
+                    assert!(
+                        ops.iter().any(|op| !matches!(op, SvgOp::MoveTo(_, _))),
+                        "path for {kind:?} must contain at least one draw command"
                     );
                 }
             }

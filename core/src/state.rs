@@ -46,6 +46,79 @@ impl Default for Language {
     }
 }
 
+/// Application operating mode separating daily multi-role browsing from developer/QA tooling.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AppMode {
+    #[default]
+    Casual,
+    Developer,
+}
+
+/// Features gated to Developer mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevFeature {
+    DeveloperToolbox,
+    DualView,
+    DevTools,
+}
+
+/// Registered tool identifiers displayed in Developer Toolbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevToolId {
+    DualView,
+    DevTools,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevToolDescriptor {
+    pub id: DevToolId,
+    pub title: &'static str,
+    pub tab_label: &'static str,
+    pub summary: &'static str,
+    pub has_config_space: bool,
+}
+
+pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 2] = [
+    DevToolDescriptor {
+        id: DevToolId::DualView,
+        title: "Dual-View",
+        tab_label: "Dual-View",
+        summary: "Split layar Desktop & Mobile responsif",
+        has_config_space: true,
+    },
+    DevToolDescriptor {
+        id: DevToolId::DevTools,
+        title: "DevTools",
+        tab_label: "DevTools",
+        summary: "Inspektor DOM, Console & Network tab aktif",
+        has_config_space: false,
+    },
+];
+
+pub fn feature_allowed_in_mode(mode: AppMode, _feature: DevFeature) -> bool {
+    mode == AppMode::Developer
+}
+
+pub fn filter_dev_tools(query: &str) -> Vec<DevToolDescriptor> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return DEV_TOOL_CATALOG.to_vec();
+    }
+    DEV_TOOL_CATALOG
+        .iter()
+        .copied()
+        .filter(|tool| {
+            tool.title.to_ascii_lowercase().contains(&q)
+                || tool.tab_label.to_ascii_lowercase().contains(&q)
+                || tool.summary.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -64,6 +137,10 @@ fn default_download_threads() -> u8 {
 
 fn default_one_u8() -> u8 {
     1
+}
+
+fn default_sound_volume() -> u8 {
+    100
 }
 
 /// Configurable preferences for the lazy-initialized built-in BitTorrent engine.
@@ -150,6 +227,16 @@ pub struct AppPreferences {
     pub download_threads: u8,
     #[serde(default)]
     pub torrent: TorrentPreferences,
+    #[serde(default = "default_sound_volume")]
+    pub sound_volume: u8,
+    #[serde(default)]
+    pub sound_muted: bool,
+    #[serde(default)]
+    pub auto_lock_minutes: u32,
+    #[serde(default)]
+    pub app_mode: AppMode,
+    #[serde(default)]
+    pub adblock: crate::adblock::AdblockPreferences,
 }
 
 impl Default for AppPreferences {
@@ -169,6 +256,11 @@ impl Default for AppPreferences {
             segmented_downloads_enabled: true,
             download_threads: 4,
             torrent: TorrentPreferences::default(),
+            sound_volume: 100,
+            sound_muted: false,
+            auto_lock_minutes: 0,
+            app_mode: AppMode::Casual,
+            adblock: crate::adblock::AdblockPreferences::default(),
         }
     }
 }
@@ -219,6 +311,27 @@ impl AppPreferences {
             _ => 1,
         };
         self.download_threads
+    }
+
+    pub fn set_sound_volume(&mut self, volume: u8) -> u8 {
+        self.sound_volume = volume.min(100);
+        self.sound_volume
+    }
+
+    pub fn effective_audio_state(&self) -> (u8, bool) {
+        let vol = self.sound_volume.min(100);
+        (vol, self.sound_muted || vol == 0)
+    }
+
+    pub fn cycle_auto_lock_minutes(&mut self) -> u32 {
+        self.auto_lock_minutes = match self.auto_lock_minutes {
+            0 => 5,
+            5 => 15,
+            15 => 30,
+            30 => 60,
+            _ => 0,
+        };
+        self.auto_lock_minutes
     }
 }
 
@@ -366,8 +479,10 @@ pub struct CoreContext {
     pub preferences: Mutex<AppPreferences>,
     pub history: crate::history::HistoryManager,
     pub passwords: crate::passwords::PasswordVaultManager,
+    pub lock: crate::security::BrowserLockManager,
     pub downloads: crate::downloads::DownloadManager,
     pub torrents: crate::torrent::TorrentManager,
+    pub adblock: crate::adblock::AdblockManager,
 }
 
 impl CoreContext {
@@ -385,6 +500,9 @@ impl CoreContext {
         let passwords = crate::passwords::PasswordVaultManager::new(
             profiles_store_path.with_file_name("passwords"),
         );
+        let lock = crate::security::BrowserLockManager::new(
+            profiles_store_path.with_file_name("lock.json"),
+        );
         let downloads = crate::downloads::DownloadManager::new(
             profiles_store_path.with_file_name("downloads.json"),
         );
@@ -392,6 +510,9 @@ impl CoreContext {
             profiles_store_path.with_file_name("torrents.json"),
         );
         torrents.apply_preferences(loaded_prefs.torrent.clone());
+        let adblock = crate::adblock::AdblockManager::new(Some(
+            profiles_store_path.with_file_name("adblock_engine.dat"),
+        ));
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -411,8 +532,10 @@ impl CoreContext {
             preferences: Mutex::new(loaded_prefs),
             history,
             passwords,
+            lock,
             downloads,
             torrents,
+            adblock,
         }
     }
 
@@ -513,11 +636,32 @@ mod tests {
             segmented_downloads_enabled: true,
             download_threads: 8,
             torrent: TorrentPreferences::default(),
+            sound_volume: 65,
+            sound_muted: true,
+            auto_lock_minutes: 15,
+            app_mode: AppMode::Developer,
+            adblock: crate::adblock::AdblockPreferences {
+                enabled: false,
+                cosmetic_enabled: false,
+                whitelist: vec!["example.com".to_string()],
+            },
         };
         save_preferences(&path, &updated).unwrap();
         assert_eq!(load_preferences(&path), updated);
+        assert!(AppPreferences::default().adblock.enabled);
+        assert!(AppPreferences::default().adblock.cosmetic_enabled);
         assert!(!AppPreferences::default().group_downloads_by_profile);
         assert_eq!(AppPreferences::default().downloads_dir, None);
+        assert_eq!(AppPreferences::default().sound_volume, 100);
+        assert!(!AppPreferences::default().sound_muted);
+        assert_eq!(AppPreferences::default().auto_lock_minutes, 0);
+        assert_eq!(AppPreferences::default().app_mode, AppMode::Casual);
+
+        // Backward-compatibility: legacy preferences.json without appMode defaults to Casual
+        std::fs::write(&path, r#"{"theme":"dark","language":"id"}"#).unwrap();
+        let legacy = load_preferences(&path);
+        assert_eq!(legacy.theme, ThemeMode::Dark);
+        assert_eq!(legacy.app_mode, AppMode::Casual);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -546,6 +690,21 @@ mod tests {
         assert_eq!(p.cycle_history_retention_days(), 0);
         assert_eq!(p.cycle_history_retention_days(), 7);
         assert_eq!(p.cycle_history_retention_days(), 30);
+
+        assert_eq!(p.set_sound_volume(150), 100);
+        assert_eq!(p.set_sound_volume(0), 0);
+        assert_eq!(p.effective_audio_state(), (0, true));
+        p.set_sound_volume(40);
+        assert_eq!(p.effective_audio_state(), (40, false));
+        p.sound_muted = true;
+        assert_eq!(p.effective_audio_state(), (40, true));
+
+        assert_eq!(p.auto_lock_minutes, 0);
+        assert_eq!(p.cycle_auto_lock_minutes(), 5);
+        assert_eq!(p.cycle_auto_lock_minutes(), 15);
+        assert_eq!(p.cycle_auto_lock_minutes(), 30);
+        assert_eq!(p.cycle_auto_lock_minutes(), 60);
+        assert_eq!(p.cycle_auto_lock_minutes(), 0);
     }
 
     #[test]
@@ -595,6 +754,25 @@ mod tests {
 
         let no_url = vec!["C:\\RoleTab\\roletab.exe".to_string(), "not-a-url".to_string()];
         assert_eq!(extract_cli_url(&no_url), None);
+    }
+
+    #[test]
+    fn filters_dev_tools_and_gates_features_by_app_mode() {
+        assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::DeveloperToolbox));
+        assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::DualView));
+        assert!(!feature_allowed_in_mode(AppMode::Casual, DevFeature::DevTools));
+        assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::DeveloperToolbox));
+        assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::DualView));
+        assert!(feature_allowed_in_mode(AppMode::Developer, DevFeature::DevTools));
+
+        assert_eq!(filter_dev_tools("").len(), DEV_TOOL_CATALOG.len());
+        let dv = filter_dev_tools("dual");
+        assert_eq!(dv.len(), 1);
+        assert_eq!(dv[0].id, DevToolId::DualView);
+        let dt = filter_dev_tools("INSPEKTOR");
+        assert_eq!(dt.len(), 1);
+        assert_eq!(dt[0].id, DevToolId::DevTools);
+        assert!(filter_dev_tools("tidak-ada-tool-ini").is_empty());
     }
 }
 

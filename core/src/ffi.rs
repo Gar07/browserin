@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::adblock::{add_whitelist, remove_whitelist, toggle_site_whitelist};
 use crate::downloads::{resolve_download_target_dir, resolve_unique_download_path};
 use crate::history::ClearRange;
 use crate::omnibox::{build_suggestions, normalize_address_input};
@@ -26,8 +27,9 @@ use crate::profile::{
 use crate::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
 use crate::runtime_check::{validate_webview2_version, MIN_WEBVIEW2_MAJOR};
 use crate::state::{
-    compute_dedup_memory_mb, compute_idle_sleep_candidates, save_preferences, AppPreferences,
-    CoreContext, DownloadEntry, TabEntry,
+    compute_dedup_memory_mb, compute_idle_sleep_candidates, feature_allowed_in_mode,
+    filter_dev_tools, save_preferences, AppMode, AppPreferences, CoreContext, DevFeature,
+    DownloadEntry, TabEntry,
 };
 use crate::updater::evaluate_github_release;
 use crate::workspace::{
@@ -426,6 +428,9 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({ "targetPath": full.display().to_string() }))
         }
         "password_list" => {
+            if core.lock.is_locked() {
+                return Err("Browser sedang terkunci.".to_string());
+            }
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let entries = match payload["origin"].as_str().filter(|s| !s.trim().is_empty()) {
                 Some(orig) => core.passwords.list_for_origin(pid, orig),
@@ -434,9 +439,13 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({
                 "entries": entries,
                 "neverCount": core.passwords.never_count(pid),
+                "vaultFormat": core.passwords.vault_format_label(),
             }))
         }
         "password_should_prompt" => {
+            if core.lock.is_locked() {
+                return Ok(json!({ "shouldPrompt": false, "origin": Value::Null }));
+            }
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
             let origin = payload["origin"].as_str().unwrap_or_default();
@@ -455,6 +464,9 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({ "shouldPrompt": norm.is_some(), "origin": norm }))
         }
         "password_upsert" => {
+            if core.lock.is_locked() {
+                return Err("Browser sedang terkunci.".to_string());
+            }
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let origin = payload["origin"].as_str().unwrap_or_default();
             let user = payload["username"].as_str().unwrap_or_default();
@@ -464,21 +476,202 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(serde_json::to_value(entry).map_err(|e| e.to_string())?)
         }
         "password_delete" => {
+            if core.lock.is_locked() {
+                return Err("Browser sedang terkunci.".to_string());
+            }
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let id = payload["entryId"].as_str().unwrap_or_default();
             core.passwords.delete_entry(pid, id)?;
             Ok(json!({ "deleted": true }))
         }
         "password_mark_never" => {
+            if core.lock.is_locked() {
+                return Err("Browser sedang terkunci.".to_string());
+            }
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let origin = payload["origin"].as_str().unwrap_or_default();
             core.passwords.mark_origin_never_save(pid, origin)?;
             Ok(json!({ "marked": true }))
         }
         "password_clear_never" => {
+            if core.lock.is_locked() {
+                return Err("Browser sedang terkunci.".to_string());
+            }
             let pid = payload["profileId"].as_str().unwrap_or_default();
             core.passwords.clear_never_origins(pid)?;
             Ok(json!({ "cleared": true }))
+        }
+        "sound_get_state" => {
+            let p = core.preferences.lock().unwrap();
+            let (vol, eff_muted) = p.effective_audio_state();
+            Ok(json!({
+                "volume": vol,
+                "muted": p.sound_muted,
+                "effectiveMuted": eff_muted,
+            }))
+        }
+        "sound_set_volume" => {
+            let mut p = core.preferences.lock().unwrap();
+            if let Some(v) = payload["volume"].as_u64() {
+                p.set_sound_volume(v.min(100) as u8);
+            }
+            if let Some(m) = payload["muted"].as_bool() {
+                p.sound_muted = m;
+            }
+            let (vol, eff_muted) = p.effective_audio_state();
+            let muted = p.sound_muted;
+            save_preferences(&core.prefs_path, &p)?;
+            Ok(json!({
+                "volume": vol,
+                "muted": muted,
+                "effectiveMuted": eff_muted,
+            }))
+        }
+        "app_get_mode" => {
+            let mode = core.preferences.lock().unwrap().app_mode;
+            Ok(json!({ "mode": mode }))
+        }
+        "app_set_mode" => {
+            let raw = payload["mode"].as_str().unwrap_or_default().trim().to_ascii_lowercase();
+            let next = match raw.as_str() {
+                "casual" => AppMode::Casual,
+                "developer" => AppMode::Developer,
+                _ => return Err("Mode aplikasi tidak valid (gunakan casual atau developer).".to_string()),
+            };
+            let mut p = core.preferences.lock().unwrap();
+            p.app_mode = next;
+            save_preferences(&core.prefs_path, &p)?;
+            Ok(json!({ "mode": next }))
+        }
+        "dev_tools_list" => {
+            let mode = core.preferences.lock().unwrap().app_mode;
+            let q = payload["query"].as_str().unwrap_or_default();
+            Ok(json!({
+                "mode": mode,
+                "allowed": feature_allowed_in_mode(mode, DevFeature::DeveloperToolbox),
+                "tools": filter_dev_tools(q),
+            }))
+        }
+        "adblock_set_enabled" => {
+            let mut p = core.preferences.lock().unwrap();
+            if let Some(en) = payload["enabled"].as_bool() {
+                p.adblock.enabled = en;
+            }
+            if let Some(cos) = payload["cosmeticEnabled"].as_bool() {
+                p.adblock.cosmetic_enabled = cos;
+            }
+            let out = p.adblock.clone();
+            save_preferences(&core.prefs_path, &p)?;
+            Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)
+        }
+        "adblock_toggle_whitelist" => {
+            let raw = payload["domain"]
+                .as_str()
+                .or_else(|| payload["url"].as_str())
+                .unwrap_or_default();
+            let action = payload["action"].as_str().unwrap_or("toggle");
+            let mut p = core.preferences.lock().unwrap();
+            let (domain, whitelisted) = match action {
+                "add" => (add_whitelist(&mut p.adblock.whitelist, raw)?, true),
+                "remove" => {
+                    let removed = remove_whitelist(&mut p.adblock.whitelist, raw);
+                    (raw.trim().to_ascii_lowercase(), !removed)
+                }
+                _ => toggle_site_whitelist(&mut p.adblock.whitelist, raw)?,
+            };
+            let list = p.adblock.whitelist.clone();
+            save_preferences(&core.prefs_path, &p)?;
+            Ok(json!({
+                "domain": domain,
+                "whitelisted": whitelisted,
+                "whitelist": list,
+            }))
+        }
+        "adblock_list_whitelist" => {
+            let ab = core.preferences.lock().unwrap().adblock.clone();
+            Ok(serde_json::to_value(ab).map_err(|e| e.to_string())?)
+        }
+        "adblock_get_tab_stats" => {
+            let tab_id = payload["tabId"].as_str().unwrap_or_default();
+            let url = payload["url"].as_str().unwrap_or_default();
+            let ab = core.preferences.lock().unwrap().adblock.clone();
+            let stats = core.adblock.tab_stats(tab_id, url, &ab);
+            Ok(json!({
+                "tabId": stats.tab_id,
+                "host": stats.host,
+                "blockedCount": stats.blocked_count,
+                "whitelisted": stats.whitelisted,
+                "sessionBlocked": core.adblock.session_blocked_total(),
+            }))
+        }
+        "adblock_check_url" => {
+            let tab_id = payload["tabId"].as_str().unwrap_or_default();
+            let req_url = payload["requestUrl"].as_str().unwrap_or_default();
+            let src_url = payload["sourceUrl"].as_str().unwrap_or_default();
+            let rtype = payload["resourceType"].as_str().unwrap_or("other");
+            let ab = core.preferences.lock().unwrap().adblock.clone();
+            let res = core.adblock.should_block_request(&ab, tab_id, req_url, src_url, rtype);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "lock_get_status" => {
+            let now_secs = now_ms() / 1000;
+            let st = core.lock.status(now_secs);
+            let mins = core.preferences.lock().unwrap().auto_lock_minutes;
+            Ok(json!({
+                "enabled": st.enabled,
+                "locked": st.locked,
+                "failedAttempts": st.failed_attempts,
+                "remainingLockoutSecs": st.remaining_lockout_secs,
+                "autoLockMinutes": mins,
+                "vaultFormat": core.passwords.vault_format_label(),
+            }))
+        }
+        "lock_setup" => {
+            let pw = payload["password"].as_str().unwrap_or_default();
+            let confirm = payload["confirmPassword"].as_str().unwrap_or(pw);
+            let now_secs = now_ms() / 1000;
+            core.lock.setup_password(pw, confirm, now_secs)?;
+            Ok(serde_json::to_value(core.lock.status(now_secs)).map_err(|e| e.to_string())?)
+        }
+        "lock_unlock" => {
+            let pw = payload["password"].as_str().unwrap_or_default();
+            let now_secs = now_ms() / 1000;
+            core.lock.verify_and_unlock(pw, now_secs)?;
+            Ok(serde_json::to_value(core.lock.status(now_secs)).map_err(|e| e.to_string())?)
+        }
+        "lock_now" => {
+            let locked = core.lock.lock();
+            if locked {
+                core.passwords.clear_memory_cache();
+            }
+            let now_secs = now_ms() / 1000;
+            Ok(serde_json::to_value(core.lock.status(now_secs)).map_err(|e| e.to_string())?)
+        }
+        "lock_change" => {
+            let old_pw = payload["oldPassword"].as_str().unwrap_or_default();
+            let new_pw = payload["newPassword"].as_str().unwrap_or_default();
+            let confirm = payload["confirmPassword"].as_str().unwrap_or(new_pw);
+            let now_secs = now_ms() / 1000;
+            core.lock
+                .change_password(old_pw, new_pw, confirm, now_secs)?;
+            Ok(serde_json::to_value(core.lock.status(now_secs)).map_err(|e| e.to_string())?)
+        }
+        "lock_disable" => {
+            let old_pw = payload["oldPassword"].as_str().unwrap_or_default();
+            let now_secs = now_ms() / 1000;
+            core.lock.disable_password(old_pw, now_secs)?;
+            Ok(serde_json::to_value(core.lock.status(now_secs)).map_err(|e| e.to_string())?)
+        }
+        "lock_set_auto_minutes" => {
+            let mins = payload["minutes"].as_u64().unwrap_or(0) as u32;
+            let mut p = core.preferences.lock().unwrap();
+            p.auto_lock_minutes = match mins {
+                0 | 5 | 15 | 30 | 60 => mins,
+                _ => 0,
+            };
+            let saved = p.auto_lock_minutes;
+            save_preferences(&core.prefs_path, &p)?;
+            Ok(json!({ "autoLockMinutes": saved }))
         }
         "workspaces_list" => Ok(json!({
             "workspaces": load_workspaces(&core.workspaces_path),
@@ -784,6 +977,105 @@ mod tests {
             json!({ "uri": "https://not-a-magnet.test/file.iso" })
         )
         .is_err());
+
+        // Universal sound volume & mute persistence
+        let snd = dispatch_on_context(
+            &ctx,
+            "sound_set_volume",
+            json!({ "volume": 35, "muted": true }),
+        )
+        .unwrap();
+        assert_eq!(snd["volume"], 35);
+        assert_eq!(snd["muted"], true);
+        assert_eq!(snd["effectiveMuted"], true);
+
+        // Default vault encryption works before browser lock is enabled, and lock gates vault access
+        let p3 = dispatch_on_context(&ctx, "profile_create", json!({ "name": "Ops" })).unwrap();
+        let pid3 = p3["id"].as_str().unwrap().to_string();
+        dispatch_on_context(
+            &ctx,
+            "password_upsert",
+            json!({ "profileId": pid3, "origin": "https://ops.test", "username": "op", "password": "secret-ops" }),
+        )
+        .unwrap();
+        dispatch_on_context(
+            &ctx,
+            "lock_setup",
+            json!({ "password": "master-lock", "confirmPassword": "master-lock" }),
+        )
+        .unwrap();
+        dispatch_on_context(&ctx, "lock_now", json!({})).unwrap();
+        assert!(dispatch_on_context(&ctx, "password_list", json!({ "profileId": pid3 })).is_err());
+        assert_eq!(
+            dispatch_on_context(&ctx, "password_should_prompt", json!({ "profileId": pid3, "isEphemeral": false, "origin": "https://x.test", "username": "u", "password": "p" }))
+                .unwrap()["shouldPrompt"],
+            false
+        );
+        dispatch_on_context(&ctx, "lock_unlock", json!({ "password": "master-lock" })).unwrap();
+        let ops_pw = dispatch_on_context(&ctx, "password_list", json!({ "profileId": pid3 })).unwrap();
+        assert_eq!(ops_pw["entries"].as_array().unwrap().len(), 1);
+        dispatch_on_context(&ctx, "lock_disable", json!({ "oldPassword": "master-lock" })).unwrap();
+        // Disabling browser lock never deletes default-encrypted saved passwords
+        let ops_after = dispatch_on_context(&ctx, "password_list", json!({ "profileId": pid3 })).unwrap();
+        assert_eq!(ops_after["entries"].as_array().unwrap().len(), 1);
+
+        // AppMode gating + Developer Toolbox catalog via FFI
+        let m0 = dispatch_on_context(&ctx, "app_get_mode", json!({})).unwrap();
+        assert_eq!(m0["mode"], "casual");
+        let list_cas = dispatch_on_context(&ctx, "dev_tools_list", json!({})).unwrap();
+        assert_eq!(list_cas["allowed"], false);
+        let m1 = dispatch_on_context(&ctx, "app_set_mode", json!({ "mode": "developer" })).unwrap();
+        assert_eq!(m1["mode"], "developer");
+        let list_dev = dispatch_on_context(&ctx, "dev_tools_list", json!({ "query": "dual" })).unwrap();
+        assert_eq!(list_dev["allowed"], true);
+        assert_eq!(list_dev["tools"].as_array().unwrap().len(), 1);
+        assert!(dispatch_on_context(&ctx, "app_set_mode", json!({ "mode": "invalid" })).is_err());
+        let m2 = dispatch_on_context(&ctx, "app_set_mode", json!({ "mode": "casual" })).unwrap();
+        assert_eq!(m2["mode"], "casual");
+
+        // Ad Blocker FFI checks, whitelist toggle, and stats
+        let ab_chk = dispatch_on_context(
+            &ctx,
+            "adblock_check_url",
+            json!({
+                "tabId": "t_ab",
+                "requestUrl": "https://doubleclick.net/ads.js",
+                "sourceUrl": "https://news.example.com/",
+                "resourceType": "script"
+            }),
+        )
+        .unwrap();
+        assert_eq!(ab_chk["blocked"], true);
+        let ab_st = dispatch_on_context(
+            &ctx,
+            "adblock_get_tab_stats",
+            json!({ "tabId": "t_ab", "url": "https://news.example.com/" }),
+        )
+        .unwrap();
+        assert_eq!(ab_st["blockedCount"], 1);
+        let wl = dispatch_on_context(
+            &ctx,
+            "adblock_toggle_whitelist",
+            json!({ "url": "https://news.example.com/article" }),
+        )
+        .unwrap();
+        assert_eq!(wl["whitelisted"], true);
+        let ab_after_wl = dispatch_on_context(
+            &ctx,
+            "adblock_check_url",
+            json!({
+                "tabId": "t_ab",
+                "requestUrl": "https://doubleclick.net/ads.js",
+                "sourceUrl": "https://news.example.com/",
+                "resourceType": "script"
+            }),
+        )
+        .unwrap();
+        assert_eq!(ab_after_wl["blocked"], false);
+        dispatch_on_context(&ctx, "adblock_set_enabled", json!({ "enabled": false, "cosmeticEnabled": false })).unwrap();
+        let ab_list = dispatch_on_context(&ctx, "adblock_list_whitelist", json!({})).unwrap();
+        assert_eq!(ab_list["enabled"], false);
+        assert_eq!(ab_list["cosmeticEnabled"], false);
 
         let _ = std::fs::remove_dir_all(base);
     }

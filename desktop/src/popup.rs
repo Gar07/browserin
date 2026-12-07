@@ -67,10 +67,40 @@ pub enum PopupContent {
         title: String,
         body: String,
     },
+    AdblockQuick {
+        host: String,
+        enabled: bool,
+        whitelisted: bool,
+        is_local_bypass: bool,
+        tab_blocked: u64,
+        session_blocked: u64,
+    },
 }
 
 const SAVE_PW_W: f32 = 344.0;
 const SAVE_PW_H: f32 = 128.0;
+const ADBLOCK_POPUP_W: f32 = 328.0;
+const ADBLOCK_POPUP_H: f32 = 148.0;
+
+fn adblock_btn_rect(idx: usize, can_toggle_site: bool) -> LogicalRect {
+    match idx {
+        0 => {
+            if can_toggle_site {
+                LogicalRect::new(12.0, 80.0, 148.0, 26.0)
+            } else {
+                LogicalRect::new(0.0, 0.0, 0.0, 0.0)
+            }
+        }
+        1 => {
+            if can_toggle_site {
+                LogicalRect::new(168.0, 80.0, 148.0, 26.0)
+            } else {
+                LogicalRect::new(12.0, 80.0, 304.0, 26.0)
+            }
+        }
+        _ => LogicalRect::new(12.0, 112.0, 304.0, 26.0),
+    }
+}
 
 fn save_pw_btn_rect(idx: usize) -> LogicalRect {
     match idx {
@@ -250,6 +280,28 @@ impl FloatingPopup {
         self.place_and_show(screen_x, screen_y, width_dip, h_dip);
     }
 
+    pub fn show_adblock_quick(
+        &self,
+        screen_x: i32,
+        screen_y: i32,
+        host: String,
+        enabled: bool,
+        whitelisted: bool,
+        is_local_bypass: bool,
+        tab_blocked: u64,
+        session_blocked: u64,
+    ) {
+        *self.inner.content.borrow_mut() = PopupContent::AdblockQuick {
+            host,
+            enabled,
+            whitelisted,
+            is_local_bypass,
+            tab_blocked,
+            session_blocked,
+        };
+        self.place_and_show(screen_x, screen_y, ADBLOCK_POPUP_W, ADBLOCK_POPUP_H);
+    }
+
     fn place_and_show(&self, screen_x: i32, screen_y: i32, width_dip: f32, height_dip: f32) {
         let dpi = unsafe { GetDpiForWindow(self.inner.parent_hwnd) }.max(96);
         let w_px = dip_to_px(width_dip, dpi).max(40);
@@ -299,6 +351,19 @@ impl PopupInner {
                 }
             }
             PopupContent::Tooltip { .. } | PopupContent::WarningTooltip { .. } => {}
+            PopupContent::AdblockQuick {
+                host,
+                is_local_bypass,
+                ..
+            } => {
+                let can_site = !*is_local_bypass && !host.is_empty();
+                for idx in 0..3 {
+                    let r = adblock_btn_rect(idx, can_site);
+                    if r.w > 0.0 && r.contains(px, py) {
+                        return Some(idx);
+                    }
+                }
+            }
         }
         None
     }
@@ -534,6 +599,111 @@ impl PopupInner {
                     TextAlign::Left,
                 );
             }
+            PopupContent::AdblockQuick {
+                host,
+                enabled,
+                whitelisted,
+                is_local_bypass,
+                tab_blocked,
+                session_blocked,
+            } => {
+                let can_site = !*is_local_bypass && !host.is_empty();
+                let (ico, ico_col, status_lbl) = if !*enabled {
+                    (IconKind::ShieldOff, pal.text_muted, "Nonaktif")
+                } else if *is_local_bypass {
+                    (IconKind::ShieldOff, pal.text_muted, "Bypass Lokal")
+                } else if *whitelisted {
+                    (IconKind::ShieldOff, pal.warn, "Dijeda")
+                } else {
+                    (IconKind::ShieldCheck, pal.ok, "Aktif")
+                };
+
+                draw_icon(
+                    &self.factories,
+                    &rt,
+                    ico,
+                    LogicalRect::new(12.0, 11.0, 18.0, 18.0),
+                    15.0,
+                    ico_col,
+                );
+                let title = if host.is_empty() { "Halaman Internal" } else { host.as_str() };
+                draw_text(
+                    &rt,
+                    &self.factories.ui_12_bold,
+                    title,
+                    LogicalRect::new(34.0, 10.0, w_dip - 134.0, 20.0),
+                    pal.text_main,
+                    TextAlign::Left,
+                );
+                let badge_r = LogicalRect::new(w_dip - 96.0, 10.0, 84.0, 20.0);
+                fill_rounded(&rt, badge_r, 6.0, pal.panel_bg);
+                draw_rounded(&rt, badge_r, 6.0, 1.0, pal.border);
+                draw_text(
+                    &rt,
+                    &self.factories.ui_11,
+                    status_lbl,
+                    badge_r,
+                    ico_col,
+                    TextAlign::Center,
+                );
+
+                draw_text(
+                    &rt,
+                    &self.factories.ui_11,
+                    &format!("Tab ini: {tab_blocked} diblokir | Sesi: {session_blocked} diblokir"),
+                    LogicalRect::new(12.0, 35.0, w_dip - 24.0, 18.0),
+                    pal.text_main,
+                    TextAlign::Left,
+                );
+                let hint = if !*enabled {
+                    "Pemblokir iklan sedang dimatikan secara global."
+                } else if *is_local_bypass {
+                    "Host lokal otomatis dikecualikan untuk QA."
+                } else if *whitelisted {
+                    "Situs ini dikecualikan sementara dari filter."
+                } else {
+                    "Request iklan dan tracker diblokir otomatis."
+                };
+                draw_text(
+                    &rt,
+                    &self.factories.ui_11,
+                    hint,
+                    LogicalRect::new(12.0, 54.0, w_dip - 24.0, 18.0),
+                    pal.text_muted,
+                    TextAlign::Left,
+                );
+
+                let site_lbl = if *whitelisted { "Aktifkan Situs" } else { "Jeda di Situs" };
+                let glob_lbl = if *enabled { "Matikan Global" } else { "Nyalakan Global" };
+                let btns = [
+                    (site_lbl, can_site && *whitelisted),
+                    (glob_lbl, !*enabled),
+                    ("Kelola Whitelist", false),
+                ];
+                for (idx, (lbl, primary)) in btns.into_iter().enumerate() {
+                    let r = adblock_btn_rect(idx, can_site);
+                    if r.w <= 0.0 {
+                        continue;
+                    }
+                    let bg = if primary {
+                        pal.accent
+                    } else if hover == Some(idx) {
+                        pal.hover_overlay
+                    } else {
+                        pal.panel_bg
+                    };
+                    fill_rounded(&rt, r, 8.0, bg);
+                    if !primary {
+                        draw_rounded(&rt, r, 8.0, 1.0, pal.border);
+                    }
+                    let fg = if primary {
+                        crate::theme::contrast_fg(pal.accent)
+                    } else {
+                        pal.text_main
+                    };
+                    draw_text(&rt, &self.factories.ui_11, lbl, r, fg, TextAlign::Center);
+                }
+            }
         }
 
         unsafe {
@@ -643,6 +813,18 @@ unsafe extern "system" fn popup_wnd_proc(
                         );
                     }
                     PopupContent::Tooltip { .. } | PopupContent::WarningTooltip { .. } => {}
+                    PopupContent::AdblockQuick { .. } => {
+                        let cmd = match idx {
+                            0 => "ab:site",
+                            1 => "ab:global",
+                            _ => "ab:manage",
+                        };
+                        post_event(
+                            inner.parent_hwnd,
+                            &inner.tx,
+                            AppEvent::AdblockQuickAction(cmd.into()),
+                        );
+                    }
                 }
             } else if !matches!(&*inner.content.borrow(), PopupContent::SavePassword { .. }) {
                 post_event(inner.parent_hwnd, &inner.tx, AppEvent::PopupDismissed);

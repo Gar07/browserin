@@ -9,6 +9,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use roletab_core::adblock::{
+    add_whitelist, extract_http_host, is_local_bypass_host, is_whitelisted, remove_whitelist,
+    toggle_site_whitelist,
+};
 use roletab_core::downloads::{
     format_bytes_human, resolve_download_target_dir, resolve_unique_download_path,
     SegmentedDownloadRequest,
@@ -25,11 +29,14 @@ use roletab_core::profile::{
 };
 use roletab_core::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
 use roletab_core::responsive::{
-    compute_split_layout, PaneRole, ResponsiveSplitConfig, SplitLayout, SplitRect, UrlSyncGuard,
+    compute_split_layout, DesktopTargetPreset, MobilePreset, PaneRole, ResponsiveSplitConfig,
+    SplitLayout, SplitRect, UrlSyncGuard,
 };
 use roletab_core::state::{
-    compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom, save_preferences,
-    CoreContext, DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry,
+    compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom,
+    feature_allowed_in_mode, save_preferences, AppMode, CoreContext, DevFeature, DevToolId,
+    DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry, ThemeMode,
+    UiDensity,
 };
 use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
@@ -39,7 +46,7 @@ use roletab_core::updater::UpdateCheckResult;
 use roletab_core::workspace::{
     create_workspace_preset, delete_workspace_preset, load_workspaces, specs_from_open_tabs,
 };
-use windows::core::{w, HSTRING};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget};
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
@@ -63,21 +70,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowLongPtrW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTCAPTION, HTCLIENT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PARENTNOTIFY,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, MINMAXINFO,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsZoomed,
+    KillTimer, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL,
+    ES_CENTER, ES_PASSWORD, GWLP_USERDATA, HICON, HTCAPTION, HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXICON, SM_CXPADDEDBORDER,
+    SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 static APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
+use crate::audio::apply_universal_audio;
 use crate::icons::{draw_icon, IconKind};
 use crate::d2d::{
     arrow_cursor, decode_png_bitmap, dip_to_px, draw_bitmap_rect, draw_line, draw_rounded,
@@ -85,12 +96,15 @@ use crate::d2d::{
     D2dFactorySet, LogicalRect, TextAlign,
 };
 use crate::dialog::{
-    pick_folder, pick_open_zip, pick_save_zip, show_confirm_modal, show_credential_modal,
-    show_download_url_modal, show_profile_dns_modal, show_profile_form_modal,
-    show_profile_proxy_modal, show_torrent_prompt_modal, show_torrent_proxy_modal,
-    show_warning_confirm_modal,
+    pick_folder, pick_open_zip, pick_save_zip, show_adblock_whitelist_modal,
+    show_change_browser_lock_modal, show_confirm_modal, show_credential_modal,
+    show_disable_browser_lock_modal, show_download_url_modal, show_profile_dns_modal,
+    show_profile_form_modal, show_profile_proxy_modal, show_setup_browser_lock_modal,
+    show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
 };
-use crate::drawer::{DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, MonitorSubTab};
+use crate::drawer::{
+    DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind, MonitorSubTab,
+};
 use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
 use crate::theme::{contrast_fg, d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
@@ -123,12 +137,14 @@ enum HitAction {
     NavHome,
     ActiveRolePill,
     OmniboxZoom,
+    OmniboxAudioMute,
+    OmniboxAdblock(LogicalRect),
     OmniboxGo,
+    LockUnlockSubmit,
     UpdatePill,
     ToggleDrawer(DrawerTab),
-    ToggleResponsiveSplit,
-    SplitCycleDesktop,
-    SplitCycleMobile,
+    SplitDropdownDesktop(LogicalRect),
+    SplitDropdownMobile(LogicalRect),
     SplitToggleSyncScroll,
     SplitToggleSyncInput,
     SplitToggleSyncClick,
@@ -159,7 +175,8 @@ struct NavLayout {
     role_compact_icon_only: bool,
     omnibox_rect: LogicalRect,
     update_rect: Option<LogicalRect>,
-    tool_rects: [LogicalRect; 7],
+    tool_rects: [LogicalRect; 6],
+    tool_count: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -194,7 +211,7 @@ fn compute_split_bar_rects(bar_sr: SplitRect) -> SplitBarRects {
     let cy = bar.y + (bar.h - 24.0) * 0.5;
     let right = bar.x + bar.w;
     let close_btn = LogicalRect::new((right - 30.0).max(bar.x + 8.0), cy, 24.0, 24.0);
-    let mobile_btn = LogicalRect::new((close_btn.x - 66.0).max(bar.x + 8.0), cy, 60.0, 24.0);
+    let mobile_btn = LogicalRect::new((close_btn.x - 78.0).max(bar.x + 8.0), cy, 72.0, 24.0);
     let show_labels = bar.w >= 860.0;
     let mobile_lbl = if show_labels {
         Some(LogicalRect::new(mobile_btn.x - 46.0, bar.y, 42.0, bar.h))
@@ -211,7 +228,7 @@ fn compute_split_bar_rects(bar_sr: SplitRect) -> SplitBarRects {
     } else {
         None
     };
-    let desktop_w: f32 = if bar.w >= 540.0 { 108.0 } else { 86.0 };
+    let desktop_w: f32 = if bar.w >= 540.0 { 118.0 } else { 96.0 };
     let desktop_btn = LogicalRect::new(x, cy, desktop_w.min((right_limit - x).max(40.0)), 24.0);
     x = desktop_btn.x + desktop_btn.w + 6.0;
 
@@ -347,12 +364,23 @@ fn palette_bg_rgb(palette: &ThemePalette) -> (u8, u8, u8) {
     )
 }
 
+fn compute_omnibox_adblock_chip_w(omni_w: f32, enabled: bool, show_count: bool) -> f32 {
+    if !enabled || omni_w <= 190.0 {
+        0.0
+    } else if show_count {
+        48.0
+    } else {
+        28.0
+    }
+}
+
 fn compute_nav_layout(
     w_dip: f32,
     tab_h: f32,
     bar_h: f32,
     role_name_w: f32,
     has_update: bool,
+    mode: AppMode,
 ) -> NavLayout {
     let tight = w_dip < 560.0;
     let nav_y = tab_h + (bar_h - 28.0) * 0.5;
@@ -377,11 +405,16 @@ fn compute_nav_layout(
     } else {
         (28.0_f32, 30.0_f32, 8.0_f32)
     };
-    let tool_block_w = tool_step * 6.0 + tool_size + right_margin;
+    let tool_count: usize = if feature_allowed_in_mode(mode, DevFeature::DeveloperToolbox) {
+        6
+    } else {
+        5
+    };
+    let tool_block_w = tool_step * (tool_count.saturating_sub(1) as f32) + tool_size + right_margin;
     let rx_start = (w_dip - tool_block_w).max(role_x + role_w + 56.0);
     let tool_y = tab_h + (bar_h - tool_size) * 0.5;
-    let mut tool_rects = [LogicalRect::new(0.0, 0.0, 0.0, 0.0); 7];
-    for (i, slot) in tool_rects.iter_mut().enumerate() {
+    let mut tool_rects = [LogicalRect::new(0.0, 0.0, 0.0, 0.0); 6];
+    for (i, slot) in tool_rects.iter_mut().take(tool_count).enumerate() {
         *slot = LogicalRect::new(rx_start + i as f32 * tool_step, tool_y, tool_size, tool_size);
     }
 
@@ -406,6 +439,7 @@ fn compute_nav_layout(
         omnibox_rect,
         update_rect,
         tool_rects,
+        tool_count,
     }
 }
 
@@ -433,6 +467,7 @@ struct LocalTab {
     split: ResponsiveSplitConfig,
     sync_guard: UrlSyncGuard,
     last_mobile_emulation: Option<(u32, u32, bool)>,
+    adblock_blocked: u64,
 }
 
 enum MenuContext {
@@ -442,6 +477,8 @@ enum MenuContext {
     ProfileActions(String),
     PasswordPrompt(PendingPasswordSave),
     DevToolsPicker(String),
+    DrawerDropdown(DropdownKind),
+    AdblockQuick,
 }
 
 #[derive(Clone)]
@@ -472,6 +509,9 @@ pub struct BrowserWindow {
     edit_font: std::cell::Cell<HFONT>,
     url_edit: HWND,
     find_edit: HWND,
+    lock_edit: HWND,
+    lock_error: Option<String>,
+    pending_startup_tab: Option<(String, bool, Option<String>)>,
     pub tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
     env_cache: Rc<EnvCache>,
@@ -509,6 +549,8 @@ pub struct BrowserWindow {
     history_filter: String,
     history_rows: Vec<HistoryEntry>,
     download_query: String,
+    dev_query: String,
+    dev_active_config_tab: DevToolId,
     update_result: Option<UpdateCheckResult>,
     update_status: String,
     update_percent: Option<u8>,
@@ -530,6 +572,10 @@ enum PendingModal {
     EditProfileDns { profile_id: String, force_custom: bool },
     EditProfileProxy { profile_id: String, force_mode: Option<ProxyMode> },
     EditTorrentProxy,
+    LockSetup(Option<String>),
+    LockChange(Option<String>),
+    LockDisable(Option<String>),
+    AddAdblockWhitelist(Option<String>),
     AddCredential(String),
     ImportProfile,
     ExportProfile(String),
@@ -584,10 +630,34 @@ pub fn create_browser_window(
 ) -> Rc<WindowBundle> {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
     REG_MAIN.get_or_init(|| unsafe {
+        let icon_big = LoadImageW(
+            Some(hinst),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR,
+        )
+        .ok()
+        .map(|h| HICON(h.0))
+        .unwrap_or_default();
+        let icon_sm = LoadImageW(
+            Some(hinst),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
+        .ok()
+        .map(|h| HICON(h.0))
+        .unwrap_or(icon_big);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(main_wnd_proc),
             hInstance: hinst,
+            hIcon: icon_big,
+            hIconSm: icon_sm,
             hCursor: arrow_cursor(),
             lpszClassName: w!("BrowserinMainWindow"),
             ..Default::default()
@@ -644,8 +714,36 @@ pub fn create_browser_window(
 
     let url_edit = mk_edit(1);
     let find_edit = mk_edit(2);
+    let lock_edit = unsafe {
+        let style = WS_CHILD
+            | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+                (ES_AUTOHSCROLL | ES_PASSWORD | ES_CENTER) as u32,
+            );
+        let ed = CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!(""),
+            style,
+            0,
+            0,
+            10,
+            10,
+            Some(hwnd),
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap_or_default();
+        SendMessageW(ed, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+        let _ = SetWindowSubclass(ed, Some(edit_subclass_proc), 3, hwnd.0 as usize);
+        ed
+    };
+    let startup_locked = core.lock.is_locked();
     unsafe {
-        let _ = ShowWindow(url_edit, SW_SHOW);
+        let _ = ShowWindow(if startup_locked { lock_edit } else { url_edit }, SW_SHOW);
+        if startup_locked {
+            let _ = SetFocus(Some(lock_edit));
+        }
     }
 
     let popup = FloatingPopup::new(hwnd, tx.clone(), factories.clone(), palette);
@@ -665,6 +763,9 @@ pub fn create_browser_window(
         edit_font: std::cell::Cell::new(edit_font),
         url_edit,
         find_edit,
+        lock_edit,
+        lock_error: None,
+        pending_startup_tab: None,
         tx,
         rx,
         env_cache: Rc::new(EnvCache::new()),
@@ -699,6 +800,8 @@ pub fn create_browser_window(
         history_filter: String::new(),
         history_rows: Vec::new(),
         download_query: String::new(),
+        dev_query: String::new(),
+        dev_active_config_tab: DevToolId::DualView,
         update_result: None,
         update_status: "Siap memeriksa rilis terbaru".into(),
         update_percent: None,
@@ -742,7 +845,11 @@ pub fn create_browser_window(
         let mut bw = win.borrow_mut();
         let notifier = bw.download_notifier();
         bw.core.torrents.set_notify(notifier);
-        bw.open_tab(init_profile_key, init_ephemeral, init_url.as_deref());
+        if bw.core.lock.is_locked() {
+            bw.pending_startup_tab = Some((init_profile_key, init_ephemeral, init_url));
+        } else {
+            bw.open_tab(init_profile_key, init_ephemeral, init_url.as_deref());
+        }
         bw.layout_children();
         let tx_u = bw.tx.clone();
         check_github_release_async(env!("CARGO_PKG_VERSION").to_string(), hwnd, tx_u);
@@ -865,6 +972,7 @@ impl BrowserWindow {
             split: ResponsiveSplitConfig::default(),
             sync_guard: UrlSyncGuard::default(),
             last_mobile_emulation: None,
+            adblock_blocked: 0,
         });
         if !is_ephemeral && self.monitor_dns_profile_id.is_none() {
             self.monitor_dns_profile_id = Some(prof_id.clone());
@@ -1084,10 +1192,12 @@ impl BrowserWindow {
                 zoom_factor,
                 bg_color: palette_bg_rgb(&self.palette),
                 mobile_emulation: None,
+                install_dev_hooks: self.is_dev_mode(),
+                core: self.core.clone(),
             },
         );
 
-        if t.split.enabled && !is_blank_url(&t.entry.url) {
+        if self.is_dev_mode() && t.split.enabled && !is_blank_url(&t.entry.url) {
             self.spawn_mobile_webview_for(tab_id);
         }
     }
@@ -1312,8 +1422,68 @@ impl BrowserWindow {
                 zoom_factor: 1.0,
                 bg_color: palette_bg_rgb(&self.palette),
                 mobile_emulation: Some((mw, mh, t.split.mobile_ua)),
+                install_dev_hooks: self.is_dev_mode(),
+                core: self.core.clone(),
             },
         );
+    }
+
+    fn is_dev_mode(&self) -> bool {
+        let mode = self.core.preferences.lock().unwrap().app_mode;
+        feature_allowed_in_mode(mode, DevFeature::DeveloperToolbox)
+    }
+
+    fn set_app_mode(&mut self, next_mode: AppMode) {
+        let prev_mode = {
+            let mut p = self.core.preferences.lock().unwrap();
+            let old = p.app_mode;
+            if old == next_mode {
+                return;
+            }
+            p.app_mode = next_mode;
+            let _ = save_preferences(&self.core.prefs_path, &p);
+            old
+        };
+        if prev_mode == AppMode::Developer && next_mode == AppMode::Casual {
+            let mut restored_desktops = Vec::new();
+            let mut close_mobile_keys = Vec::new();
+            for t in &mut self.tabs {
+                if t.split.enabled {
+                    t.split.enabled = false;
+                    t.last_mobile_emulation = None;
+                    t.sync_guard.reset();
+                    close_mobile_keys.push(mobile_ctrl_key(&t.entry.id));
+                    restored_desktops.push((t.entry.id.clone(), t.entry.zoom_factor));
+                }
+            }
+            {
+                let mut ctrls = self.controllers.borrow_mut();
+                for mkey in close_mobile_keys {
+                    if let Some(mc) = ctrls.remove(&mkey) {
+                        mc.close();
+                    }
+                }
+                for (did, z) in restored_desktops {
+                    if let Some(dc) = ctrls.get(&did) {
+                        dc.set_zoom(z);
+                    }
+                }
+            }
+            if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                self.drawer = None;
+                self.drawer_win.hide();
+            }
+            self.dev_query.clear();
+        } else if next_mode == AppMode::Developer {
+            for t in &self.tabs {
+                if let Some(dc) = self.controllers.borrow().get(&t.entry.id) {
+                    dc.ensure_dev_hooks(PaneRole::Desktop);
+                }
+            }
+        }
+        self.layout_children();
+        self.sync_drawer(false);
+        self.repaint();
     }
 
     fn active_split_layout(&self, t: &LocalTab) -> Option<SplitLayout> {
@@ -1330,6 +1500,9 @@ impl BrowserWindow {
     }
 
     fn set_active_split_enabled(&mut self, enable: bool) {
+        if enable && !self.is_dev_mode() {
+            return;
+        }
         let Some(id) = self.active_tab_id.clone() else {
             return;
         };
@@ -1364,8 +1537,18 @@ impl BrowserWindow {
                 }
             }
         } else if need_spawn_mobile {
+            if let Some(dc) = self.controllers.borrow().get(&id) {
+                dc.ensure_dev_hooks(PaneRole::Desktop);
+            }
             self.spawn_mobile_webview_for(&id);
             let _ = current_url;
+        } else if enable {
+            if let Some(dc) = self.controllers.borrow().get(&id) {
+                dc.ensure_dev_hooks(PaneRole::Desktop);
+            }
+        }
+        if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+            self.sync_drawer(false);
         }
         self.layout_children();
         self.repaint();
@@ -1444,6 +1627,7 @@ impl BrowserWindow {
             }
         }
         self.tabs.remove(idx);
+        self.core.adblock.remove_tab_stats(tab_id);
 
         if is_eph {
             std::thread::spawn(move || {
@@ -1571,6 +1755,82 @@ impl BrowserWindow {
         }
     }
 
+    fn sync_universal_audio(&self) {
+        let (vol, eff_muted) = self.core.preferences.lock().unwrap().effective_audio_state();
+        for ctrl in self.controllers.borrow().values() {
+            ctrl.set_muted(eff_muted);
+        }
+        let pids: Vec<u32> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.entry.browser_pid)
+            .filter(|&p| p != 0)
+            .collect();
+        apply_universal_audio(&pids, vol, eff_muted);
+    }
+
+    fn lock_browser_now(&mut self) {
+        if !self.core.lock.lock() {
+            return;
+        }
+        self.core.passwords.clear_memory_cache();
+        self.revealed_password_id = None;
+        self.lock_error = None;
+        self.drawer = None;
+        self.drawer_win.hide();
+        self.popup.hide();
+        self.menu_ctx = None;
+        self.tooltip_key = None;
+        self.find_open = false;
+        unsafe {
+            let _ = SetWindowTextW(self.lock_edit, w!(""));
+        }
+        self.layout_children();
+        unsafe {
+            let _ = SetFocus(Some(self.lock_edit));
+        }
+        self.repaint();
+    }
+
+    fn try_unlock_browser(&mut self) {
+        let pw = get_edit_text(self.lock_edit);
+        unsafe {
+            let _ = SetWindowTextW(self.lock_edit, w!(""));
+        }
+        match self.core.lock.verify_and_unlock(&pw, unix_now_secs()) {
+            Ok(()) => {
+                self.lock_error = None;
+                unsafe {
+                    let _ = ShowWindow(self.lock_edit, SW_HIDE);
+                    let _ = ShowWindow(self.url_edit, SW_SHOW);
+                }
+                if let Some((pk, eph, u)) = self.pending_startup_tab.take() {
+                    self.open_tab(pk, eph, u.as_deref());
+                }
+                self.sync_url_edit();
+                self.layout_children();
+                self.sync_universal_audio();
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(ctrl) = self.controllers.borrow().get(&id).cloned() {
+                        ctrl.focus();
+                    }
+                } else {
+                    unsafe {
+                        let _ = SetFocus(Some(self.url_edit));
+                    }
+                }
+                self.repaint();
+            }
+            Err(err) => {
+                self.lock_error = Some(err);
+                unsafe {
+                    let _ = SetFocus(Some(self.lock_edit));
+                }
+                self.repaint();
+            }
+        }
+    }
+
     fn layout_children(&mut self) {
         let mut rc = RECT::default();
         unsafe {
@@ -1582,6 +1842,42 @@ impl BrowserWindow {
 
         let density = self.core.preferences.lock().unwrap().ui_density;
         let (tab_h, bar_h) = shell_metrics(density);
+
+        if self.core.lock.is_locked() {
+            let top_h = tab_h + bar_h;
+            self.viewport_rect_dip =
+                LogicalRect::new(0.0, top_h, w_dip.max(100.0), (h_dip - top_h).max(80.0));
+            let vp_px = self.viewport_px_rect();
+            self.drawer_win.hide();
+            self.popup.hide();
+            for ctrl in self.controllers.borrow().values() {
+                ctrl.set_bounds(vp_px, false);
+            }
+            let card_w = (w_dip - 48.0).clamp(260.0, 400.0);
+            let card_h = 248.0;
+            let card_x = (w_dip - card_w) * 0.5;
+            let card_y = tab_h + ((h_dip - tab_h - card_h) * 0.5).max(16.0);
+            let fallback_text_h = dip_to_px(18.0, dpi);
+            let text_h = measure_font_line_height_px(self.hwnd, self.edit_font.get(), fallback_text_h);
+            let box_y_px = dip_to_px(card_y + 116.0, dpi);
+            let box_h_px = dip_to_px(34.0, dpi);
+            let (ed_y, ed_h) = compute_centered_edit_box(box_y_px, box_h_px, text_h);
+            unsafe {
+                let _ = ShowWindow(self.url_edit, SW_HIDE);
+                let _ = ShowWindow(self.find_edit, SW_HIDE);
+                let _ = SetWindowPos(
+                    self.lock_edit,
+                    None,
+                    dip_to_px(card_x + 28.0, dpi),
+                    ed_y,
+                    dip_to_px((card_w - 56.0).max(80.0), dpi),
+                    ed_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            return;
+        }
+
         let find_h = if self.find_open { 38.0 } else { 0.0 };
         let top_h = tab_h + bar_h + find_h;
         self.viewport_rect_dip =
@@ -1591,7 +1887,8 @@ impl BrowserWindow {
         let role_name = self.active_tab().map(|t| t.entry.profile_key.as_str()).unwrap_or("Role");
         let role_name_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, role_name);
         let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
-        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update);
+        let app_mode = self.core.preferences.lock().unwrap().app_mode;
+        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
         self.omnibox_rect = nav.omnibox_rect;
 
         let zoom_w = if self.active_tab().is_some_and(|t| !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01) {
@@ -1599,14 +1896,28 @@ impl BrowserWindow {
         } else {
             0.0
         };
+        let (eff_muted, adblock_w) = {
+            let p = self.core.preferences.lock().unwrap();
+            let (_, m) = p.effective_audio_state();
+            let ab_w = self.omnibox_adblock_chip_width(&p.adblock, self.omnibox_rect.w);
+            (m, ab_w)
+        };
+        let show_audio_chip = (eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
+            && self.omnibox_rect.w > 150.0;
+        let audio_w = if show_audio_chip { 26.0 } else { 0.0 };
         let fallback_text_h = dip_to_px(18.0, dpi);
         let text_h = measure_font_line_height_px(self.hwnd, self.edit_font.get(), fallback_text_h);
         let omni_y_px = dip_to_px(self.omnibox_rect.y, dpi);
         let omni_h_px = dip_to_px(self.omnibox_rect.h, dpi);
         let ed_x = dip_to_px(self.omnibox_rect.x + 28.0, dpi);
         let (ed_y, ed_h) = compute_centered_edit_box(omni_y_px, omni_h_px, text_h);
-        let ed_w = dip_to_px((self.omnibox_rect.w - 60.0 - zoom_w).max(40.0), dpi);
+        let ed_w = dip_to_px(
+            (self.omnibox_rect.w - 60.0 - zoom_w - audio_w - adblock_w).max(40.0),
+            dpi,
+        );
         unsafe {
+            let _ = ShowWindow(self.lock_edit, SW_HIDE);
+            let _ = ShowWindow(self.url_edit, SW_SHOW);
             let _ = SetWindowPos(
                 self.url_edit,
                 None,
@@ -1797,10 +2108,25 @@ impl BrowserWindow {
             tabs: open_entries,
             total_memory_mb: total_mem,
             prefs,
+            lock_enabled: self.core.lock.is_enabled(),
+            vault_format_label: self.core.passwords.vault_format_label().to_string(),
             update_result: self.update_result.clone(),
             update_status: self.update_status.clone(),
             update_percent: self.update_percent,
             webview2_version: self.webview2_version.clone(),
+            dev_query: self.dev_query.clone(),
+            dev_dual_view_active: self.active_tab().is_some_and(|t| t.split.enabled),
+            dev_split_config: self
+                .active_tab()
+                .map(|t| t.split.clone())
+                .unwrap_or_default(),
+            dev_desktop_zoom_pct: self
+                .active_tab()
+                .and_then(|t| self.active_split_layout(t))
+                .map(|sl| (sl.desktop_zoom * 100.0).round() as u32)
+                .unwrap_or(100),
+            dev_active_config_tab: self.dev_active_config_tab,
+            dev_can_devtools: self.active_tab().is_some(),
         };
         self.drawer_win.show_or_update(
             pt_x,
@@ -1858,6 +2184,108 @@ impl BrowserWindow {
 
         // Background frame
         fill_rect(&rt, LogicalRect::new(0.0, 0.0, w_dip, h_dip), pal.frame_bg);
+
+        if self.core.lock.is_locked() {
+            let min_r = LogicalRect::new(w_dip - 132.0, 0.0, 44.0, tab_h);
+            let max_r = LogicalRect::new(w_dip - 88.0, 0.0, 44.0, tab_h);
+            let cls_r = LogicalRect::new(w_dip - 44.0, 0.0, 44.0, tab_h);
+
+            if hover.is_some_and(|(hx, hy)| min_r.contains(hx, hy)) {
+                fill_rect(&rt, min_r, pal.hover_overlay);
+            }
+            draw_icon(f, &rt, IconKind::Minimize, min_r, 11.0, pal.text_main);
+            if hover.is_some_and(|(hx, hy)| max_r.contains(hx, hy)) {
+                fill_rect(&rt, max_r, pal.hover_overlay);
+            }
+            let max_ico = if unsafe { IsZoomed(self.hwnd).as_bool() } { IconKind::Restore } else { IconKind::Maximize };
+            draw_icon(f, &rt, max_ico, max_r, 11.0, pal.text_main);
+            if hover.is_some_and(|(hx, hy)| cls_r.contains(hx, hy)) {
+                fill_rect(&rt, cls_r, d2d_rgb(196, 43, 28));
+            }
+            draw_icon(f, &rt, IconKind::Xmark, cls_r, 12.0, pal.text_main);
+            hits.push(HitZone { rect: min_r, action: HitAction::WinMin, in_caption_bar: true });
+            hits.push(HitZone { rect: max_r, action: HitAction::WinMax, in_caption_bar: true });
+            hits.push(HitZone { rect: cls_r, action: HitAction::WinClose, in_caption_bar: true });
+
+            let card_w = (w_dip - 48.0).clamp(260.0, 400.0);
+            let card_h = 248.0;
+            let card_x = (w_dip - card_w) * 0.5;
+            let card_y = tab_h + ((h_dip - tab_h - card_h) * 0.5).max(16.0);
+            let card_r = LogicalRect::new(card_x, card_y, card_w, card_h);
+            fill_rounded(&rt, card_r, 12.0, pal.surface_bg);
+            draw_rounded(&rt, card_r, 12.0, 1.0, pal.border);
+
+            draw_icon(
+                f,
+                &rt,
+                IconKind::Lock,
+                LogicalRect::new(card_x + (card_w - 36.0) * 0.5, card_y + 18.0, 36.0, 36.0),
+                24.0,
+                pal.accent,
+            );
+            draw_text(
+                &rt,
+                &f.ui_14_bold,
+                "Browserin Terkunci",
+                LogicalRect::new(card_x + 20.0, card_y + 60.0, card_w - 40.0, 24.0),
+                pal.text_main,
+                TextAlign::Center,
+            );
+            draw_text(
+                &rt,
+                &f.ui_11,
+                "Masukkan sandi browser untuk membuka sesi dan kata sandi.",
+                LogicalRect::new(card_x + 20.0, card_y + 84.0, card_w - 40.0, 20.0),
+                pal.text_muted,
+                TextAlign::Center,
+            );
+
+            let box_r = LogicalRect::new(card_x + 20.0, card_y + 116.0, card_w - 40.0, 34.0);
+            fill_rounded(&rt, box_r, 8.0, pal.omnibox_bg);
+            let lock_focused = unsafe { GetFocus() == self.lock_edit };
+            draw_rounded(
+                &rt,
+                box_r,
+                8.0,
+                1.0,
+                if lock_focused { pal.accent } else { pal.border },
+            );
+
+            if let Some(err) = self.lock_error.as_deref() {
+                draw_text(
+                    &rt,
+                    &f.ui_11,
+                    err,
+                    LogicalRect::new(card_x + 20.0, card_y + 156.0, card_w - 40.0, 22.0),
+                    pal.danger,
+                    TextAlign::Center,
+                );
+            }
+
+            let btn_r = LogicalRect::new(card_x + (card_w - 136.0) * 0.5, card_y + 190.0, 136.0, 34.0);
+            fill_rounded(&rt, btn_r, 8.0, pal.accent);
+            draw_text(
+                &rt,
+                &f.ui_12_bold,
+                "Buka Kunci",
+                btn_r,
+                contrast_fg(pal.accent),
+                TextAlign::Center,
+            );
+            hits.push(HitZone {
+                rect: btn_r,
+                action: HitAction::LockUnlockSubmit,
+                in_caption_bar: false,
+            });
+
+            unsafe {
+                let _ = rt.EndDraw(None, None);
+            }
+            self.hits = hits;
+            self.tooltips = tooltips;
+            self.tab_rects = tab_rects;
+            return;
+        }
 
         // ---- Row 1: Tab Strip ----
         let right_caption_w = 166.0_f32; // overflow + 3 window buttons
@@ -2034,7 +2462,8 @@ impl BrowserWindow {
             .unwrap_or_else(|| ("Role".into(), pal.accent));
         let role_name_w = measure_text_width(&f.dwrite, &f.ui_11, &role_name);
         let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
-        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update);
+        let app_mode = self.core.preferences.lock().unwrap().app_mode;
+        let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
         self.omnibox_rect = nav.omnibox_rect;
 
         let is_loading = self.active_tab().is_some_and(|t| t.entry.is_loading);
@@ -2112,9 +2541,87 @@ impl BrowserWindow {
             warning_title: None,
         });
 
+        let ab_prefs = self.core.preferences.lock().unwrap().adblock.clone();
+        let ab_w = self.omnibox_adblock_chip_width(&ab_prefs, self.omnibox_rect.w);
+        if ab_w > 0.0 {
+            let active_url = self.active_tab().map(|t| t.entry.url.as_str()).unwrap_or("");
+            let host = extract_http_host(active_url).unwrap_or_default();
+            let local_bypass = !host.is_empty() && is_local_bypass_host(&host);
+            let site_wl = !host.is_empty() && is_whitelisted(&host, &ab_prefs.whitelist);
+            let blocked_cnt = self.active_tab().map(|t| t.adblock_blocked).unwrap_or(0);
+            let chip_rect_w = (ab_w - 4.0).max(22.0);
+            let abr = LogicalRect::new(
+                go_r.x - chip_rect_w - 2.0,
+                self.omnibox_rect.y + 3.0,
+                chip_rect_w,
+                22.0,
+            );
+            let hovered = hover.is_some_and(|(hx, hy)| abr.contains(hx, hy));
+            if !ab_prefs.enabled || local_bypass || site_wl {
+                if hovered {
+                    fill_rounded(&rt, abr, 6.0, pal.hover_overlay);
+                }
+                let col = if site_wl { pal.warn } else { pal.text_muted };
+                draw_icon(f, &rt, IconKind::ShieldOff, abr, 13.5, col);
+            } else if blocked_cnt > 0 {
+                fill_rounded(&rt, abr, 6.0, if hovered { pal.hover_overlay } else { pal.surface_bg });
+                draw_rounded(&rt, abr, 6.0, 1.0, pal.border);
+                draw_icon(
+                    f,
+                    &rt,
+                    IconKind::ShieldCheck,
+                    LogicalRect::new(abr.x + 4.0, abr.y + 3.0, 16.0, 16.0),
+                    12.5,
+                    pal.ok,
+                );
+                let cnt_lbl = if blocked_cnt > 99 {
+                    "99+".to_string()
+                } else {
+                    blocked_cnt.to_string()
+                };
+                draw_text(
+                    &rt,
+                    &f.ui_10_bold,
+                    &cnt_lbl,
+                    LogicalRect::new(abr.x + 19.0, abr.y, (abr.w - 22.0).max(12.0), abr.h),
+                    pal.text_main,
+                    TextAlign::Center,
+                );
+            } else {
+                if hovered {
+                    fill_rounded(&rt, abr, 6.0, pal.hover_overlay);
+                }
+                draw_icon(f, &rt, IconKind::ShieldCheck, abr, 13.5, pal.text_muted);
+            }
+            let tip_txt = if !ab_prefs.enabled {
+                "Ad Blocker nonaktif".to_string()
+            } else if local_bypass {
+                "Bypass lokal aktif untuk QA".to_string()
+            } else if site_wl {
+                "Ad Blocker dijeda di situs ini".to_string()
+            } else if blocked_cnt > 0 {
+                format!("Ad Blocker aktif | {blocked_cnt} diblokir")
+            } else {
+                "Ad Blocker aktif".to_string()
+            };
+            hits.push(HitZone {
+                rect: abr,
+                action: HitAction::OmniboxAdblock(abr),
+                in_caption_bar: false,
+            });
+            tooltips.push(TooltipZone {
+                rect: abr,
+                key: "omnibox_adblock",
+                text: tip_txt,
+                warning_title: None,
+            });
+        }
+
+        let mut zoom_w = 0.0_f32;
         if let Some(t) = self.active_tab() {
             if !t.split.enabled && (t.entry.zoom_factor - 1.0).abs() > 0.01 && self.omnibox_rect.w > 130.0 {
-                let zr = LogicalRect::new(go_r.x - 46.0, self.omnibox_rect.y + 4.0, 42.0, 20.0);
+                zoom_w = 48.0;
+                let zr = LogicalRect::new(go_r.x - ab_w - 46.0, self.omnibox_rect.y + 4.0, 42.0, 20.0);
                 fill_rounded(&rt, zr, 6.0, pal.surface_bg);
                 draw_text(&rt, &f.ui_11, &format!("{}%", (t.entry.zoom_factor * 100.0).round()), zr, pal.text_main, TextAlign::Center);
                 hits.push(HitZone { rect: zr, action: HitAction::OmniboxZoom, in_caption_bar: false });
@@ -2125,6 +2632,34 @@ impl BrowserWindow {
                     warning_title: None,
                 });
             }
+        }
+        let (audio_vol, audio_eff_muted) = self.core.preferences.lock().unwrap().effective_audio_state();
+        if (audio_eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
+            && self.omnibox_rect.w > 150.0
+        {
+            let ar = LogicalRect::new(go_r.x - ab_w - zoom_w - 26.0, self.omnibox_rect.y + 2.0, 24.0, 24.0);
+            if hover.is_some_and(|(hx, hy)| ar.contains(hx, hy)) {
+                fill_rounded(&rt, ar, 6.0, pal.hover_overlay);
+            }
+            draw_icon(
+                f,
+                &rt,
+                if audio_eff_muted { IconKind::VolumeMute } else { IconKind::Volume },
+                ar,
+                13.5,
+                if audio_eff_muted { pal.danger } else { pal.text_main },
+            );
+            hits.push(HitZone { rect: ar, action: HitAction::OmniboxAudioMute, in_caption_bar: false });
+            tooltips.push(TooltipZone {
+                rect: ar,
+                key: "omnibox_audio",
+                text: if audio_eff_muted {
+                    format!("Suara Dibisukan ({audio_vol}%)")
+                } else {
+                    format!("Bisukan Suara ({audio_vol}%)")
+                },
+                warning_title: None,
+            });
         }
 
         // Right Toolbar Icons (always clamped inside window bounds)
@@ -2147,15 +2682,22 @@ impl BrowserWindow {
         }
 
         let split_active = self.active_tab().is_some_and(|t| t.split.enabled);
-        let tool_btns = [
+        let mut tool_btns = vec![
             (IconKind::History, HitAction::ToggleDrawer(DrawerTab::History), self.drawer == Some(DrawerTab::History), "tool_history", "Riwayat Penelusuran (Ctrl+H)"),
             (IconKind::Download, HitAction::ToggleDrawer(DrawerTab::Downloads), self.drawer == Some(DrawerTab::Downloads), "tool_downloads", "Unduhan"),
             (IconKind::Layers, HitAction::ToggleDrawer(DrawerTab::Workspaces), self.drawer == Some(DrawerTab::Workspaces), "tool_workspaces", "Workspace Sesi"),
             (IconKind::Users, HitAction::ToggleDrawer(DrawerTab::Profiles), self.drawer == Some(DrawerTab::Profiles), "tool_profiles", "Kelola Profil"),
             (IconKind::Sliders, HitAction::ToggleDrawer(DrawerTab::Monitor), self.drawer == Some(DrawerTab::Monitor), "tool_monitor", "Monitor & Setelan"),
-            (IconKind::ResponsiveSplit, HitAction::ToggleResponsiveSplit, split_active, "tool_split", "Split Desktop & Mobile"),
-            (IconKind::Code, HitAction::DevTools, false, "tool_devtools", "Buka DevTools (F12)"),
         ];
+        if nav.tool_count > 5 {
+            tool_btns.push((
+                IconKind::Toolbox,
+                HitAction::ToggleDrawer(DrawerTab::DeveloperToolbox),
+                self.drawer == Some(DrawerTab::DeveloperToolbox),
+                "tool_toolbox",
+                "Developer Toolbox",
+            ));
+        }
         for (i, (ico, act, active, tip_key, tip_text)) in tool_btns.into_iter().enumerate() {
             let r = nav.tool_rects[i];
             if active || hover.is_some_and(|(hx, hy)| r.contains(hx, hy)) {
@@ -2163,7 +2705,7 @@ impl BrowserWindow {
             }
             let col = if active { pal.accent } else { pal.text_main };
             draw_icon(f, &rt, ico, r, if r.w < 26.0 { 13.5 } else { 15.5 }, col);
-            if matches!(ico, IconKind::Download)
+            let show_dot = (matches!(ico, IconKind::Download)
                 && (self.downloads.iter().any(|d| d.status == DownloadStatus::InProgress)
                     || self.torrents.iter().any(|t| {
                         matches!(
@@ -2172,8 +2714,9 @@ impl BrowserWindow {
                                 | TorrentState::Downloading
                                 | TorrentState::Seeding
                         )
-                    }))
-            {
+                    })))
+                || (matches!(ico, IconKind::Toolbox) && split_active);
+            if show_dot {
                 fill_rounded(
                     &rt,
                     LogicalRect::new(r.x + r.w - 8.5, r.y + r.h - 8.5, 6.0, 6.0),
@@ -2232,8 +2775,23 @@ impl BrowserWindow {
                     fill_rounded(&rt, sbr.desktop_btn, 6.0, if d_hov { pal.hover_overlay } else { pal.surface_bg });
                     draw_rounded(&rt, sbr.desktop_btn, 6.0, 1.0, pal.border);
                     let d_txt = format!("{} - {}%", t.split.desktop_preset.label(), (sl.desktop_zoom * 100.0).round());
-                    draw_text(&rt, &f.ui_11, &d_txt, sbr.desktop_btn, pal.text_main, TextAlign::Center);
-                    hits.push(HitZone { rect: sbr.desktop_btn, action: HitAction::SplitCycleDesktop, in_caption_bar: false });
+                    draw_text(
+                        &rt,
+                        &f.ui_11,
+                        &d_txt,
+                        LogicalRect::new(sbr.desktop_btn.x + 8.0, sbr.desktop_btn.y, (sbr.desktop_btn.w - 24.0).max(20.0), sbr.desktop_btn.h),
+                        pal.text_main,
+                        TextAlign::Left,
+                    );
+                    draw_icon(
+                        f,
+                        &rt,
+                        IconKind::ChevronDown,
+                        LogicalRect::new(sbr.desktop_btn.x + sbr.desktop_btn.w - 18.0, sbr.desktop_btn.y, 14.0, sbr.desktop_btn.h),
+                        10.0,
+                        pal.text_muted,
+                    );
+                    hits.push(HitZone { rect: sbr.desktop_btn, action: HitAction::SplitDropdownDesktop(sbr.desktop_btn), in_caption_bar: false });
 
                     for (cb_rect, checked, label, act) in [
                         (sbr.sync_scroll_btn, t.split.sync_scroll, "Sync Scroll", HitAction::SplitToggleSyncScroll),
@@ -2266,8 +2824,23 @@ impl BrowserWindow {
                     let m_hov = hover.is_some_and(|(hx, hy)| sbr.mobile_btn.contains(hx, hy));
                     fill_rounded(&rt, sbr.mobile_btn, 6.0, if m_hov { pal.hover_overlay } else { pal.surface_bg });
                     draw_rounded(&rt, sbr.mobile_btn, 6.0, 1.0, pal.border);
-                    draw_text(&rt, &f.ui_11, t.split.mobile_preset.label(), sbr.mobile_btn, pal.text_main, TextAlign::Center);
-                    hits.push(HitZone { rect: sbr.mobile_btn, action: HitAction::SplitCycleMobile, in_caption_bar: false });
+                    draw_text(
+                        &rt,
+                        &f.ui_11,
+                        t.split.mobile_preset.label(),
+                        LogicalRect::new(sbr.mobile_btn.x + 8.0, sbr.mobile_btn.y, (sbr.mobile_btn.w - 24.0).max(20.0), sbr.mobile_btn.h),
+                        pal.text_main,
+                        TextAlign::Left,
+                    );
+                    draw_icon(
+                        f,
+                        &rt,
+                        IconKind::ChevronDown,
+                        LogicalRect::new(sbr.mobile_btn.x + sbr.mobile_btn.w - 18.0, sbr.mobile_btn.y, 14.0, sbr.mobile_btn.h),
+                        10.0,
+                        pal.text_muted,
+                    );
+                    hits.push(HitZone { rect: sbr.mobile_btn, action: HitAction::SplitDropdownMobile(sbr.mobile_btn), in_caption_bar: false });
 
                     if hover.is_some_and(|(hx, hy)| sbr.close_btn.contains(hx, hy)) {
                         fill_rounded(&rt, sbr.close_btn, 6.0, pal.hover_overlay);
@@ -2749,7 +3322,689 @@ impl BrowserWindow {
         self.popup.show_menu(screen_x, screen_y, 190.0, rows);
     }
 
+    fn show_drawer_dropdown_menu(
+        &mut self,
+        kind: DropdownKind,
+        anchor_right_x: i32,
+        anchor_y: i32,
+    ) {
+        if self.popup.is_visible()
+            && matches!(&self.menu_ctx, Some(MenuContext::DrawerDropdown(cur)) if cur == &kind)
+        {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let (prefs, lock_enabled, dot_hex) = {
+            let p = self.core.preferences.lock().unwrap();
+            let dot = p.accent_color.clone().unwrap_or_else(|| "#3B82F6".to_string());
+            (p.clone(), self.core.lock.is_enabled(), dot)
+        };
+        let opt = |id: &str, label: &str, active: bool| MenuRow {
+            id: id.into(),
+            label: label.into(),
+            badge_color: if active { Some(dot_hex.clone()) } else { None },
+            is_separator: false,
+        };
+        let rows: Vec<MenuRow> = match &kind {
+            DropdownKind::AppMode => vec![
+                opt("mode:casual", "Kasual", prefs.app_mode == AppMode::Casual),
+                opt("mode:developer", "Developer", prefs.app_mode == AppMode::Developer),
+            ],
+            DropdownKind::Theme => vec![
+                opt("theme:system", "Sistem", prefs.theme == ThemeMode::System),
+                opt("theme:dark", "Gelap", prefs.theme == ThemeMode::Dark),
+                opt("theme:light", "Terang", prefs.theme == ThemeMode::Light),
+            ],
+            DropdownKind::Density => vec![
+                opt("dens:comfortable", "Nyaman", prefs.ui_density == UiDensity::Comfortable),
+                opt("dens:compact", "Ringkas", prefs.ui_density == UiDensity::Compact),
+            ],
+            DropdownKind::SleepMinutes => [0_u32, 5, 15, 30, 60]
+                .into_iter()
+                .map(|m| {
+                    let lbl = if m == 0 { "Mati".into() } else { format!("{m} menit") };
+                    opt(&format!("sleep:{m}"), &lbl, prefs.sleep_idle_minutes == m)
+                })
+                .collect(),
+            DropdownKind::SaveHistory => vec![
+                opt("hist:on", "Aktif", prefs.save_history),
+                opt("hist:off", "Mati", !prefs.save_history),
+            ],
+            DropdownKind::HistoryRetention => [7_u32, 30, 90, 0]
+                .into_iter()
+                .map(|d| {
+                    let lbl = if d == 0 { "Selamanya".into() } else { format!("{d} Hari") };
+                    opt(&format!("ret:{d}"), &lbl, prefs.history_retention_days == d)
+                })
+                .collect(),
+            DropdownKind::SavePasswords => vec![
+                opt("pw:on", "Aktif", prefs.save_passwords),
+                opt("pw:off", "Mati", !prefs.save_passwords),
+            ],
+            DropdownKind::AdblockEnabled => vec![
+                opt("ab:on", "Aktif", prefs.adblock.enabled),
+                opt("ab:off", "Mati", !prefs.adblock.enabled),
+            ],
+            DropdownKind::AdblockCosmetic => vec![
+                opt("abc:on", "Aktif", prefs.adblock.cosmetic_enabled),
+                opt("abc:off", "Mati", !prefs.adblock.cosmetic_enabled),
+            ],
+            DropdownKind::DownloadsDir => vec![
+                opt("dldir:pick", "Pilih Folder", prefs.downloads_dir.is_some()),
+                opt("dldir:reset", "Bawaan OS", prefs.downloads_dir.is_none()),
+            ],
+            DropdownKind::GroupDownloads => vec![
+                opt("dlgrp:on", "Aktif", prefs.group_downloads_by_profile),
+                opt("dlgrp:off", "Mati", !prefs.group_downloads_by_profile),
+            ],
+            DropdownKind::SegmentedDownloads => vec![
+                opt("dlseg:on", "Aktif", prefs.segmented_downloads_enabled),
+                opt("dlseg:off", "Mati", !prefs.segmented_downloads_enabled),
+            ],
+            DropdownKind::DownloadThreads => [1_u8, 4, 8]
+                .into_iter()
+                .map(|t| opt(&format!("dlth:{t}"), &format!("{t} Thread"), prefs.download_threads == t))
+                .collect(),
+            DropdownKind::TorrentEnabled => vec![
+                opt("toren:on", "Aktif", prefs.torrent.enabled),
+                opt("toren:off", "Mati", !prefs.torrent.enabled),
+            ],
+            DropdownKind::TorrentAutoStop => vec![
+                opt("torstop:on", "Ya", prefs.torrent.auto_stop_seed),
+                opt("torstop:off", "Tidak", !prefs.torrent.auto_stop_seed),
+            ],
+            DropdownKind::TorrentDht => {
+                let has_socks = prefs
+                    .torrent
+                    .socks5_proxy
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+                let eff_on = prefs.torrent.enable_dht && !has_socks;
+                vec![
+                    opt("tordht:on", "Aktif", eff_on),
+                    opt("tordht:off", "Mati", !eff_on),
+                ]
+            }
+            DropdownKind::TorrentMaxDown => [
+                (0_u32, "Bebas"),
+                (512, "512 KB/s"),
+                (1024, "1 MB/s"),
+                (5120, "5 MB/s"),
+                (10240, "10 MB/s"),
+            ]
+            .into_iter()
+            .map(|(k, lbl)| opt(&format!("tordn:{k}"), lbl, prefs.torrent.max_download_kbps == k))
+            .collect(),
+            DropdownKind::TorrentMaxUp => [
+                (0_u32, "Bebas"),
+                (128, "128 KB/s"),
+                (512, "512 KB/s"),
+                (1024, "1 MB/s"),
+            ]
+            .into_iter()
+            .map(|(k, lbl)| opt(&format!("torup:{k}"), lbl, prefs.torrent.max_upload_kbps == k))
+            .collect(),
+            DropdownKind::TorrentProxy => {
+                let has_socks = prefs
+                    .torrent
+                    .socks5_proxy
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+                vec![
+                    opt("torpx:edit", "Atur SOCKS5", has_socks),
+                    opt("torpx:direct", "Direct", !has_socks),
+                ]
+            }
+            DropdownKind::SoundMuted => vec![
+                opt("sndmute:off", "Aktif", !prefs.sound_muted),
+                opt("sndmute:on", "Dibisukan", prefs.sound_muted),
+            ],
+            DropdownKind::SoundVolume => [0_u8, 25, 50, 75, 100]
+                .into_iter()
+                .map(|v| {
+                    let lbl = if v == 0 { "0% (Bisu)".into() } else { format!("{v}%") };
+                    opt(&format!("sndvol:{v}"), &lbl, prefs.sound_volume == v)
+                })
+                .collect(),
+            DropdownKind::BrowserLockAction => {
+                if lock_enabled {
+                    vec![
+                        opt("lock:now", "Kunci Sekarang", false),
+                        opt("lock:change", "Ganti Sandi", false),
+                        opt("lock:disable", "Nonaktifkan Kunci", false),
+                    ]
+                } else {
+                    vec![opt("lock:setup", "Aktifkan Kunci", false)]
+                }
+            }
+            DropdownKind::AutoLockMinutes => [0_u32, 5, 15, 30, 60]
+                .into_iter()
+                .map(|m| {
+                    let lbl = if m == 0 { "Mati".into() } else { format!("{m} menit") };
+                    opt(&format!("alock:{m}"), &lbl, prefs.auto_lock_minutes == m)
+                })
+                .collect(),
+            DropdownKind::NetworkProfile => {
+                let list = sync_profiles_store(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    prefs.default_profile.as_deref(),
+                );
+                list.into_iter()
+                    .map(|p| MenuRow {
+                        id: format!("netprof:{}", p.id),
+                        label: p.name,
+                        badge_color: Some(p.color),
+                        is_separator: false,
+                    })
+                    .collect()
+            }
+            DropdownKind::ProfileDns(pid) => {
+                let cur = find_profile_record(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    pid,
+                )
+                .map(|r| r.dns_mode)
+                .unwrap_or(DnsMode::System);
+                vec![
+                    opt("pdns:system", "Sistem", cur == DnsMode::System),
+                    opt("pdns:cf", "Cloudflare", cur == DnsMode::Cloudflare),
+                    opt("pdns:ggl", "Google", cur == DnsMode::Google),
+                    opt("pdns:q9", "Quad9", cur == DnsMode::Quad9),
+                    opt("pdns:ag", "AdGuard", cur == DnsMode::AdGuard),
+                    opt("pdns:custom", "Custom URL", cur == DnsMode::Custom),
+                ]
+            }
+            DropdownKind::ProfileProxy(pid) => {
+                let cur = find_profile_record(
+                    &self.core.profiles_dir,
+                    &self.core.profiles_store_path,
+                    &self.core.profile_names_path,
+                    pid,
+                )
+                .map(|r| r.proxy_mode)
+                .unwrap_or(ProxyMode::Direct);
+                vec![
+                    opt("ppx:direct", "Direct", cur == ProxyMode::Direct),
+                    opt("ppx:http", "HTTP", cur == ProxyMode::Http),
+                    opt("ppx:socks5", "SOCKS5", cur == ProxyMode::Socks5),
+                ]
+            }
+            DropdownKind::DualViewDesktopPreset => {
+                let cur = self
+                    .active_tab()
+                    .map(|t| t.split.desktop_preset)
+                    .unwrap_or_default();
+                vec![
+                    opt("dvdesk:1280", "1280 px", cur == DesktopTargetPreset::W1280),
+                    opt("dvdesk:1440", "1440 px", cur == DesktopTargetPreset::W1440),
+                    opt("dvdesk:auto", "Auto", cur == DesktopTargetPreset::Auto),
+                ]
+            }
+            DropdownKind::DualViewMobilePreset => {
+                let cur = self
+                    .active_tab()
+                    .map(|t| t.split.mobile_preset)
+                    .unwrap_or_default();
+                vec![
+                    opt("dvmob:360", "360 px", cur == MobilePreset::Phone360),
+                    opt("dvmob:390", "390 px", cur == MobilePreset::Phone390),
+                    opt("dvmob:430", "430 px", cur == MobilePreset::Phone430),
+                ]
+            }
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let max_lbl_w = rows
+            .iter()
+            .map(|r| measure_text_width(&self.factories.dwrite, &self.factories.ui_12, &r.label))
+            .fold(90.0_f32, f32::max);
+        let menu_w = (max_lbl_w + 48.0).clamp(150.0, 212.0);
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let menu_w_px = dip_to_px(menu_w, dpi);
+        let est_h_px = dip_to_px((rows.len() as f32) * 32.0 + 16.0, dpi);
+        let x = (anchor_right_x - menu_w_px)
+            .clamp(wr.left + 8, (wr.right - menu_w_px - 8).max(wr.left + 8));
+        let y = if anchor_y + est_h_px > wr.bottom - 8 {
+            (anchor_y - est_h_px - dip_to_px(30.0, dpi)).max(wr.top + 8)
+        } else {
+            anchor_y
+        };
+        self.tooltip_key = None;
+        self.menu_ctx = Some(MenuContext::DrawerDropdown(kind));
+        self.popup.show_menu(x, y, menu_w, rows);
+    }
+
+    fn handle_drawer_dropdown_pick(&mut self, kind: DropdownKind, id: &str) {
+        match kind {
+            DropdownKind::AppMode => match id {
+                "mode:casual" => self.set_app_mode(AppMode::Casual),
+                "mode:developer" => self.set_app_mode(AppMode::Developer),
+                _ => {}
+            },
+            DropdownKind::Theme => {
+                let next = match id {
+                    "theme:system" => Some(ThemeMode::System),
+                    "theme:dark" => Some(ThemeMode::Dark),
+                    "theme:light" => Some(ThemeMode::Light),
+                    _ => None,
+                };
+                if let Some(theme) = next {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.theme = theme;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        self.palette = palette_for(&p.theme, p.accent_color.as_deref());
+                    }
+                    self.apply_theme_to_controls();
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+            }
+            DropdownKind::Density => {
+                let next = match id {
+                    "dens:comfortable" => Some(UiDensity::Comfortable),
+                    "dens:compact" => Some(UiDensity::Compact),
+                    _ => None,
+                };
+                if let Some(dens) = next {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.ui_density = dens;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.layout_children();
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+            }
+            DropdownKind::SleepMinutes => {
+                if let Some(m) = id.strip_prefix("sleep:").and_then(|s| s.parse::<u32>().ok()) {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.sleep_idle_minutes = m;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::SaveHistory => {
+                let on = id == "hist:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.save_history = on;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DropdownKind::HistoryRetention => {
+                if let Some(days) = id.strip_prefix("ret:").and_then(|s| s.parse::<u32>().ok()) {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.history_retention_days = days;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.core.history.set_retention_days(u64::from(days), unix_now_ms());
+                    self.reload_history_rows();
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::SavePasswords => {
+                let on = id == "pw:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.save_passwords = on;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DropdownKind::AdblockEnabled => {
+                let on = id == "ab:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.adblock.enabled = on;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.layout_children();
+                self.reload_active_if_web();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DropdownKind::AdblockCosmetic => {
+                let on = id == "abc:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.adblock.cosmetic_enabled = on;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.reload_active_if_web();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DropdownKind::DownloadsDir => match id {
+                "dldir:pick" => self.handle_drawer_action(DrawerAction::DownloadsPickFolder),
+                "dldir:reset" => self.handle_drawer_action(DrawerAction::DownloadsResetFolder),
+                _ => {}
+            },
+            DropdownKind::GroupDownloads => {
+                let on = id == "dlgrp:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.group_downloads_by_profile = on;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DropdownKind::SegmentedDownloads => {
+                let on = id == "dlseg:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.segmented_downloads_enabled = on;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
+            }
+            DropdownKind::DownloadThreads => {
+                if let Some(t) = id.strip_prefix("dlth:").and_then(|s| s.parse::<u8>().ok()) {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.download_threads = t.clamp(1, 8);
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::TorrentEnabled => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.enabled = id == "toren:on";
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DropdownKind::TorrentAutoStop => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.auto_stop_seed = id == "torstop:on";
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DropdownKind::TorrentDht => {
+                let tor_prefs = {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.torrent.enable_dht = id == "tordht:on";
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    p.torrent.clone()
+                };
+                self.core.torrents.apply_preferences(tor_prefs);
+                self.sync_drawer(false);
+            }
+            DropdownKind::TorrentMaxDown => {
+                if let Some(k) = id.strip_prefix("tordn:").and_then(|s| s.parse::<u32>().ok()) {
+                    let tor_prefs = {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.torrent.max_download_kbps = k;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        p.torrent.clone()
+                    };
+                    self.core.torrents.apply_preferences(tor_prefs);
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::TorrentMaxUp => {
+                if let Some(k) = id.strip_prefix("torup:").and_then(|s| s.parse::<u32>().ok()) {
+                    let tor_prefs = {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.torrent.max_upload_kbps = k;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        p.torrent.clone()
+                    };
+                    self.core.torrents.apply_preferences(tor_prefs);
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::TorrentProxy => match id {
+                "torpx:edit" => self.handle_drawer_action(DrawerAction::EditTorrentProxy),
+                "torpx:direct" => {
+                    let tor_prefs = {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.torrent.socks5_proxy = None;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        p.torrent.clone()
+                    };
+                    self.core.torrents.apply_preferences(tor_prefs);
+                    self.sync_drawer(false);
+                }
+                _ => {}
+            },
+            DropdownKind::SoundMuted => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.sound_muted = id == "sndmute:on";
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_universal_audio();
+                self.layout_children();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DropdownKind::SoundVolume => {
+                if let Some(v) = id.strip_prefix("sndvol:").and_then(|s| s.parse::<u8>().ok()) {
+                    self.handle_drawer_action(DrawerAction::SetSoundVolume(v));
+                }
+            }
+            DropdownKind::BrowserLockAction => match id {
+                "lock:now" => self.handle_drawer_action(DrawerAction::LockNow),
+                "lock:change" => self.handle_drawer_action(DrawerAction::LockChangeOpen),
+                "lock:disable" => self.handle_drawer_action(DrawerAction::LockDisableOpen),
+                "lock:setup" => self.handle_drawer_action(DrawerAction::LockSetupOpen),
+                _ => {}
+            },
+            DropdownKind::AutoLockMinutes => {
+                if let Some(m) = id.strip_prefix("alock:").and_then(|s| s.parse::<u32>().ok()) {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.auto_lock_minutes = m;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::NetworkProfile => {
+                if let Some(pid) = id.strip_prefix("netprof:") {
+                    self.monitor_dns_profile_id = Some(pid.to_string());
+                    self.revealed_password_id = None;
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::ProfileDns(pid) => match id {
+                "pdns:system" => self.handle_drawer_action(DrawerAction::ProfileSetDnsPreset(pid, DnsMode::System)),
+                "pdns:cf" => self.handle_drawer_action(DrawerAction::ProfileSetDnsPreset(pid, DnsMode::Cloudflare)),
+                "pdns:ggl" => self.handle_drawer_action(DrawerAction::ProfileSetDnsPreset(pid, DnsMode::Google)),
+                "pdns:q9" => self.handle_drawer_action(DrawerAction::ProfileSetDnsPreset(pid, DnsMode::Quad9)),
+                "pdns:ag" => self.handle_drawer_action(DrawerAction::ProfileSetDnsPreset(pid, DnsMode::AdGuard)),
+                "pdns:custom" => self.handle_drawer_action(DrawerAction::ProfileEditDnsCustom(pid)),
+                _ => {}
+            },
+            DropdownKind::ProfileProxy(pid) => match id {
+                "ppx:direct" => self.handle_drawer_action(DrawerAction::ProfileSetProxyDirect(pid)),
+                "ppx:http" => self.handle_drawer_action(DrawerAction::ProfileEditProxy(pid, Some(ProxyMode::Http))),
+                "ppx:socks5" => self.handle_drawer_action(DrawerAction::ProfileEditProxy(pid, Some(ProxyMode::Socks5))),
+                _ => {}
+            },
+            DropdownKind::DualViewDesktopPreset => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                let next = match id {
+                    "dvdesk:1280" => Some(DesktopTargetPreset::W1280),
+                    "dvdesk:1440" => Some(DesktopTargetPreset::W1440),
+                    "dvdesk:auto" => Some(DesktopTargetPreset::Auto),
+                    _ => None,
+                };
+                if let (Some(preset), Some(t)) = (next, self.active_tab_mut()) {
+                    t.split.desktop_preset = preset;
+                    self.layout_children();
+                    if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                        self.sync_drawer(false);
+                    }
+                    self.repaint();
+                }
+            }
+            DropdownKind::DualViewMobilePreset => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                let next = match id {
+                    "dvmob:360" => Some(MobilePreset::Phone360),
+                    "dvmob:390" => Some(MobilePreset::Phone390),
+                    "dvmob:430" => Some(MobilePreset::Phone430),
+                    _ => None,
+                };
+                if let (Some(preset), Some(t)) = (next, self.active_tab_mut()) {
+                    t.split.mobile_preset = preset;
+                    t.last_mobile_emulation = None;
+                    self.layout_children();
+                    if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                        self.sync_drawer(false);
+                    }
+                    self.repaint();
+                }
+            }
+        }
+    }
+
+    fn handle_drawer_tooltip_changed(&mut self, tooltip: Option<(String, String, i32, i32)>) {
+        if self.menu_ctx.is_some() {
+            return;
+        }
+        match tooltip {
+            Some((key, text, center_x, top_y)) => {
+                let text_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, &text);
+                let tip_w = (text_w + 18.0).clamp(54.0, 260.0);
+                let mut wr = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(self.hwnd, &mut wr);
+                }
+                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+                let tip_w_px = dip_to_px(tip_w, dpi);
+                let x = (center_x - tip_w_px / 2)
+                    .clamp(wr.left + 8, (wr.right - tip_w_px - 8).max(wr.left + 8));
+                self.tooltip_key = Some(key);
+                self.popup.show_tooltip(x, top_y, tip_w, text);
+            }
+            None => {
+                self.tooltip_key = None;
+                self.popup.hide();
+            }
+        }
+    }
+
+    fn omnibox_adblock_chip_width(&self, ab: &roletab_core::adblock::AdblockPreferences, omni_w: f32) -> f32 {
+        if !ab.enabled {
+            return 0.0;
+        }
+        let active_url = self.active_tab().map(|t| t.entry.url.as_str()).unwrap_or("");
+        let host = extract_http_host(active_url).unwrap_or_default();
+        let local_bypass = !host.is_empty() && is_local_bypass_host(&host);
+        let site_wl = !host.is_empty() && is_whitelisted(&host, &ab.whitelist);
+        let blocked = self.active_tab().map(|t| t.adblock_blocked).unwrap_or(0);
+        let show_count = !local_bypass && !site_wl && blocked > 0;
+        compute_omnibox_adblock_chip_w(omni_w, true, show_count)
+    }
+
+    fn reload_active_if_web(&self) {
+        let Some(t) = self.active_tab() else {
+            return;
+        };
+        if is_blank_url(&t.entry.url) || t.entry.is_sleeping {
+            return;
+        }
+        let id = t.entry.id.clone();
+        let split_on = t.split.enabled;
+        let ctrls = self.controllers.borrow();
+        if let Some(c) = ctrls.get(&id) {
+            c.reload();
+        }
+        if split_on {
+            if let Some(mc) = ctrls.get(&mobile_ctrl_key(&id)) {
+                mc.reload();
+            }
+        }
+    }
+
+    fn show_adblock_quick_popup(&mut self, rect: LogicalRect) {
+        if self.popup.is_visible() && matches!(self.menu_ctx, Some(MenuContext::AdblockQuick)) {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let ab_prefs = self.core.preferences.lock().unwrap().adblock.clone();
+        let (tab_id, url, tab_blocked) = self
+            .active_tab()
+            .map(|t| (t.entry.id.clone(), t.entry.url.clone(), t.adblock_blocked))
+            .unwrap_or_default();
+        let host = extract_http_host(&url).unwrap_or_default();
+        let is_local = !host.is_empty() && is_local_bypass_host(&host);
+        let whitelisted = !host.is_empty() && is_whitelisted(&host, &ab_prefs.whitelist);
+        let stats = self.core.adblock.tab_stats(&tab_id, &url, &ab_prefs);
+        let eff_tab_blocked = tab_blocked.max(stats.blocked_count);
+        let session_blocked = self.core.adblock.session_blocked_total();
+
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let mut pt = POINT {
+            x: dip_to_px(rect.x + rect.w, dpi),
+            y: dip_to_px(rect.y + rect.h + 4.0, dpi),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let pop_w_px = dip_to_px(328.0, dpi);
+        let x = (pt.x - pop_w_px).clamp(wr.left + 8, (wr.right - pop_w_px - 8).max(wr.left + 8));
+
+        self.tooltip_key = None;
+        self.menu_ctx = Some(MenuContext::AdblockQuick);
+        self.popup.show_adblock_quick(
+            x,
+            pt.y,
+            host,
+            ab_prefs.enabled,
+            whitelisted,
+            is_local,
+            eff_tab_blocked,
+            session_blocked,
+        );
+    }
+
     fn handle_action(&mut self, action: HitAction) {
+        if self.core.lock.is_locked() {
+            match action {
+                HitAction::WinMin => { self.pending_win_cmd = Some(PendingWinCmd::Minimize); }
+                HitAction::WinMax => { self.pending_win_cmd = Some(PendingWinCmd::ToggleMaximize); }
+                HitAction::WinClose => { self.pending_win_cmd = Some(PendingWinCmd::Close); }
+                HitAction::LockUnlockSubmit => self.try_unlock_browser(),
+                _ => {}
+            }
+            return;
+        }
         match action {
             HitAction::TabSelect(i) => {
                 if let Some(t) = self.tabs.get(i) {
@@ -2842,47 +4097,74 @@ impl BrowserWindow {
                 self.navigate_active(&target);
             }
             HitAction::OmniboxZoom => self.adjust_active_zoom(None),
+            HitAction::OmniboxAudioMute => self.handle_drawer_action(DrawerAction::ToggleSoundMuted),
+            HitAction::OmniboxAdblock(rect) => self.show_adblock_quick_popup(rect),
             HitAction::OmniboxGo => {
                 let text = get_edit_text(self.url_edit);
                 self.navigate_active(&text);
             }
+            HitAction::LockUnlockSubmit => self.try_unlock_browser(),
             HitAction::UpdatePill => {
                 self.monitor_subtab = MonitorSubTab::Info;
                 self.toggle_drawer(DrawerTab::Monitor);
             }
             HitAction::ToggleDrawer(dt) => self.toggle_drawer(dt),
-            HitAction::ToggleResponsiveSplit => {
-                let cur = self.active_tab().is_some_and(|t| t.split.enabled);
-                self.set_active_split_enabled(!cur);
-            }
-            HitAction::SplitCycleDesktop => {
-                if let Some(t) = self.active_tab_mut() {
-                    t.split.desktop_preset = t.split.desktop_preset.cycle();
+            HitAction::SplitDropdownDesktop(rect) => {
+                if !self.is_dev_mode() {
+                    return;
                 }
-                self.layout_children();
-                self.repaint();
-            }
-            HitAction::SplitCycleMobile => {
-                if let Some(t) = self.active_tab_mut() {
-                    t.split.mobile_preset = t.split.mobile_preset.cycle();
-                    t.last_mobile_emulation = None;
+                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+                let mut pt = POINT {
+                    x: dip_to_px(rect.x + rect.w, dpi),
+                    y: dip_to_px(rect.y + rect.h + 2.0, dpi),
+                };
+                unsafe {
+                    let _ = ClientToScreen(self.hwnd, &mut pt);
                 }
-                self.layout_children();
-                self.repaint();
+                self.show_drawer_dropdown_menu(DropdownKind::DualViewDesktopPreset, pt.x, pt.y);
+            }
+            HitAction::SplitDropdownMobile(rect) => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+                let mut pt = POINT {
+                    x: dip_to_px(rect.x + rect.w, dpi),
+                    y: dip_to_px(rect.y + rect.h + 2.0, dpi),
+                };
+                unsafe {
+                    let _ = ClientToScreen(self.hwnd, &mut pt);
+                }
+                self.show_drawer_dropdown_menu(DropdownKind::DualViewMobilePreset, pt.x, pt.y);
             }
             HitAction::SplitToggleSyncScroll => {
+                if !self.is_dev_mode() {
+                    return;
+                }
                 if let Some(t) = self.active_tab_mut() {
                     t.split.sync_scroll = !t.split.sync_scroll;
+                }
+                if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                    self.sync_drawer(false);
                 }
                 self.repaint();
             }
             HitAction::SplitToggleSyncInput => {
+                if !self.is_dev_mode() {
+                    return;
+                }
                 if let Some(t) = self.active_tab_mut() {
                     t.split.sync_input = !t.split.sync_input;
+                }
+                if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                    self.sync_drawer(false);
                 }
                 self.repaint();
             }
             HitAction::SplitToggleSyncClick => {
+                if !self.is_dev_mode() {
+                    return;
+                }
                 self.tooltip_key = None;
                 self.popup.hide();
                 let mut ask_id = None;
@@ -2896,9 +4178,15 @@ impl BrowserWindow {
                 if let Some(tid) = ask_id {
                     self.pending_modal = Some(PendingModal::ConfirmSyncClick(tid));
                 }
+                if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                    self.sync_drawer(false);
+                }
                 self.repaint();
             }
             HitAction::SplitToggleMobileUa => {
+                if !self.is_dev_mode() {
+                    return;
+                }
                 let mut reload_mobile_key = None;
                 if let Some(t) = self.active_tab_mut() {
                     t.split.mobile_ua = !t.split.mobile_ua;
@@ -2913,10 +4201,16 @@ impl BrowserWindow {
                         mc.reload();
                     }
                 }
+                if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                    self.sync_drawer(false);
+                }
                 self.repaint();
             }
             HitAction::SplitClose => self.set_active_split_enabled(false),
             HitAction::DevTools => {
+                if !self.is_dev_mode() {
+                    return;
+                }
                 if let Some(t) = self.active_tab() {
                     let id = t.entry.id.clone();
                     if t.split.enabled && !is_blank_url(&t.entry.url) {
@@ -3017,6 +4311,9 @@ impl BrowserWindow {
     }
 
     fn toggle_drawer(&mut self, dt: DrawerTab) {
+        if dt == DrawerTab::DeveloperToolbox && !self.is_dev_mode() {
+            return;
+        }
         if self.drawer == Some(dt) {
             self.drawer = None;
             self.drawer_win.hide();
@@ -3024,6 +4321,7 @@ impl BrowserWindow {
             self.drawer = Some(dt);
             self.history_filter.clear();
             self.download_query.clear();
+            self.dev_query.clear();
             if dt == DrawerTab::History {
                 self.reload_history_rows();
             }
@@ -3196,80 +4494,6 @@ impl BrowserWindow {
                 }
                 self.sync_drawer(false);
             }
-            DrawerAction::ToggleGroupDownloads => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.group_downloads_by_profile = !p.group_downloads_by_profile;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.sync_drawer(false);
-            }
-            DrawerAction::ToggleSegmentedDownloads => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.segmented_downloads_enabled = !p.segmented_downloads_enabled;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.sync_drawer(false);
-            }
-            DrawerAction::CycleDownloadThreads => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.cycle_download_threads();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.sync_drawer(false);
-            }
-            DrawerAction::ToggleTorrentEnabled => {
-                let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.torrent.enabled = !p.torrent.enabled;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    p.torrent.clone()
-                };
-                self.core.torrents.apply_preferences(tor_prefs);
-                self.sync_drawer(false);
-            }
-            DrawerAction::ToggleTorrentAutoStop => {
-                let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.torrent.auto_stop_seed = !p.torrent.auto_stop_seed;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    p.torrent.clone()
-                };
-                self.core.torrents.apply_preferences(tor_prefs);
-                self.sync_drawer(false);
-            }
-            DrawerAction::ToggleTorrentDht => {
-                let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.torrent.enable_dht = !p.torrent.enable_dht;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    p.torrent.clone()
-                };
-                self.core.torrents.apply_preferences(tor_prefs);
-                self.sync_drawer(false);
-            }
-            DrawerAction::CycleTorrentMaxDown => {
-                let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.torrent.cycle_max_download_kbps();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    p.torrent.clone()
-                };
-                self.core.torrents.apply_preferences(tor_prefs);
-                self.sync_drawer(false);
-            }
-            DrawerAction::CycleTorrentMaxUp => {
-                let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.torrent.cycle_max_upload_kbps();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    p.torrent.clone()
-                };
-                self.core.torrents.apply_preferences(tor_prefs);
-                self.sync_drawer(false);
-            }
             DrawerAction::EditTorrentProxy => {
                 self.pending_modal = Some(PendingModal::EditTorrentProxy);
             }
@@ -3296,80 +4520,6 @@ impl BrowserWindow {
             }
             DrawerAction::TabSleep(tid) => {
                 self.sleep_tab(&tid);
-                self.sync_drawer(false);
-            }
-            DrawerAction::CycleTheme => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.cycle_theme();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    self.palette = palette_for(&p.theme, p.accent_color.as_deref());
-                }
-                self.apply_theme_to_controls();
-                self.sync_drawer(false);
-                self.repaint();
-            }
-            DrawerAction::CycleDensity => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.cycle_density();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.layout_children();
-                self.repaint();
-            }
-            DrawerAction::CycleSleepMinutes => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.cycle_sleep_idle_minutes();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.sync_drawer(false);
-            }
-            DrawerAction::ToggleSaveHistory => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.save_history = !p.save_history;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.sync_drawer(false);
-            }
-            DrawerAction::CycleHistoryRetention => {
-                let next = {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    let val = p.cycle_history_retention_days();
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                    val
-                };
-                self.core.history.set_retention_days(u64::from(next), unix_now_ms());
-                self.reload_history_rows();
-                self.sync_drawer(false);
-            }
-            DrawerAction::ToggleSavePasswords => {
-                {
-                    let mut p = self.core.preferences.lock().unwrap();
-                    p.save_passwords = !p.save_passwords;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
-                }
-                self.sync_drawer(false);
-            }
-            DrawerAction::MonitorCycleProfile => {
-                let def = self.core.preferences.lock().unwrap().default_profile.clone();
-                let list = sync_profiles_store(
-                    &self.core.profiles_dir,
-                    &self.core.profiles_store_path,
-                    &self.core.profile_names_path,
-                    def.as_deref(),
-                );
-                if !list.is_empty() {
-                    let cur = self.monitor_dns_profile_id.as_deref();
-                    let next_idx = cur
-                        .and_then(|cid| list.iter().position(|p| p.id == cid))
-                        .map(|i| (i + 1) % list.len())
-                        .unwrap_or(0);
-                    self.monitor_dns_profile_id = Some(list[next_idx].id.clone());
-                    self.revealed_password_id = None;
-                }
                 self.sync_drawer(false);
             }
             DrawerAction::ProfileSetDnsPreset(pid, mode) => {
@@ -3447,6 +4597,100 @@ impl BrowserWindow {
                 let _ = self.core.passwords.clear_never_origins(&pid);
                 self.sync_drawer(false);
             }
+            DrawerAction::ToggleSoundMuted => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.sound_muted = !p.sound_muted;
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_universal_audio();
+                self.layout_children();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::SetSoundVolume(vol) => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.set_sound_volume(vol);
+                    if vol > 0 && p.sound_muted {
+                        p.sound_muted = false;
+                    }
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_universal_audio();
+                self.layout_children();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::LockSetupOpen => {
+                self.pending_modal = Some(PendingModal::LockSetup(None));
+            }
+            DrawerAction::LockNow => {
+                self.lock_browser_now();
+            }
+            DrawerAction::LockChangeOpen => {
+                self.pending_modal = Some(PendingModal::LockChange(None));
+            }
+            DrawerAction::LockDisableOpen => {
+                self.pending_modal = Some(PendingModal::LockDisable(None));
+            }
+            DrawerAction::OpenDropdown(_) => {}
+            DrawerAction::AdblockAddWhitelist => {
+                self.pending_modal = Some(PendingModal::AddAdblockWhitelist(None));
+            }
+            DrawerAction::AdblockRemoveWhitelist(dom) => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    if remove_whitelist(&mut p.adblock.whitelist, &dom) {
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                }
+                self.reload_active_if_web();
+                self.sync_drawer(false);
+                self.repaint();
+            }
+            DrawerAction::DevClearQuery => {
+                self.drawer_win.clear_edit();
+                self.dev_query.clear();
+                self.sync_drawer(false);
+            }
+            DrawerAction::DevToggleTool(tid) => {
+                if !self.is_dev_mode() {
+                    return;
+                }
+                match tid {
+                    DevToolId::DualView => {
+                        let cur = self.active_tab().is_some_and(|t| t.split.enabled);
+                        self.set_active_split_enabled(!cur);
+                        if !cur {
+                            self.dev_active_config_tab = DevToolId::DualView;
+                        }
+                        self.sync_drawer(false);
+                    }
+                    DevToolId::DevTools => {
+                        self.handle_action(HitAction::DevTools);
+                    }
+                }
+            }
+            DrawerAction::DevSelectConfigTab(tid) => {
+                self.dev_active_config_tab = tid;
+                self.sync_drawer(false);
+            }
+            DrawerAction::DevSplitToggleSyncScroll => {
+                self.handle_action(HitAction::SplitToggleSyncScroll);
+            }
+            DrawerAction::DevSplitToggleSyncInput => {
+                self.handle_action(HitAction::SplitToggleSyncInput);
+            }
+            DrawerAction::DevSplitToggleSyncClick => {
+                self.handle_action(HitAction::SplitToggleSyncClick);
+            }
+            DrawerAction::DevSplitToggleMobileUa => {
+                self.handle_action(HitAction::SplitToggleMobileUa);
+            }
+            DrawerAction::DevOpenDevTools => {
+                self.handle_action(HitAction::DevTools);
+            }
             DrawerAction::CheckUpdate => {
                 self.update_status = "Memeriksa pembaruan...".into();
                 self.update_percent = None;
@@ -3472,7 +4716,7 @@ impl BrowserWindow {
         let old_font = self.edit_font.get();
         self.edit_font.set(new_font);
         unsafe {
-            for ed in [self.url_edit, self.find_edit] {
+            for ed in [self.url_edit, self.find_edit, self.lock_edit] {
                 SendMessageW(
                     ed,
                     WM_SETFONT,
@@ -3498,7 +4742,7 @@ impl BrowserWindow {
         }
         let b = unsafe { CreateSolidBrush(self.palette.omnibox_bg_ref) };
         self.edit_brush.set(b);
-        for ed in [self.url_edit, self.find_edit] {
+        for ed in [self.url_edit, self.find_edit, self.lock_edit] {
             unsafe {
                 let _ = InvalidateRect(Some(ed), None, true);
             }
@@ -3533,7 +4777,12 @@ impl BrowserWindow {
     }
 
     fn handle_shortcut(&mut self, action: &str) {
+        if self.core.lock.is_locked() {
+            return;
+        }
+        self.core.lock.touch_activity(unix_now_secs());
         match action {
+            "lock_browser" => self.lock_browser_now(),
             "new_tab" => self.handle_action(HitAction::NewTab),
             "close_tab" => {
                 if let Some(id) = self.active_tab_id.clone() {
@@ -3589,6 +4838,7 @@ impl BrowserWindow {
                             t.entry.memory_mb = read_process_memory_mb(pid);
                         }
                     }
+                    self.sync_universal_audio();
                     self.layout_children();
                     self.repaint();
                 }
@@ -3732,6 +4982,10 @@ impl BrowserWindow {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
                             t.entry.is_playing_audio = playing;
                         }
+                        if playing {
+                            self.sync_universal_audio();
+                        }
+                        self.layout_children();
                         self.repaint();
                     }
                 }
@@ -3792,6 +5046,9 @@ impl BrowserWindow {
                     username,
                     password,
                 } => {
+                    if self.core.lock.is_locked() {
+                        return;
+                    }
                     let save_enabled = self.core.preferences.lock().unwrap().save_passwords;
                     let Some(tab) = self.tabs.iter().find(|t| t.entry.id == tab_id) else {
                         return;
@@ -3851,7 +5108,13 @@ impl BrowserWindow {
                     }
                 }
                 AppEvent::OpenLinkInProfile { profile_id, is_ephemeral, url } => {
-                    self.open_tab(profile_id, is_ephemeral, Some(&url));
+                    if self.core.lock.is_locked() {
+                        if self.pending_startup_tab.is_none() && self.tabs.is_empty() {
+                            self.pending_startup_tab = Some((profile_id, is_ephemeral, Some(url)));
+                        }
+                    } else {
+                        self.open_tab(profile_id, is_ephemeral, Some(&url));
+                    }
                 }
                 AppEvent::DownloadStarted {
                     dl_id,
@@ -4162,7 +5425,10 @@ impl BrowserWindow {
                                 _ => {}
                             }
                         }
-                        None => {}
+                        Some(MenuContext::DrawerDropdown(kind)) => {
+                            self.handle_drawer_dropdown_pick(kind, &id);
+                        }
+                        Some(MenuContext::AdblockQuick) | None => {}
                     }
                 }
                 AppEvent::PopupDismissed => {
@@ -4170,13 +5436,22 @@ impl BrowserWindow {
                     self.menu_ctx = None;
                 }
                 AppEvent::DrawerAction { action, anchor_x, anchor_y } => {
-                    if let DrawerAction::ProfileMenu(pid) = action {
-                        self.show_profile_actions_menu(pid, anchor_x, anchor_y);
-                    } else {
-                        self.popup.hide();
-                        self.menu_ctx = None;
-                        self.handle_drawer_action(action);
+                    match action {
+                        DrawerAction::ProfileMenu(pid) => {
+                            self.show_profile_actions_menu(pid, anchor_x, anchor_y);
+                        }
+                        DrawerAction::OpenDropdown(kind) => {
+                            self.show_drawer_dropdown_menu(kind, anchor_x, anchor_y);
+                        }
+                        other => {
+                            self.popup.hide();
+                            self.menu_ctx = None;
+                            self.handle_drawer_action(other);
+                        }
                     }
+                }
+                AppEvent::DrawerTooltipChanged { tooltip } => {
+                    self.handle_drawer_tooltip_changed(tooltip);
                 }
                 AppEvent::DrawerHistoryQuery(q) => {
                     self.history_filter = q;
@@ -4186,6 +5461,60 @@ impl BrowserWindow {
                 AppEvent::DrawerDownloadQuery(q) => {
                     self.download_query = q;
                     self.sync_drawer(false);
+                }
+                AppEvent::DrawerDevToolsQuery(q) => {
+                    self.dev_query = q;
+                    self.sync_drawer(false);
+                }
+                AppEvent::AdblockStatsChanged { tab_id, blocked_count } => {
+                    if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == tab_id) {
+                        t.adblock_blocked = blocked_count;
+                    }
+                    if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                        self.repaint();
+                    }
+                }
+                AppEvent::AdblockQuickAction(cmd) => {
+                    self.popup.hide();
+                    self.menu_ctx = None;
+                    match cmd.as_str() {
+                        "ab:site" => {
+                            if let Some(url) = self.active_tab().map(|t| t.entry.url.clone()) {
+                                let changed = {
+                                    let mut p = self.core.preferences.lock().unwrap();
+                                    let res = toggle_site_whitelist(&mut p.adblock.whitelist, &url);
+                                    if res.is_ok() {
+                                        let _ = save_preferences(&self.core.prefs_path, &p);
+                                    }
+                                    res.is_ok()
+                                };
+                                if changed {
+                                    self.layout_children();
+                                    self.reload_active_if_web();
+                                    self.sync_drawer(false);
+                                    self.repaint();
+                                }
+                            }
+                        }
+                        "ab:global" => {
+                            {
+                                let mut p = self.core.preferences.lock().unwrap();
+                                p.adblock.enabled = !p.adblock.enabled;
+                                let _ = save_preferences(&self.core.prefs_path, &p);
+                            }
+                            self.layout_children();
+                            self.reload_active_if_web();
+                            self.sync_drawer(false);
+                            self.repaint();
+                        }
+                        "ab:manage" => {
+                            self.monitor_subtab = MonitorSubTab::Settings;
+                            self.drawer = Some(DrawerTab::Monitor);
+                            self.sync_drawer(false);
+                            self.repaint();
+                        }
+                        _ => {}
+                    }
                 }
                 AppEvent::ManualDownloadReady {
                     tab_id,
@@ -4327,6 +5656,9 @@ impl BrowserWindow {
                     self.repaint();
                 }
                 AppEvent::ScrollSynced { tab_id, pane, ratio } => {
+                    if !self.is_dev_mode() {
+                        continue;
+                    }
                     let sync_enabled = self
                         .tabs
                         .iter()
@@ -4347,6 +5679,9 @@ impl BrowserWindow {
                     pane,
                     payload_json,
                 } => {
+                    if !self.is_dev_mode() {
+                        continue;
+                    }
                     let sync_enabled = self
                         .tabs
                         .iter()
@@ -4367,6 +5702,9 @@ impl BrowserWindow {
                     pane,
                     payload_json,
                 } => {
+                    if !self.is_dev_mode() {
+                        continue;
+                    }
                     let sync_enabled = self
                         .tabs
                         .iter()
@@ -4387,6 +5725,12 @@ impl BrowserWindow {
     }
 
     fn run_sleep_tick(&mut self) {
+        let now = unix_now_secs();
+        let auto_lock_mins = self.core.preferences.lock().unwrap().auto_lock_minutes;
+        if self.core.lock.check_auto_lock(auto_lock_mins, now) {
+            self.lock_browser_now();
+            return;
+        }
         for t in &mut self.tabs {
             if let Some(pid) = t.entry.browser_pid {
                 if !t.entry.is_sleeping {
@@ -4572,7 +5916,13 @@ unsafe extern "system" fn edit_subclass_proc(
                 }
                 return LRESULT(0);
             }
-            (1 | 2, WM_CHAR) if matches!(wparam.0, 0x09 | 0x0D | 0x1B) => {
+            (3, WM_KEYDOWN) if wparam.0 == 0x0D => {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.try_unlock_browser();
+                }
+                return LRESULT(0);
+            }
+            (1 | 2 | 3, WM_CHAR) if matches!(wparam.0, 0x09 | 0x0D | 0x1B) => {
                 return LRESULT(0);
             }
             _ => {}
@@ -5341,6 +6691,87 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::LockSetup(err) => {
+            let mut cur_err = err;
+            while let Some((pw, confirm)) =
+                show_setup_browser_lock_modal(hwnd, factories.clone(), palette, cur_err.as_deref())
+            {
+                match core.lock.setup_password(&pw, &confirm, unix_now_secs()) {
+                    Ok(()) => {
+                        let bw = bundle.state.borrow();
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        break;
+                    }
+                    Err(e) => {
+                        cur_err = Some(e);
+                    }
+                }
+            }
+        }
+        PendingModal::LockChange(err) => {
+            let mut cur_err = err;
+            while let Some((old_pw, new_pw, confirm_pw)) =
+                show_change_browser_lock_modal(hwnd, factories.clone(), palette, cur_err.as_deref())
+            {
+                match core.lock.change_password(&old_pw, &new_pw, &confirm_pw, unix_now_secs()) {
+                    Ok(()) => {
+                        let bw = bundle.state.borrow();
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        break;
+                    }
+                    Err(e) => {
+                        cur_err = Some(e);
+                    }
+                }
+            }
+        }
+        PendingModal::LockDisable(err) => {
+            let mut cur_err = err;
+            while let Some(old_pw) =
+                show_disable_browser_lock_modal(hwnd, factories.clone(), palette, cur_err.as_deref())
+            {
+                match core.lock.disable_password(&old_pw, unix_now_secs()) {
+                    Ok(()) => {
+                        let bw = bundle.state.borrow();
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        break;
+                    }
+                    Err(e) => {
+                        cur_err = Some(e);
+                    }
+                }
+            }
+        }
+        PendingModal::AddAdblockWhitelist(err) => {
+            let mut cur_err = err;
+            while let Some(raw_dom) =
+                show_adblock_whitelist_modal(hwnd, factories.clone(), palette, cur_err.as_deref())
+            {
+                let res = {
+                    let mut p = core.preferences.lock().unwrap();
+                    let r = add_whitelist(&mut p.adblock.whitelist, &raw_dom);
+                    if r.is_ok() {
+                        let _ = save_preferences(&core.prefs_path, &p);
+                    }
+                    r
+                };
+                match res {
+                    Ok(_) => {
+                        let bw = bundle.state.borrow();
+                        bw.reload_active_if_web();
+                        bw.sync_drawer(false);
+                        bw.repaint();
+                        break;
+                    }
+                    Err(e) => {
+                        cur_err = Some(e);
+                    }
+                }
+            }
+        }
         PendingModal::ConfirmSyncClick(tid) => {
             let warning_msg = concat!(
                 "Aktifkan Sync Click hanya saat menguji UI aman (tab, modal, drawer).\n\n",
@@ -5361,6 +6792,9 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 let mut bw = bundle.state.borrow_mut();
                 if let Some(t) = bw.tabs.iter_mut().find(|x| x.entry.id == tid) {
                     t.split.sync_click = true;
+                }
+                if bw.drawer == Some(DrawerTab::DeveloperToolbox) {
+                    bw.sync_drawer(false);
                 }
                 bw.repaint();
             }
@@ -5685,6 +7119,7 @@ unsafe extern "system" fn main_wnd_proc(
             let px = px_to_dip((lparam.0 & 0xFFFF) as i16 as i32, dpi);
             let py = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as i32, dpi);
             if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                bw.core.lock.touch_activity(unix_now_secs());
                 let hit = bw.hit_at(px, py);
                 let is_toggle_menu = matches!(
                     hit,
@@ -5724,6 +7159,7 @@ unsafe extern "system" fn main_wnd_proc(
                 .state
                 .try_borrow()
                 .ok()
+                .filter(|bw| !bw.core.lock.is_locked())
                 .and_then(|bw| match bw.hit_at(px, py) {
                     Some(HitAction::TabSelect(i)) => Some(i),
                     _ => None,
@@ -5744,12 +7180,14 @@ unsafe extern "system" fn main_wnd_proc(
             let px = px_to_dip(pt_client.x, dpi);
             let py = px_to_dip(pt_client.y, dpi);
             if let Ok(mut bw) = bundle.state.try_borrow_mut() {
-                if let Some(HitAction::TabSelect(i)) = bw.hit_at(px, py) {
-                    if let Some(t) = bw.tabs.get(i) {
-                        let tid = t.entry.id.clone();
-                        let mut pt_scr = pt_client;
-                        let _ = ClientToScreen(hwnd, &mut pt_scr);
-                        bw.show_tab_context_menu(tid, pt_scr);
+                if !bw.core.lock.is_locked() {
+                    if let Some(HitAction::TabSelect(i)) = bw.hit_at(px, py) {
+                        if let Some(t) = bw.tabs.get(i) {
+                            let tid = t.entry.id.clone();
+                            let mut pt_scr = pt_client;
+                            let _ = ClientToScreen(hwnd, &mut pt_scr);
+                            bw.show_tab_context_menu(tid, pt_scr);
+                        }
                     }
                 }
             }
@@ -5758,18 +7196,20 @@ unsafe extern "system" fn main_wnd_proc(
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32;
             if let Ok(mut bw) = bundle.state.try_borrow_mut() {
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let mut pt = POINT {
-                    x: (lparam.0 & 0xFFFF) as i16 as i32,
-                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
-                };
-                let _ = ScreenToClient(hwnd, &mut pt);
-                let py = px_to_dip(pt.y, dpi);
-                let density = bw.core.preferences.lock().unwrap().ui_density;
-                let (tab_h, _) = shell_metrics(density);
-                if py < tab_h {
-                    bw.tab_scroll_x = (bw.tab_scroll_x - delta * 0.4).max(0.0);
-                    bw.repaint();
+                if !bw.core.lock.is_locked() {
+                    let dpi = GetDpiForWindow(hwnd).max(96);
+                    let mut pt = POINT {
+                        x: (lparam.0 & 0xFFFF) as i16 as i32,
+                        y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                    };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    let py = px_to_dip(pt.y, dpi);
+                    let density = bw.core.preferences.lock().unwrap().ui_density;
+                    let (tab_h, _) = shell_metrics(density);
+                    if py < tab_h {
+                        bw.tab_scroll_x = (bw.tab_scroll_x - delta * 0.4).max(0.0);
+                        bw.repaint();
+                    }
                 }
             }
             LRESULT(0)
@@ -5800,6 +7240,7 @@ unsafe extern "system" fn main_wnd_proc(
             {
                 let bw = bundle.state.borrow();
                 bw.core.history.flush_dirty();
+                bw.core.passwords.clear_memory_cache();
                 bw.core
                     .torrents
                     .shutdown_graceful(std::time::Duration::from_millis(450));
@@ -5899,14 +7340,17 @@ mod tests {
 
     #[test]
     fn computes_responsive_nav_layout_without_overlap_or_overflow() {
-        for (w, has_upd) in [(460.0, true), (540.0, false), (800.0, true), (1920.0, true)] {
-            let nav = compute_nav_layout(w, 38.0, 40.0, 72.0, has_upd);
-            let omni_right = nav.omnibox_rect.x + nav.omnibox_rect.w;
-            let first_tool = nav.tool_rects[0].x;
-            let last_tool = nav.tool_rects[6];
-            assert!(omni_right <= first_tool + 0.1, "omnibox overlapped right tools at w={w}");
-            assert!(last_tool.x + last_tool.w <= w + 0.1, "right tools overflowed window at w={w}");
-            assert!(nav.nav_xs[3] + 28.0 <= nav.role_rect.x, "nav buttons overlapped role pill at w={w}");
+        for (mode, expected_cnt) in [(AppMode::Casual, 5usize), (AppMode::Developer, 6usize)] {
+            for (w, has_upd) in [(460.0, true), (540.0, false), (800.0, true), (1920.0, true)] {
+                let nav = compute_nav_layout(w, 38.0, 40.0, 72.0, has_upd, mode);
+                assert_eq!(nav.tool_count, expected_cnt);
+                let omni_right = nav.omnibox_rect.x + nav.omnibox_rect.w;
+                let first_tool = nav.tool_rects[0].x;
+                let last_tool = nav.tool_rects[nav.tool_count - 1];
+                assert!(omni_right <= first_tool + 0.1, "omnibox overlapped right tools at w={w}, mode={mode:?}");
+                assert!(last_tool.x + last_tool.w <= w + 0.1, "right tools overflowed window at w={w}, mode={mode:?}");
+                assert!(nav.nav_xs[3] + 28.0 <= nav.role_rect.x, "nav buttons overlapped role pill at w={w}, mode={mode:?}");
+            }
         }
     }
 
@@ -5961,5 +7405,13 @@ mod tests {
         assert_eq!(compute_centered_edit_box(60, 42, 31), (65, 31));
         // 200% DPI (192): 56px omnibox, 40px font line height -> full 40px fits cleanly
         assert_eq!(compute_centered_edit_box(80, 56, 40), (88, 40));
+    }
+
+    #[test]
+    fn computes_omnibox_adblock_chip_width_within_narrow_and_wide_bounds() {
+        assert_eq!(compute_omnibox_adblock_chip_w(160.0, true, true), 0.0);
+        assert_eq!(compute_omnibox_adblock_chip_w(260.0, false, true), 0.0);
+        assert_eq!(compute_omnibox_adblock_chip_w(260.0, true, false), 28.0);
+        assert_eq!(compute_omnibox_adblock_chip_w(260.0, true, true), 48.0);
     }
 }
