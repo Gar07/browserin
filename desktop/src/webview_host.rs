@@ -285,6 +285,7 @@ pub enum AppEvent {
         tooltip: Option<(String, String, i32, i32)>,
     },
     DrawerHistoryQuery(String),
+    DrawerBookmarkQuery(String),
     DrawerProfileQuery(String),
     DrawerDownloadQuery(String),
     DrawerDevToolsQuery(String),
@@ -467,6 +468,8 @@ pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static 
         (0x52, false) => Some("reload_tab"),
         (0x46, false) => Some("find_in_page"),
         (0x48, false) => Some("open_history"),
+        (0x44, false) => Some("toggle_bookmark_modal"),
+        (0x42, true) => Some("toggle_bookmarks_drawer"),
         (0x4D, true) => Some("toggle_mobile_sim"),
         (0x09, false) => Some("next_tab"),
         (0x09, true) => Some("prev_tab"),
@@ -2713,5 +2716,7 @@ mod tests {
         assert_eq!(map_accelerator_key(0x7B, false, false), Some("toggle_devtools"));
         assert_eq!(map_accelerator_key(0x4C, true, true), Some("lock_browser"));
         assert_eq!(map_accelerator_key(0x4D, true, true), Some("toggle_mobile_sim"));
+        assert_eq!(map_accelerator_key(0x44, true, false), Some("toggle_bookmark_modal"));
+        assert_eq!(map_accelerator_key(0x42, true, true), Some("toggle_bookmarks_drawer"));
     }
 }

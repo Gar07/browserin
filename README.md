@@ -62,6 +62,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - **Profil Role Berwarna & Pencarian Cepat:** Bedakan tiap tab secara instan melalui badge warna role (`Admin`, `User`, `Ephemeral`, dan profil kustom), lengkap dengan fitur pencarian cepat di sidebar **Kelola Profil**, **Riwayat**, dan **Unduhan**.
 - **Tab Ephemeral:** Tab anonim terisolasi yang otomatis membersihkan data sesinya begitu ditutup.
 - **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan kembali kapan saja.
+- **Bookmark Multi-Role (Sidebar Kiri & Tombol Pojok Kiri Atas):** Simpan bookmark (`Ctrl + D` / ikon bintang Omnibox) dengan pilihan folder, target profil pembuka, dan opsi **Hanya Untuk Profil**, lengkap dengan pencarian, saran Address Bar, Impor/Ekspor `bookmarks.html` Chrome/Edge, serta akses cepat dari pojok kiri atas (`Ctrl + Shift + B`).
 - **Klik Kanan Tautan ke Profil Lain:** Klik kanan tautan di halaman mana pun lalu pilih **Buka Link di Profil** untuk langsung membukanya sebagai peran lain.
 - **Export & Import Profil (`.zip`):** Pindahkan profil lengkap beserta data sesi, pengaturan Proxy, dan DNS antar perangkat.
 - **Kontrol Cache Profil (`Clear Cache` & Batas Otomatis):** Bersihkan `Cache`, `Code Cache`, dan `GPUCache` per profil atau semua profil tanpa menghapus cookies/login, serta aktifkan batas ukuran profil otomatis (`64`–`512 MB`) di kartu **Privasi & Data**.
@@ -117,6 +118,8 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 | `Ctrl + L` | Fokus ke Address Bar |
 | `Ctrl + Shift + L` | Kunci browser (*Browser Lock*, bila diaktifkan) |
 | `Ctrl + H` | Buka sidebar Riwayat profil aktif |
+| `Ctrl + D` | Simpan atau edit bookmark halaman aktif |
+| `Ctrl + Shift + B` | Buka/tutup sidebar kiri **Bookmark** |
 | `Ctrl + F` | Cari teks di halaman (*Find-in-Page*) |
 | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Perbesar / Perkecil / Reset Zoom tab |
 | `F5` / `Ctrl + R` | Muat ulang halaman |
@@ -157,7 +160,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.6" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.7" packaging/windows/browserin.iss
 ```
 
 </details>

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::adblock::{add_whitelist, remove_whitelist, toggle_site_whitelist};
 use crate::downloads::{resolve_download_target_dir, resolve_unique_download_path};
 use crate::history::ClearRange;
-use crate::omnibox::{build_suggestions, normalize_address_input};
+use crate::omnibox::{build_suggestions_with_bookmarks, normalize_address_input};
 use crate::passwords::{
     build_autofill_script, build_login_capture_script, should_prompt_password_save,
 };
@@ -126,12 +126,18 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
             let query = payload["query"].as_str().unwrap_or_default();
             let limit = payload["limit"].as_u64().unwrap_or(7).clamp(1, 20) as usize;
+            let bookmarks = if query.trim().is_empty() {
+                Vec::new()
+            } else {
+                let bm_pid = if is_eph || pid.is_empty() { None } else { Some(pid) };
+                core.bookmarks.search_suggestions(bm_pid, is_eph, query, 4)
+            };
             let history = if is_eph || pid.is_empty() {
                 Vec::new()
             } else {
                 core.history.search(pid, query, limit, now_ms())
             };
-            Ok(json!({ "items": build_suggestions(query, history) }))
+            Ok(json!({ "items": build_suggestions_with_bookmarks(query, bookmarks, history) }))
         }
         "history_record_visit" => {
             let save_enabled = core.preferences.lock().unwrap().save_history;

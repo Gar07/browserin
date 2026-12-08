@@ -13,6 +13,9 @@ use roletab_core::adblock::{
     add_whitelist, extract_http_host, is_local_bypass_host, is_whitelisted, remove_whitelist,
     toggle_site_whitelist, AdblockLevel,
 };
+use roletab_core::bookmarks::{
+    normalize_bookmark_url, resolve_bookmark_open_profile, BookmarkEntry, DEFAULT_BOOKMARK_FOLDER,
+};
 use roletab_core::downloads::{
     format_bytes_human, resolve_download_target_dir, resolve_unique_download_path,
     SegmentedDownloadRequest,
@@ -22,7 +25,7 @@ use roletab_core::mobile_sim::{
     compute_stage_layout, ColorSchemeMode, DevicePresetId, GeoPresetId, GeoRandomRadius,
     MobileOrientation, MobileSimConfig, MobileStageLayout, StageRect, UaPlatformMode, ZoomMode,
 };
-use roletab_core::omnibox::{build_suggestions, normalize_address_input, Suggestion};
+use roletab_core::omnibox::{build_suggestions_with_bookmarks, normalize_address_input, Suggestion};
 use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
 use roletab_core::profile::{
     build_profile_proxy_url, clear_closed_profile_disk_data, clear_profile_cache_dirs,
@@ -109,15 +112,18 @@ use crate::d2d::{
     D2dFactorySet, LogicalRect, TextAlign,
 };
 use crate::dialog::{
-    pick_folder, pick_open_zip, pick_save_zip, show_adblock_whitelist_modal,
-    show_change_browser_lock_modal, show_confirm_modal, show_credential_modal,
-    show_custom_sound_volume_modal, show_disable_browser_lock_modal, show_download_url_modal,
-    show_mobile_custom_coords_modal, show_mobile_custom_device_modal, show_profile_dns_modal,
-    show_profile_form_modal, show_profile_proxy_modal, show_setup_browser_lock_modal,
-    show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
+    pick_folder, pick_open_html, pick_open_zip, pick_save_html, pick_save_zip,
+    show_adblock_whitelist_modal, show_bookmark_modal, show_change_browser_lock_modal,
+    show_confirm_modal, show_credential_modal, show_custom_sound_volume_modal,
+    show_disable_browser_lock_modal, show_download_url_modal, show_mobile_custom_coords_modal,
+    show_mobile_custom_device_modal, show_profile_dns_modal, show_profile_form_modal,
+    show_profile_proxy_modal, show_setup_browser_lock_modal, show_torrent_prompt_modal,
+    show_torrent_proxy_modal, show_warning_confirm_modal, BookmarkModalOutcome,
+    BookmarkTargetOption,
 };
 use crate::drawer::{
-    DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind, MonitorSubTab,
+    BookmarkScopeFilter, DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind,
+    MonitorSubTab,
 };
 use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
@@ -152,6 +158,7 @@ enum HitAction {
     ActiveRolePill,
     OmniboxZoom,
     OmniboxAudioMute,
+    OmniboxBookmark,
     OmniboxAdblock(LogicalRect),
     OmniboxGo,
     LockUnlockSubmit,
@@ -200,6 +207,43 @@ struct NavLayout {
     update_rect: Option<LogicalRect>,
     tool_rects: [LogicalRect; 6],
     tool_count: usize,
+}
+
+#[derive(Clone, Copy)]
+struct TabStripLayout {
+    bookmark_btn: LogicalRect,
+    tabs_start_x: f32,
+    avail_tabs_w: f32,
+    tab_w: f32,
+    clamped_scroll_x: f32,
+    add_x: f32,
+}
+
+fn compute_tab_strip_layout(
+    w_dip: f32,
+    tab_h: f32,
+    tab_count: usize,
+    scroll_x: f32,
+) -> TabStripLayout {
+    let bm_w = 32.0_f32;
+    let bookmark_btn = LogicalRect::new(6.0, 5.0, bm_w, (tab_h - 5.0).max(20.0));
+    let tabs_start_x = 42.0_f32;
+    let right_caption_w = 166.0_f32; // overflow + 3 window buttons
+    let add_controls_w = 34.0_f32;
+    let avail_tabs_w = (w_dip - tabs_start_x - right_caption_w - add_controls_w - 8.0).max(60.0);
+    let tab_w = compute_tab_width(avail_tabs_w, tab_count);
+    let total_tabs_w = tab_w * tab_count as f32;
+    let max_scroll = (total_tabs_w - avail_tabs_w).max(0.0);
+    let clamped_scroll_x = scroll_x.clamp(0.0, max_scroll);
+    let add_x = (tabs_start_x + total_tabs_w - clamped_scroll_x).min(tabs_start_x + avail_tabs_w) + 4.0;
+    TabStripLayout {
+        bookmark_btn,
+        tabs_start_x,
+        avail_tabs_w,
+        tab_w,
+        clamped_scroll_x,
+        add_x,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -926,6 +970,7 @@ enum MenuContext {
     TabOverflow,
     TabContext(String),
     ProfileActions(String),
+    BookmarkActions(String),
     PasswordPrompt(PendingPasswordSave),
     DevToolsPicker(String),
     DrawerDropdown(DropdownKind),
@@ -1028,6 +1073,9 @@ pub struct BrowserWindow {
     monitor_subtab: MonitorSubTab,
     history_filter: String,
     history_rows: Vec<HistoryEntry>,
+    bookmark_query: String,
+    bookmark_filter: BookmarkScopeFilter,
+    bookmark_notice: Option<String>,
     profile_query: String,
     download_query: String,
     dev_query: String,
@@ -1069,6 +1117,17 @@ enum PendingModal {
     AddCredential(String),
     ImportProfile,
     ExportProfile(String),
+    ImportBookmarksHtml,
+    ExportBookmarksHtml,
+    BookmarkUpsert {
+        edit_id: Option<String>,
+        title: String,
+        url: String,
+        folder: String,
+        target_profile_id: Option<String>,
+        profile_only: bool,
+        favicon_url: Option<String>,
+    },
     ClearProfileCache(String),
     ClearAllCache,
     ClearProfileData(String),
@@ -1307,6 +1366,9 @@ pub fn create_browser_window(
         monitor_subtab: MonitorSubTab::Info,
         history_filter: String::new(),
         history_rows: Vec::new(),
+        bookmark_query: String::new(),
+        bookmark_filter: BookmarkScopeFilter::ActiveProfile,
+        bookmark_notice: None,
         profile_query: String::new(),
         download_query: String::new(),
         dev_query: String::new(),
@@ -2679,6 +2741,7 @@ impl BrowserWindow {
             let show_audio_chip = (eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
                 && self.omnibox_rect.w > 150.0;
             let audio_w = if show_audio_chip { 26.0 } else { 0.0 };
+            let star_w = if self.omnibox_rect.w > 110.0 { 26.0 } else { 0.0 };
             let fallback_text_h = dip_to_px(18.0, dpi);
             let text_h = measure_font_line_height_px(self.hwnd, self.edit_font.get(), fallback_text_h);
             let omni_y_px = dip_to_px(self.omnibox_rect.y, dpi);
@@ -2686,7 +2749,7 @@ impl BrowserWindow {
             let ed_x = dip_to_px(self.omnibox_rect.x + 28.0, dpi);
             let (ed_y, ed_h) = compute_centered_edit_box(omni_y_px, omni_h_px, text_h);
             let ed_w = dip_to_px(
-                (self.omnibox_rect.w - 60.0 - zoom_w - audio_w - adblock_w).max(40.0),
+                (self.omnibox_rect.w - 60.0 - zoom_w - audio_w - adblock_w - star_w).max(40.0),
                 dpi,
             );
             unsafe {
@@ -2841,7 +2904,11 @@ impl BrowserWindow {
         let avail_w = (rc.right - rc.left).max(200);
         let w_px =
             dip_to_px(DRAWER_WIDTH_DIP, dpi).min((avail_w - dip_to_px(16.0, dpi)).max(200));
-        let left_px = (rc.right - w_px).max(0);
+        let left_px = if self.drawer == Some(DrawerTab::Bookmarks) {
+            0
+        } else {
+            (rc.right - w_px).max(0)
+        };
         let h_px = (rc.bottom - top_px).max(120);
         (left_px, top_px, w_px, h_px)
     }
@@ -2914,6 +2981,16 @@ impl BrowserWindow {
             .map(|pid| self.core.passwords.never_count(pid))
             .unwrap_or(0);
 
+        let bm_filter_pid = match self.bookmark_filter {
+            BookmarkScopeFilter::All => None,
+            BookmarkScopeFilter::ActiveProfile => active_pers_id.as_deref(),
+        };
+        let bookmarks = if self.bookmark_filter == BookmarkScopeFilter::ActiveProfile && bm_filter_pid.is_none() {
+            Vec::new()
+        } else {
+            self.core.bookmarks.list(bm_filter_pid, &self.bookmark_query)
+        };
+
         let snap = DrawerSnapshot {
             active: active_drawer,
             monitor_subtab: self.monitor_subtab,
@@ -2928,6 +3005,10 @@ impl BrowserWindow {
             revealed_password_id: self.revealed_password_id.clone(),
             history: self.history_rows.clone(),
             history_query: self.history_filter.clone(),
+            bookmarks,
+            bookmark_query: self.bookmark_query.clone(),
+            bookmark_filter: self.bookmark_filter,
+            bookmark_notice: self.bookmark_notice.clone(),
             local_tz_offset_secs: local_utc_offset_secs(),
             now_ms: unix_now_ms(),
             profiles: summaries,
@@ -3126,24 +3207,54 @@ impl BrowserWindow {
 
         let in_fullscreen = self.is_fullscreen();
         if !in_fullscreen {
-        // ---- Row 1: Tab Strip ----
-        let right_caption_w = 166.0_f32; // overflow + 3 window buttons
-        let add_controls_w = 34.0_f32;
-        let strip_max_w = (w_dip - right_caption_w - 8.0).max(120.0);
-        let avail_tabs_w = (strip_max_w - add_controls_w).max(60.0);
-        let tab_w = compute_tab_width(avail_tabs_w, self.tabs.len());
-        let total_tabs_w = tab_w * self.tabs.len() as f32;
-        let max_scroll = (total_tabs_w - avail_tabs_w).max(0.0);
-        self.tab_scroll_x = self.tab_scroll_x.clamp(0.0, max_scroll);
+        // ---- Row 1: Top-left Bookmark Trigger + Tab Strip ----
+        let strip = compute_tab_strip_layout(w_dip, tab_h, self.tabs.len(), self.tab_scroll_x);
+        self.tab_scroll_x = strip.clamped_scroll_x;
+
+        let bm_r = strip.bookmark_btn;
+        let bm_active = self.drawer == Some(DrawerTab::Bookmarks);
+        let bm_hovered = hover.is_some_and(|(hx, hy)| bm_r.contains(hx, hy));
+        if bm_active {
+            fill_rounded(&rt, LogicalRect::new(bm_r.x, bm_r.y, bm_r.w, bm_r.h + 8.0), 8.0, pal.toolbar_bg);
+        } else if bm_hovered {
+            fill_rounded(
+                &rt,
+                LogicalRect::new(bm_r.x + 1.0, bm_r.y + 1.0, bm_r.w - 2.0, (bm_r.h - 4.0).max(16.0)),
+                7.0,
+                pal.tab_hover_bg,
+            );
+        }
+        if self.app_icon.borrow().is_none() {
+            *self.app_icon.borrow_mut() = decode_png_bitmap(f, &rt, APP_ICON_PNG);
+        }
+        let bm_ico_r = LogicalRect::new(bm_r.x + (bm_r.w - 16.0) * 0.5, bm_r.y + (bm_r.h - 16.0) * 0.5, 16.0, 16.0);
+        if let Some(icon_bmp) = &*self.app_icon.borrow() {
+            draw_bitmap_rect(&rt, icon_bmp, bm_ico_r);
+        } else {
+            draw_icon(f, &rt, IconKind::Bookmark, bm_r, 14.0, if bm_active { pal.accent } else { pal.text_main });
+        }
+        hits.push(HitZone {
+            rect: bm_r,
+            action: HitAction::ToggleDrawer(DrawerTab::Bookmarks),
+            in_caption_bar: true,
+        });
+        tooltips.push(TooltipZone {
+            rect: bm_r,
+            key: "top_bookmark",
+            text: "Bookmark (Ctrl+Shift+B)".into(),
+            warning_title: None,
+        });
 
         let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
             a: 0.35,
             ..pal.text_muted
         };
-        let mut tx = 6.0 - self.tab_scroll_x;
+        let avail_tabs_w = strip.avail_tabs_w;
+        let tab_w = strip.tab_w;
+        let mut tx = strip.tabs_start_x - self.tab_scroll_x;
         unsafe {
             rt.PushAxisAlignedClip(
-                &LogicalRect::new(6.0, 0.0, avail_tabs_w, tab_h).to_d2d(),
+                &LogicalRect::new(strip.tabs_start_x, 0.0, avail_tabs_w, tab_h).to_d2d(),
                 windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
         }
@@ -3244,7 +3355,7 @@ impl BrowserWindow {
         }
 
         // '+' New Tab button glued right after last visible tab
-        let add_x = (6.0 + total_tabs_w - self.tab_scroll_x).min(6.0 + avail_tabs_w) + 4.0;
+        let add_x = strip.add_x;
         let new_tab_r = LogicalRect::new(add_x, (tab_h - 26.0) * 0.5 + 2.0, 26.0, 26.0);
         if hover.is_some_and(|(hx, hy)| new_tab_r.contains(hx, hy)) {
             fill_rounded(&rt, new_tab_r, 6.0, pal.hover_overlay);
@@ -3473,9 +3584,10 @@ impl BrowserWindow {
             }
         }
         let (audio_vol, audio_eff_muted) = self.core.preferences.lock().unwrap().effective_audio_state();
-        if (audio_eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
-            && self.omnibox_rect.w > 150.0
-        {
+        let show_audio_chip = (audio_eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
+            && self.omnibox_rect.w > 150.0;
+        let audio_w = if show_audio_chip { 26.0 } else { 0.0 };
+        if show_audio_chip {
             let ar = LogicalRect::new(go_r.x - ab_w - zoom_w - 26.0, self.omnibox_rect.y + 2.0, 24.0, 24.0);
             if hover.is_some_and(|(hx, hy)| ar.contains(hx, hy)) {
                 fill_rounded(&rt, ar, 6.0, pal.hover_overlay);
@@ -3496,6 +3608,42 @@ impl BrowserWindow {
                     format!("Suara Dibisukan ({audio_vol}%)")
                 } else {
                     format!("Bisukan Suara ({audio_vol}%)")
+                },
+                warning_title: None,
+            });
+        }
+        if self.omnibox_rect.w > 110.0 {
+            let star_r = LogicalRect::new(go_r.x - ab_w - zoom_w - audio_w - 26.0, self.omnibox_rect.y + 2.0, 24.0, 24.0);
+            let active_url = self.active_tab().map(|t| t.entry.url.as_str()).unwrap_or("");
+            let can_bm = normalize_bookmark_url(active_url).is_ok();
+            let is_bm = can_bm && self.core.bookmarks.is_bookmarked(active_url);
+            if can_bm && hover.is_some_and(|(hx, hy)| star_r.contains(hx, hy)) {
+                fill_rounded(&rt, star_r, 6.0, pal.hover_overlay);
+            }
+            draw_icon(
+                f,
+                &rt,
+                if is_bm { IconKind::StarFilled } else { IconKind::Star },
+                star_r,
+                13.5,
+                if is_bm { pal.accent } else { pal.text_muted },
+            );
+            if can_bm {
+                hits.push(HitZone {
+                    rect: star_r,
+                    action: HitAction::OmniboxBookmark,
+                    in_caption_bar: false,
+                });
+            }
+            tooltips.push(TooltipZone {
+                rect: star_r,
+                key: "omnibox_bookmark",
+                text: if !can_bm {
+                    "Buka halaman web untuk mem-bookmark".into()
+                } else if is_bm {
+                    "Edit Bookmark (Ctrl+D)".into()
+                } else {
+                    "Simpan Bookmark (Ctrl+D)".into()
                 },
                 warning_title: None,
             });
@@ -3910,12 +4058,24 @@ impl BrowserWindow {
         let Some(t) = self.active_tab() else {
             return;
         };
+        let bm = if self.typed_query.trim().is_empty() {
+            Vec::new()
+        } else {
+            let bm_pid = if t.entry.is_ephemeral {
+                None
+            } else {
+                Some(t.entry.profile_id.as_str())
+            };
+            self.core
+                .bookmarks
+                .search_suggestions(bm_pid, t.entry.is_ephemeral, &self.typed_query, 4)
+        };
         let hist = if t.entry.is_ephemeral {
             Vec::new()
         } else {
             self.core.history.search(&t.entry.profile_id, &self.typed_query, 7, unix_now_ms())
         };
-        self.suggestions = build_suggestions(&self.typed_query, hist);
+        self.suggestions = build_suggestions_with_bookmarks(&self.typed_query, bm, hist);
         self.suggest_sel = -1;
         if self.suggestions.is_empty() {
             self.popup.hide();
@@ -4183,6 +4343,154 @@ impl BrowserWindow {
         ];
         self.menu_ctx = Some(MenuContext::ProfileActions(pid));
         self.popup.show_menu(screen_x, screen_y, 190.0, rows);
+    }
+
+    fn show_bookmark_actions_menu(&mut self, bm_id: String, screen_x: i32, screen_y: i32) {
+        if self.popup.is_visible()
+            && matches!(&self.menu_ctx, Some(MenuContext::BookmarkActions(cur)) if cur == &bm_id)
+        {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let profiles = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        );
+        let mut rows = vec![
+            MenuRow {
+                id: "bm:new_tab".into(),
+                label: "Buka Tab Baru".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "bm:edit".into(),
+                label: "Edit Bookmark".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
+                id: "sep".into(),
+                label: String::new(),
+                badge_color: None,
+                is_separator: true,
+            },
+        ];
+        for p in profiles.into_iter().take(6) {
+            rows.push(MenuRow {
+                id: format!("bm:open_prof:{}", p.id),
+                label: format!("Buka: {}", p.name),
+                badge_color: Some(p.color),
+                is_separator: false,
+            });
+        }
+        rows.push(MenuRow {
+            id: "sep2".into(),
+            label: String::new(),
+            badge_color: None,
+            is_separator: true,
+        });
+        rows.push(MenuRow {
+            id: "bm:delete".into(),
+            label: "Hapus Bookmark".into(),
+            badge_color: None,
+            is_separator: false,
+        });
+        self.menu_ctx = Some(MenuContext::BookmarkActions(bm_id));
+        self.popup.show_menu(screen_x, screen_y, 196.0, rows);
+    }
+
+    fn open_bookmark_url_with_binding(
+        &mut self,
+        url: &str,
+        target_profile_id: Option<&str>,
+        force_new_tab: bool,
+    ) {
+        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let profiles = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        );
+        let avail_ids: Vec<String> = profiles.into_iter().map(|p| p.id).collect();
+        let (active_pid, active_eph) = self
+            .active_tab()
+            .map(|t| (Some(t.entry.profile_id.clone()), t.entry.is_ephemeral))
+            .unwrap_or((None, true));
+        let (resolved_opt, needs_target_prof) = resolve_bookmark_open_profile(
+            target_profile_id,
+            &avail_ids,
+            active_pid.as_deref(),
+            active_eph,
+        );
+        if needs_target_prof {
+            if let Some(pid) = resolved_opt {
+                self.open_tab(pid, false, Some(url));
+                return;
+            }
+        }
+        if force_new_tab {
+            let (pid, eph) = self
+                .active_tab()
+                .map(|t| (t.entry.profile_id.clone(), t.entry.is_ephemeral))
+                .unwrap_or_else(|| {
+                    def.filter(|d| avail_ids.iter().any(|p| p == d))
+                        .or_else(|| avail_ids.into_iter().next())
+                        .map(|id| (id, false))
+                        .unwrap_or_else(|| ("ephemeral".to_string(), true))
+                });
+            self.open_tab(pid, eph, Some(url));
+        } else {
+            self.navigate_active(url);
+        }
+    }
+
+    fn prompt_bookmark_for_active_tab(&mut self) {
+        let Some(t) = self.active_tab().cloned() else {
+            return;
+        };
+        let Ok(clean_url) = normalize_bookmark_url(&t.entry.url) else {
+            self.bookmark_notice = Some("Buka halaman web terlebih dahulu.".into());
+            if self.drawer == Some(DrawerTab::Bookmarks) {
+                self.sync_drawer(false);
+            }
+            return;
+        };
+        if let Some(existing) = self.core.bookmarks.find_by_url(&clean_url) {
+            self.open_bookmark_modal_for_entry(existing);
+        } else {
+            let title = if t.entry.title.trim().is_empty() {
+                clean_url.clone()
+            } else {
+                t.entry.title
+            };
+            self.pending_modal = Some(PendingModal::BookmarkUpsert {
+                edit_id: None,
+                title,
+                url: clean_url,
+                folder: DEFAULT_BOOKMARK_FOLDER.into(),
+                target_profile_id: (!t.entry.is_ephemeral).then_some(t.entry.profile_id),
+                profile_only: false,
+                favicon_url: t.entry.favicon_url,
+            });
+        }
+    }
+
+    fn open_bookmark_modal_for_entry(&mut self, bm: BookmarkEntry) {
+        self.pending_modal = Some(PendingModal::BookmarkUpsert {
+            edit_id: Some(bm.id),
+            title: bm.title,
+            url: bm.url,
+            folder: bm.folder,
+            target_profile_id: bm.target_profile_id,
+            profile_only: bm.profile_only,
+            favicon_url: bm.favicon_url,
+        });
     }
 
     fn show_drawer_dropdown_menu(
@@ -5224,6 +5532,7 @@ impl BrowserWindow {
             }
             HitAction::OmniboxZoom => self.adjust_active_zoom(None),
             HitAction::OmniboxAudioMute => self.handle_drawer_action(DrawerAction::ToggleSoundMuted),
+            HitAction::OmniboxBookmark => self.prompt_bookmark_for_active_tab(),
             HitAction::OmniboxAdblock(rect) => self.show_adblock_quick_popup(rect),
             HitAction::OmniboxGo => {
                 let text = get_edit_text(self.url_edit);
@@ -5525,6 +5834,8 @@ impl BrowserWindow {
         } else {
             self.drawer = Some(dt);
             self.history_filter.clear();
+            self.bookmark_query.clear();
+            self.bookmark_notice = None;
             self.profile_query.clear();
             self.download_query.clear();
             self.dev_query.clear();
@@ -5548,6 +5859,34 @@ impl BrowserWindow {
                 self.revealed_password_id = None;
                 self.sync_drawer(true);
             }
+            DrawerAction::BookmarkClearQuery => {
+                self.drawer_win.clear_edit();
+                self.bookmark_query.clear();
+                self.sync_drawer(false);
+            }
+            DrawerAction::BookmarkFilterSelect(f) => {
+                self.bookmark_filter = f;
+                self.sync_drawer(false);
+            }
+            DrawerAction::BookmarkAddCurrent => {
+                self.prompt_bookmark_for_active_tab();
+            }
+            DrawerAction::BookmarkImportHtml => {
+                self.pending_modal = Some(PendingModal::ImportBookmarksHtml);
+            }
+            DrawerAction::BookmarkExportHtml => {
+                self.pending_modal = Some(PendingModal::ExportBookmarksHtml);
+            }
+            DrawerAction::BookmarkOpen(id) => {
+                if let Some(bm) = self.core.bookmarks.find_by_id(&id) {
+                    self.open_bookmark_url_with_binding(
+                        &bm.url,
+                        bm.target_profile_id.as_deref(),
+                        false,
+                    );
+                }
+            }
+            DrawerAction::BookmarkMenu(_) => {}
             DrawerAction::ClearHistory => {
                 if let Some(t) = self.active_tab() {
                     if !t.entry.is_ephemeral {
@@ -6080,6 +6419,8 @@ impl BrowserWindow {
                 self.repaint();
             }
             "open_history" => self.toggle_drawer(DrawerTab::History),
+            "toggle_bookmark_modal" => self.prompt_bookmark_for_active_tab(),
+            "toggle_bookmarks_drawer" => self.toggle_drawer(DrawerTab::Bookmarks),
             "next_tab" | "prev_tab" if self.tabs.len() > 1 => {
                 let cur = self
                     .active_tab_id
@@ -6600,7 +6941,15 @@ impl BrowserWindow {
                 AppEvent::Accelerator { action } => self.handle_shortcut(&action),
                 AppEvent::SuggestPicked { index } => {
                     if let Some(item) = self.suggestions.get(index).cloned() {
-                        self.navigate_active(&item.url);
+                        if item.kind == "bookmark" {
+                            self.open_bookmark_url_with_binding(
+                                &item.url,
+                                item.target_profile_id.as_deref(),
+                                false,
+                            );
+                        } else {
+                            self.navigate_active(&item.url);
+                        }
                     }
                 }
                 AppEvent::MenuPicked { id } => {
@@ -6695,6 +7044,25 @@ impl BrowserWindow {
                             }
                             _ => {}
                         },
+                        Some(MenuContext::BookmarkActions(bm_id)) => {
+                            if let Some(bm) = self.core.bookmarks.find_by_id(&bm_id) {
+                                if id == "bm:new_tab" {
+                                    self.open_bookmark_url_with_binding(
+                                        &bm.url,
+                                        bm.target_profile_id.as_deref(),
+                                        true,
+                                    );
+                                } else if id == "bm:edit" {
+                                    self.open_bookmark_modal_for_entry(bm);
+                                } else if id == "bm:delete" {
+                                    let _ = self.core.bookmarks.remove_bookmark(&bm.id);
+                                    self.sync_drawer(false);
+                                    self.repaint();
+                                } else if let Some(pid) = id.strip_prefix("bm:open_prof:") {
+                                    self.open_tab(pid.to_string(), false, Some(&bm.url));
+                                }
+                            }
+                        }
                         Some(MenuContext::PasswordPrompt(cap)) => {
                             match id.as_str() {
                                 "pw:save" => {
@@ -6759,6 +7127,9 @@ impl BrowserWindow {
                         DrawerAction::ProfileMenu(pid) => {
                             self.show_profile_actions_menu(pid, anchor_x, anchor_y);
                         }
+                        DrawerAction::BookmarkMenu(bm_id) => {
+                            self.show_bookmark_actions_menu(bm_id, anchor_x, anchor_y);
+                        }
                         DrawerAction::OpenDropdown(kind) => {
                             self.show_drawer_dropdown_menu(kind, anchor_x, anchor_y);
                         }
@@ -6775,6 +7146,10 @@ impl BrowserWindow {
                 AppEvent::DrawerHistoryQuery(q) => {
                     self.history_filter = q;
                     self.reload_history_rows();
+                    self.sync_drawer(false);
+                }
+                AppEvent::DrawerBookmarkQuery(q) => {
+                    self.bookmark_query = q;
                     self.sync_drawer(false);
                 }
                 AppEvent::DrawerProfileQuery(q) => {
@@ -7278,15 +7653,25 @@ unsafe extern "system" fn edit_subclass_proc(
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 if vk == 0x0D {
                     if let Ok(mut bw) = bundle.state.try_borrow_mut() {
-                        let target = if bw.popup.is_visible() && bw.suggest_sel >= 0 {
-                            bw.suggestions
-                                .get(bw.suggest_sel as usize)
-                                .map(|s| s.url.clone())
-                                .unwrap_or_else(|| get_edit_text(hwnd))
+                        let picked_bm = if bw.popup.is_visible() && bw.suggest_sel >= 0 {
+                            bw.suggestions.get(bw.suggest_sel as usize).cloned()
                         } else {
-                            get_edit_text(hwnd)
+                            None
                         };
-                        bw.navigate_active(&target);
+                        if let Some(s) = picked_bm {
+                            if s.kind == "bookmark" {
+                                bw.open_bookmark_url_with_binding(
+                                    &s.url,
+                                    s.target_profile_id.as_deref(),
+                                    false,
+                                );
+                            } else {
+                                bw.navigate_active(&s.url);
+                            }
+                        } else {
+                            let target = get_edit_text(hwnd);
+                            bw.navigate_active(&target);
+                        }
                     }
                     return LRESULT(0);
                 } else if vk == 0x1B {
@@ -7752,6 +8137,108 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::ImportBookmarksHtml => {
+            if let Some(path) = pick_open_html(hwnd) {
+                let notice = match std::fs::read_to_string(&path) {
+                    Ok(html) => match core.bookmarks.import_html(&html, unix_now_secs()) {
+                        Ok(n) => format!("{n} bookmark diimpor."),
+                        Err(e) => e,
+                    },
+                    Err(e) => format!("Gagal membaca HTML: {e}"),
+                };
+                let mut bw = bundle.state.borrow_mut();
+                bw.bookmark_notice = Some(notice);
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::ExportBookmarksHtml => {
+            if let Some(path) = pick_save_html(hwnd, "browserin-bookmarks") {
+                let html = core.bookmarks.export_html();
+                let notice = match std::fs::write(&path, html) {
+                    Ok(_) => "Bookmark berhasil diekspor.".to_string(),
+                    Err(e) => format!("Gagal mengekspor: {e}"),
+                };
+                let mut bw = bundle.state.borrow_mut();
+                bw.bookmark_notice = Some(notice);
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::BookmarkUpsert {
+            edit_id,
+            title,
+            url,
+            folder,
+            target_profile_id,
+            profile_only,
+            favicon_url,
+        } => {
+            let def = core.preferences.lock().unwrap().default_profile.clone();
+            let profiles = sync_profiles_store(
+                &core.profiles_dir,
+                &core.profiles_store_path,
+                &core.profile_names_path,
+                def.as_deref(),
+            );
+            let mut targets = vec![BookmarkTargetOption {
+                profile_id: None,
+                label: "Ikuti Tab Aktif".into(),
+                badge_color: None,
+            }];
+            let mut init_target_idx = 0_usize;
+            for p in profiles {
+                let idx = targets.len();
+                if target_profile_id.as_deref() == Some(p.id.as_str()) {
+                    init_target_idx = idx;
+                }
+                targets.push(BookmarkTargetOption {
+                    profile_id: Some(p.id),
+                    label: p.name,
+                    badge_color: Some(p.color),
+                });
+            }
+            if let Some(res) = show_bookmark_modal(
+                hwnd,
+                factories,
+                palette,
+                edit_id.is_some(),
+                &url,
+                &title,
+                &folder,
+                targets,
+                init_target_idx,
+                profile_only,
+            ) {
+                match res {
+                    BookmarkModalOutcome::Save {
+                        title: next_title,
+                        folder: next_folder,
+                        target_profile_id: next_pid,
+                        profile_only: next_profile_only,
+                    } => {
+                        let _ = core.bookmarks.upsert_bookmark(
+                            edit_id.as_deref(),
+                            &next_title,
+                            &url,
+                            &next_folder,
+                            next_pid,
+                            next_profile_only,
+                            favicon_url,
+                            unix_now_secs(),
+                        );
+                    }
+                    BookmarkModalOutcome::Delete => {
+                        if let Some(eid) = edit_id.as_deref() {
+                            let _ = core.bookmarks.remove_bookmark(eid);
+                        }
+                    }
+                }
+                let bw = bundle.state.borrow();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
         PendingModal::ClearProfileCache(pid) => {
             let (prof_name, total_sz, cache_sz, open_cnt) = {
                 let bw = bundle.state.borrow();
@@ -7914,6 +8401,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 let _ = remove_profile_record(&core.profiles_store_path, &pid);
                 core.history.remove_profile(&pid);
                 core.passwords.remove_profile(&pid);
+                let _ = core.bookmarks.clear_deleted_profile_bindings(&pid);
                 core.torrents.remove_profile_tasks(&pid);
                 bw.torrents = core.torrents.snapshot_tasks();
                 bw.sync_drawer(false);
@@ -8876,6 +9364,8 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
                     bw.handle_shortcut(act);
                 }
+                exec_pending_modal(bundle);
+                exec_pending_win_cmd(bundle);
                 return LRESULT(0);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -9110,5 +9600,18 @@ mod tests {
             cfg.geo.longitude,
         );
         assert!(dist <= roletab_core::mobile_sim::MEDAN_RANDOM_RADIUS_M + 0.01);
+    }
+
+    #[test]
+    fn computes_tab_strip_layout_with_top_left_bookmark_button_without_overlap() {
+        for w in [460.0_f32, 800.0, 1280.0, 1920.0] {
+            for cnt in [1usize, 3, 12] {
+                let s = compute_tab_strip_layout(w, 38.0, cnt, 0.0);
+                assert_eq!(s.bookmark_btn.x, 6.0);
+                assert!(s.bookmark_btn.x + s.bookmark_btn.w < s.tabs_start_x);
+                assert!(s.add_x + 26.0 <= w - 166.0 + 4.1);
+                assert!(s.avail_tabs_w >= 60.0);
+            }
+        }
     }
 }

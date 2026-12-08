@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -37,8 +38,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsDialogMessageW,
     RegisterClassExW, SendMessageW, SetWindowLongPtrW, ShowWindow, TranslateMessage,
     ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HTCLIENT, MSG, SW_SHOW, WM_CLOSE, WM_CTLCOLOREDIT,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WNDCLASSEXW, WS_CAPTION,
-    WS_CHILD, WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
+    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 pub fn pick_folder(owner: HWND, initial_dir: Option<&Path>) -> Option<PathBuf> {
@@ -107,6 +109,14 @@ pub fn pick_open_zip(owner: HWND) -> Option<PathBuf> {
     )
 }
 
+pub fn pick_open_html(owner: HWND) -> Option<PathBuf> {
+    pick_open_file(
+        owner,
+        "Bookmark HTML (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0",
+        "Impor Bookmark HTML\0",
+    )
+}
+
 pub fn pick_open_torrent(owner: HWND) -> Option<PathBuf> {
     pick_open_file(
         owner,
@@ -115,14 +125,20 @@ pub fn pick_open_torrent(owner: HWND) -> Option<PathBuf> {
     )
 }
 
-pub fn pick_save_zip(owner: HWND, default_name: &str) -> Option<PathBuf> {
+fn pick_save_file(
+    owner: HWND,
+    default_name: &str,
+    ext: &str,
+    filter_str: &str,
+    title_str: &str,
+) -> Option<PathBuf> {
     let mut buf = vec![0_u16; 1024];
-    let init: Vec<u16> = format!("{default_name}.zip").encode_utf16().collect();
+    let init: Vec<u16> = format!("{default_name}.{ext}").encode_utf16().collect();
     let copy_len = init.len().min(buf.len() - 1);
     buf[..copy_len].copy_from_slice(&init[..copy_len]);
-    let filter: Vec<u16> = "Browserin Profile (*.zip)\0*.zip\0\0".encode_utf16().collect();
-    let title: Vec<u16> = "Ekspor Profil Browserin\0".encode_utf16().collect();
-    let def_ext: Vec<u16> = "zip\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter_str.encode_utf16().collect();
+    let title: Vec<u16> = title_str.encode_utf16().collect();
+    let def_ext: Vec<u16> = format!("{ext}\0").encode_utf16().collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -140,6 +156,26 @@ pub fn pick_save_zip(owner: HWND, default_name: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+pub fn pick_save_zip(owner: HWND, default_name: &str) -> Option<PathBuf> {
+    pick_save_file(
+        owner,
+        default_name,
+        "zip",
+        "Browserin Profile (*.zip)\0*.zip\0\0",
+        "Ekspor Profil Browserin\0",
+    )
+}
+
+pub fn pick_save_html(owner: HWND, default_name: &str) -> Option<PathBuf> {
+    pick_save_file(
+        owner,
+        default_name,
+        "html",
+        "Bookmark HTML (*.html)\0*.html\0\0",
+        "Ekspor Bookmark HTML\0",
+    )
 }
 
 fn dialog_outer_size_px(client_w_dip: f32, client_h_dip: f32, dpi: u32) -> (i32, i32) {
@@ -2379,6 +2415,652 @@ pub fn show_profile_proxy_modal(
         mode: PROXY_MODES[idx].clone(),
         address,
     })
+}
+
+#[derive(Clone, Debug)]
+pub struct BookmarkTargetOption {
+    pub profile_id: Option<String>,
+    pub label: String,
+    pub badge_color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BookmarkModalOutcome {
+    Save {
+        title: String,
+        folder: String,
+        target_profile_id: Option<String>,
+        profile_only: bool,
+    },
+    Delete,
+}
+
+struct BookmarkModalState {
+    hwnd: HWND,
+    title_edit_hwnd: HWND,
+    folder_edit_hwnd: HWND,
+    edit_brush: HBRUSH,
+    factories: Rc<D2dFactorySet>,
+    rt: RefCell<Option<ID2D1HwndRenderTarget>>,
+    palette: ThemePalette,
+    is_editing: bool,
+    url_preview: String,
+    targets: Vec<BookmarkTargetOption>,
+    selected_target_idx: RefCell<usize>,
+    profile_only: RefCell<bool>,
+    dropdown_open: RefCell<bool>,
+    dropdown_scroll: RefCell<usize>,
+    error_msg: RefCell<Option<String>>,
+    done: RefCell<bool>,
+    outcome: RefCell<Option<BookmarkModalOutcome>>,
+}
+
+static REG_BOOKMARK_MODAL: OnceLock<()> = OnceLock::new();
+
+impl BookmarkModalState {
+    fn sync_edits_for_dropdown(&self, open: bool) {
+        let cmd = if open {
+            windows::Win32::UI::WindowsAndMessaging::SW_HIDE
+        } else {
+            SW_SHOW
+        };
+        unsafe {
+            let _ = ShowWindow(self.title_edit_hwnd, cmd);
+            let _ = ShowWindow(self.folder_edit_hwnd, cmd);
+        }
+    }
+
+    fn accept(&self) {
+        let mut tbuf = [0_u16; 512];
+        let tlen = unsafe { GetWindowTextW(self.title_edit_hwnd, &mut tbuf) } as usize;
+        let title = String::from_utf16_lossy(&tbuf[..tlen]).trim().to_string();
+        if title.is_empty() {
+            *self.error_msg.borrow_mut() = Some("Nama bookmark tidak boleh kosong.".into());
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+                let _ = SetFocus(Some(self.title_edit_hwnd));
+            }
+            return;
+        }
+        let mut fbuf = [0_u16; 256];
+        let flen = unsafe { GetWindowTextW(self.folder_edit_hwnd, &mut fbuf) } as usize;
+        let folder = String::from_utf16_lossy(&fbuf[..flen]).trim().to_string();
+        let idx = (*self.selected_target_idx.borrow()).min(self.targets.len().saturating_sub(1));
+        let target_profile_id = self.targets.get(idx).and_then(|t| t.profile_id.clone());
+        let profile_only = *self.profile_only.borrow();
+        if profile_only && target_profile_id.is_none() {
+            *self.error_msg.borrow_mut() = Some("Pilih Target Profil untuk mode Hanya Untuk Profil.".into());
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+            return;
+        }
+        *self.outcome.borrow_mut() = Some(BookmarkModalOutcome::Save {
+            title,
+            folder,
+            target_profile_id,
+            profile_only,
+        });
+        *self.done.borrow_mut() = true;
+    }
+
+    fn dropdown_box_rect(w_dip: f32) -> LogicalRect {
+        LogicalRect::new(18.0, 178.0, w_dip - 36.0, 32.0)
+    }
+
+    fn profile_only_checkbox_rect(w_dip: f32) -> LogicalRect {
+        LogicalRect::new(18.0, 220.0, w_dip - 36.0, 22.0)
+    }
+
+    fn dropdown_list_rect(&self, w_dip: f32) -> LogicalRect {
+        let vis_rows = self.targets.len().clamp(1, 5) as f32;
+        let h = vis_rows * 30.0 + 8.0;
+        LogicalRect::new(18.0, (176.0 - h).max(40.0), w_dip - 36.0, h)
+    }
+
+    fn paint(&self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let w_px = (rc.right - rc.left).max(1) as u32;
+        let h_px = (rc.bottom - rc.top).max(1) as u32;
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let w_dip = px_to_dip(w_px as i32, dpi);
+        let h_dip = px_to_dip(h_px as i32, dpi);
+
+        if self.rt.borrow().is_none() {
+            if let Ok(rt) = self.factories.create_hwnd_target(self.hwnd, w_px, h_px) {
+                *self.rt.borrow_mut() = Some(rt);
+            }
+        }
+        let Some(rt) = self.rt.borrow().clone() else {
+            return;
+        };
+
+        unsafe {
+            rt.SetDpi(dpi as f32, dpi as f32);
+            let _ = rt.Resize(&windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                width: w_px,
+                height: h_px,
+            });
+            rt.BeginDraw();
+        }
+
+        let pal = self.palette;
+        fill_rect(&rt, LogicalRect::new(0.0, 0.0, w_dip, h_dip), pal.surface_bg);
+
+        draw_text(
+            &rt,
+            &self.factories.ui_11,
+            &self.url_preview,
+            LogicalRect::new(18.0, 12.0, w_dip - 36.0, 18.0),
+            pal.text_muted,
+            TextAlign::Left,
+        );
+
+        let dd_open = *self.dropdown_open.borrow();
+        if !dd_open {
+            for (lbl, ly, by) in [
+                ("Nama Bookmark", 36.0_f32, 56.0_f32),
+                ("Folder", 96.0, 116.0),
+            ] {
+                draw_text(
+                    &rt,
+                    &self.factories.ui_11,
+                    lbl,
+                    LogicalRect::new(18.0, ly, w_dip - 36.0, 18.0),
+                    pal.text_muted,
+                    TextAlign::Left,
+                );
+                let box_r = LogicalRect::new(18.0, by, w_dip - 36.0, 32.0);
+                fill_rounded(&rt, box_r, 8.0, pal.omnibox_bg);
+                draw_rounded(&rt, box_r, 8.0, 1.0, pal.border);
+            }
+        }
+
+        draw_text(
+            &rt,
+            &self.factories.ui_11,
+            "Target Profil Pembuka",
+            LogicalRect::new(18.0, 158.0, w_dip - 36.0, 18.0),
+            pal.text_muted,
+            TextAlign::Left,
+        );
+        let dd_r = Self::dropdown_box_rect(w_dip);
+        fill_rounded(&rt, dd_r, 8.0, pal.omnibox_bg);
+        draw_rounded(
+            &rt,
+            dd_r,
+            8.0,
+            1.0,
+            if dd_open { pal.accent } else { pal.border },
+        );
+        let sel_idx = (*self.selected_target_idx.borrow()).min(self.targets.len().saturating_sub(1));
+        if let Some(opt) = self.targets.get(sel_idx) {
+            let mut tx = dd_r.x + 12.0;
+            if let Some(hex) = &opt.badge_color {
+                let c = parse_hex_color(hex, pal.accent);
+                fill_rounded(&rt, LogicalRect::new(tx, dd_r.y + 11.0, 10.0, 10.0), 5.0, c);
+                tx += 16.0;
+            }
+            draw_text(
+                &rt,
+                &self.factories.ui_12,
+                &opt.label,
+                LogicalRect::new(tx, dd_r.y, (dd_r.x + dd_r.w - tx - 28.0).max(40.0), dd_r.h),
+                pal.text_main,
+                TextAlign::Left,
+            );
+        }
+        draw_icon(
+            &self.factories,
+            &rt,
+            IconKind::ChevronDown,
+            LogicalRect::new(dd_r.x + dd_r.w - 26.0, dd_r.y + 4.0, 22.0, 24.0),
+            12.5,
+            pal.text_muted,
+        );
+
+        if dd_open {
+            let list_r = self.dropdown_list_rect(w_dip);
+            fill_rounded(&rt, list_r, 8.0, pal.panel_bg);
+            draw_rounded(&rt, list_r, 8.0, 1.0, pal.accent);
+            let start = *self.dropdown_scroll.borrow();
+            for (vis_i, (idx, opt)) in self.targets.iter().enumerate().skip(start).take(5).enumerate() {
+                let row_r = LogicalRect::new(list_r.x + 4.0, list_r.y + 4.0 + vis_i as f32 * 30.0, list_r.w - 8.0, 28.0);
+                if idx == sel_idx {
+                    fill_rounded(&rt, row_r, 6.0, pal.selected_bg);
+                }
+                let mut ox = row_r.x + 10.0;
+                if let Some(hex) = &opt.badge_color {
+                    let c = parse_hex_color(hex, pal.accent);
+                    fill_rounded(&rt, LogicalRect::new(ox, row_r.y + 9.0, 10.0, 10.0), 5.0, c);
+                    ox += 16.0;
+                }
+                draw_text(
+                    &rt,
+                    &self.factories.ui_12,
+                    &opt.label,
+                    LogicalRect::new(ox, row_r.y, (row_r.x + row_r.w - ox - 8.0).max(40.0), row_r.h),
+                    pal.text_main,
+                    TextAlign::Left,
+                );
+            }
+        }
+
+        let chk_r = Self::profile_only_checkbox_rect(w_dip);
+        let box_r = LogicalRect::new(chk_r.x, chk_r.y + 3.0, 16.0, 16.0);
+        let checked = *self.profile_only.borrow();
+        fill_rounded(
+            &rt,
+            box_r,
+            4.0,
+            if checked { pal.accent } else { pal.omnibox_bg },
+        );
+        draw_rounded(
+            &rt,
+            box_r,
+            4.0,
+            1.0,
+            if checked { pal.accent } else { pal.border },
+        );
+        if checked {
+            draw_icon(
+                &self.factories,
+                &rt,
+                IconKind::Check,
+                box_r,
+                11.0,
+                crate::theme::contrast_fg(pal.accent),
+            );
+        }
+        draw_text(
+            &rt,
+            &self.factories.ui_12,
+            "Hanya Untuk Profil",
+            LogicalRect::new(box_r.x + 24.0, chk_r.y, (chk_r.w - 24.0).max(80.0), chk_r.h),
+            pal.text_main,
+            TextAlign::Left,
+        );
+
+        if let Some(err) = self.error_msg.borrow().as_deref() {
+            draw_text(
+                &rt,
+                &self.factories.ui_11,
+                err,
+                LogicalRect::new(18.0, 248.0, w_dip - 36.0, 18.0),
+                pal.danger,
+                TextAlign::Left,
+            );
+        }
+
+        if self.is_editing {
+            let del_r = LogicalRect::new(18.0, h_dip - 48.0, 80.0, 32.0);
+            fill_rounded(&rt, del_r, 8.0, pal.panel_bg);
+            draw_rounded(&rt, del_r, 8.0, 1.0, pal.danger);
+            draw_text(&rt, &self.factories.ui_12, "Hapus", del_r, pal.danger, TextAlign::Center);
+        }
+
+        let cancel_r = LogicalRect::new(w_dip - 194.0, h_dip - 48.0, 80.0, 32.0);
+        let ok_r = LogicalRect::new(w_dip - 106.0, h_dip - 48.0, 88.0, 32.0);
+        fill_rounded(&rt, cancel_r, 8.0, pal.panel_bg);
+        draw_rounded(&rt, cancel_r, 8.0, 1.0, pal.border);
+        draw_text(&rt, &self.factories.ui_12, "Batal", cancel_r, pal.text_main, TextAlign::Center);
+
+        fill_rounded(&rt, ok_r, 8.0, pal.accent);
+        draw_text(
+            &rt,
+            &self.factories.ui_12_bold,
+            "Simpan",
+            ok_r,
+            crate::theme::contrast_fg(pal.accent),
+            TextAlign::Center,
+        );
+
+        unsafe {
+            if rt.EndDraw(None, None).is_err() {
+                *self.rt.borrow_mut() = None;
+            }
+        }
+    }
+}
+
+pub fn show_bookmark_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    is_editing: bool,
+    url_preview: &str,
+    initial_title: &str,
+    initial_folder: &str,
+    targets: Vec<BookmarkTargetOption>,
+    initial_target_idx: usize,
+    initial_profile_only: bool,
+) -> Option<BookmarkModalOutcome> {
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+    REG_BOOKMARK_MODAL.get_or_init(|| unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(bookmark_modal_wnd_proc),
+            hInstance: hinst,
+            hCursor: arrow_cursor(),
+            lpszClassName: w!("BrowserinBookmarkModalClass"),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    });
+
+    let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
+    let (w_dip, h_dip) = (430.0_f32, 326.0_f32);
+    let (w_px, h_px) = dialog_outer_size_px(w_dip, h_dip, dpi);
+    let mut owner_rc = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(owner, &mut owner_rc);
+    }
+    let x = owner_rc.left + ((owner_rc.right - owner_rc.left) - w_px) / 2;
+    let y = owner_rc.top + ((owner_rc.bottom - owner_rc.top) - h_px) / 2;
+
+    let edit_brush = unsafe { CreateSolidBrush(palette.omnibox_bg_ref) };
+    let edit_font = unsafe {
+        CreateFontW(
+            -dip_to_px(13.0, dpi),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            FONT_OUTPUT_PRECISION(0),
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            w!("Segoe UI"),
+        )
+    };
+
+    let init_idx = initial_target_idx.min(targets.len().saturating_sub(1));
+    let state = Rc::new(BookmarkModalState {
+        hwnd: HWND::default(),
+        title_edit_hwnd: HWND::default(),
+        folder_edit_hwnd: HWND::default(),
+        edit_brush,
+        factories,
+        rt: RefCell::new(None),
+        palette,
+        is_editing,
+        url_preview: url_preview.to_string(),
+        targets,
+        selected_target_idx: RefCell::new(init_idx),
+        profile_only: RefCell::new(initial_profile_only),
+        dropdown_open: RefCell::new(false),
+        dropdown_scroll: RefCell::new(0),
+        error_msg: RefCell::new(None),
+        done: RefCell::new(false),
+        outcome: RefCell::new(None),
+    });
+
+    let raw = Rc::into_raw(state.clone()) as isize;
+    let title_str = if is_editing { "Edit Bookmark" } else { "Tambah Bookmark" };
+    let title_w = HSTRING::from(title_str);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            w!("BrowserinBookmarkModalClass"),
+            &title_w,
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            x,
+            y,
+            w_px,
+            h_px,
+            Some(owner),
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap_or_default()
+    };
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw);
+    }
+
+    let make_edit = |ey_dip: f32, init: &str| -> HWND {
+        let init_w = HSTRING::from(init);
+        let ed = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("EDIT"),
+                &init_w,
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP
+                    | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                dip_to_px(26.0, dpi),
+                dip_to_px(ey_dip, dpi),
+                dip_to_px(w_dip - 52.0, dpi),
+                dip_to_px(18.0, dpi),
+                Some(hwnd),
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap_or_default()
+        };
+        unsafe {
+            SendMessageW(
+                ed,
+                WM_SETFONT,
+                Some(WPARAM(edit_font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            attach_silent_edit_subclass(ed);
+        }
+        ed
+    };
+    let title_ed = make_edit(63.0, initial_title);
+    let folder_ed = make_edit(123.0, initial_folder);
+
+    let st_mut = unsafe { &mut *(Rc::as_ptr(&state) as *mut BookmarkModalState) };
+    st_mut.hwnd = hwnd;
+    st_mut.title_edit_hwnd = title_ed;
+    st_mut.folder_edit_hwnd = folder_ed;
+
+    unsafe {
+        let _ = EnableWindow(owner, false);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        let _ = SetFocus(Some(title_ed));
+        SendMessageW(title_ed, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+    }
+
+    let mut msg = MSG::default();
+    while !*state.done.borrow() {
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 <= 0 {
+            break;
+        }
+        if msg.message == WM_KEYDOWN && msg.wParam.0 == 0x0D {
+            if *state.dropdown_open.borrow() {
+                *state.dropdown_open.borrow_mut() = false;
+                state.sync_edits_for_dropdown(false);
+                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            } else {
+                state.accept();
+            }
+            continue;
+        }
+        if msg.message == WM_KEYDOWN && msg.wParam.0 == 0x1B {
+            if *state.dropdown_open.borrow() {
+                *state.dropdown_open.borrow_mut() = false;
+                state.sync_edits_for_dropdown(false);
+                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
+            } else {
+                *state.done.borrow_mut() = true;
+            }
+            continue;
+        }
+        unsafe {
+            if !IsDialogMessageW(hwnd, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    unsafe {
+        let _ = EnableWindow(owner, true);
+        let _ = DestroyWindow(hwnd);
+        let _ = DeleteObject(edit_brush.into());
+        let _ = DeleteObject(edit_font.into());
+        let _ = SetFocus(Some(owner));
+    }
+
+    let out = state.outcome.borrow_mut().take();
+    out
+}
+
+unsafe extern "system" fn bookmark_modal_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const BookmarkModalState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let st = &*ptr;
+    match msg {
+        WM_CLOSE => {
+            *st.done.borrow_mut() = true;
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as *mut _);
+            SetBkColor(hdc, st.palette.omnibox_bg_ref);
+            SetTextColor(hdc, st.palette.text_main_ref);
+            LRESULT(st.edit_brush.0 as isize)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            st.paint();
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if wparam.0 != hwnd.0 as usize || (lparam.0 & 0xFFFF) as u32 != HTCLIENT {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let w_dip = px_to_dip(rc.right - rc.left, dpi);
+            let h_dip = px_to_dip(rc.bottom - rc.top, dpi);
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let px = px_to_dip(pt.x, dpi);
+            let py = px_to_dip(pt.y, dpi);
+            let on_btns = LogicalRect::new(w_dip - 194.0, h_dip - 48.0, 80.0, 32.0).contains(px, py)
+                || LogicalRect::new(w_dip - 106.0, h_dip - 48.0, 88.0, 32.0).contains(px, py)
+                || (st.is_editing && LogicalRect::new(18.0, h_dip - 48.0, 80.0, 32.0).contains(px, py))
+                || BookmarkModalState::dropdown_box_rect(w_dip).contains(px, py)
+                || BookmarkModalState::profile_only_checkbox_rect(w_dip).contains(px, py)
+                || (*st.dropdown_open.borrow() && st.dropdown_list_rect(w_dip).contains(px, py));
+            set_pointer_cursor(on_btns);
+            LRESULT(1)
+        }
+        WM_MOUSEWHEEL => {
+            if *st.dropdown_open.borrow() && st.targets.len() > 5 {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+                let max_off = st.targets.len() - 5;
+                let cur = *st.dropdown_scroll.borrow();
+                let next = if delta < 0 {
+                    (cur + 1).min(max_off)
+                } else {
+                    cur.saturating_sub(1)
+                };
+                *st.dropdown_scroll.borrow_mut() = next;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let w_dip = px_to_dip(rc.right - rc.left, dpi);
+            let h_dip = px_to_dip(rc.bottom - rc.top, dpi);
+            let pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let px = px_to_dip(pt.x, dpi);
+            let py = px_to_dip(pt.y, dpi);
+
+            if *st.dropdown_open.borrow() {
+                let list_r = st.dropdown_list_rect(w_dip);
+                if list_r.contains(px, py) {
+                    let row = ((py - list_r.y - 4.0) / 30.0).floor() as isize;
+                    if row >= 0 {
+                        let idx = *st.dropdown_scroll.borrow() + row as usize;
+                        if idx < st.targets.len() {
+                            *st.selected_target_idx.borrow_mut() = idx;
+                        }
+                    }
+                    *st.dropdown_open.borrow_mut() = false;
+                    st.sync_edits_for_dropdown(false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+                *st.dropdown_open.borrow_mut() = false;
+                st.sync_edits_for_dropdown(false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                if BookmarkModalState::dropdown_box_rect(w_dip).contains(px, py) {
+                    return LRESULT(0);
+                }
+            }
+
+            if BookmarkModalState::dropdown_box_rect(w_dip).contains(px, py) {
+                let open = !*st.dropdown_open.borrow();
+                *st.dropdown_open.borrow_mut() = open;
+                st.sync_edits_for_dropdown(open);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            if BookmarkModalState::profile_only_checkbox_rect(w_dip).contains(px, py) {
+                let cur = *st.profile_only.borrow();
+                *st.profile_only.borrow_mut() = !cur;
+                *st.error_msg.borrow_mut() = None;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            if st.is_editing && LogicalRect::new(18.0, h_dip - 48.0, 80.0, 32.0).contains(px, py) {
+                *st.outcome.borrow_mut() = Some(BookmarkModalOutcome::Delete);
+                *st.done.borrow_mut() = true;
+                return LRESULT(0);
+            }
+            if LogicalRect::new(w_dip - 194.0, h_dip - 48.0, 80.0, 32.0).contains(px, py) {
+                *st.done.borrow_mut() = true;
+                return LRESULT(0);
+            }
+            if LogicalRect::new(w_dip - 106.0, h_dip - 48.0, 88.0, 32.0).contains(px, py) {
+                st.accept();
+                return LRESULT(0);
+            }
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            let _ = Rc::from_raw(ptr as *const BookmarkModalState);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 #[cfg(test)]

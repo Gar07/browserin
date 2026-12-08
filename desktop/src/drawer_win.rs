@@ -257,6 +257,7 @@ impl FloatingDrawer {
         if tab_changed {
             self.clear_edit();
             let cue = match snapshot.active {
+                DrawerTab::Bookmarks => "Cari bookmark...",
                 DrawerTab::History => "Cari riwayat...",
                 DrawerTab::Profiles => "Cari profil...",
                 DrawerTab::Downloads => "Cari file unduhan...",
@@ -320,7 +321,8 @@ impl DrawerInner {
         let sub_y = 44.0 + 15.0;
         unsafe {
             match tab {
-                Some(DrawerTab::History)
+                Some(DrawerTab::Bookmarks)
+                | Some(DrawerTab::History)
                 | Some(DrawerTab::Profiles)
                 | Some(DrawerTab::Downloads)
                 | Some(DrawerTab::DeveloperToolbox) => {
@@ -573,6 +575,10 @@ unsafe extern "system" fn drawer_wnd_proc(
                 if let Some(tab) = inner.snapshot.borrow().as_ref().map(|s| s.active) {
                     let q = get_edit_text(inner.edit_hwnd);
                     match tab {
+                        DrawerTab::Bookmarks => {
+                            inner.scroll_y.set(0.0);
+                            post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerBookmarkQuery(q));
+                        }
                         DrawerTab::History => {
                             inner.scroll_y.set(0.0);
                             post_event(inner.parent_hwnd, &inner.tx, AppEvent::DrawerHistoryQuery(q));

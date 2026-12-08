@@ -541,8 +541,10 @@ pub struct CoreContext {
     pub profiles_store_path: PathBuf,
     pub profile_names_path: PathBuf,
     pub workspaces_path: PathBuf,
+    pub bookmarks_path: PathBuf,
     pub preferences: Mutex<AppPreferences>,
     pub history: crate::history::HistoryManager,
+    pub bookmarks: crate::bookmarks::BookmarkManager,
     pub passwords: crate::passwords::PasswordVaultManager,
     pub lock: crate::security::BrowserLockManager,
     pub downloads: crate::downloads::DownloadManager,
@@ -561,7 +563,9 @@ impl CoreContext {
     ) -> Self {
         let loaded_prefs = load_preferences(&prefs_path);
         let workspaces_path = profiles_store_path.with_file_name("workspaces.json");
+        let bookmarks_path = profiles_store_path.with_file_name("bookmarks.json");
         let history = crate::history::HistoryManager::new(profiles_store_path.with_file_name("history"));
+        let bookmarks = crate::bookmarks::BookmarkManager::new(bookmarks_path.clone());
         let passwords = crate::passwords::PasswordVaultManager::new(
             profiles_store_path.with_file_name("passwords"),
         );
@@ -594,8 +598,10 @@ impl CoreContext {
             profiles_store_path,
             profile_names_path,
             workspaces_path,
+            bookmarks_path,
             preferences: Mutex::new(loaded_prefs),
             history,
+            bookmarks,
             passwords,
             lock,
             downloads,

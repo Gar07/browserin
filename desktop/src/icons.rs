@@ -2,8 +2,8 @@
 //! SVG paths & geometric primitives (no external font or CDN dependency).
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D_RECT_F, D2D_SIZE_F,
+    D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1HwndRenderTarget, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
@@ -54,11 +54,16 @@ pub enum IconKind {
     ShieldCheck,
     ShieldOff,
     Check,
+    Star,
+    StarFilled,
+    Bookmark,
+    Folder,
 }
 
 #[derive(Clone, Copy)]
 enum SvgShape {
     Path(&'static str),
+    FilledPath(&'static str),
     Circle { cx: f32, cy: f32, r: f32, filled: bool },
     Rect { x: f32, y: f32, w: f32, h: f32, rx: f32 },
 }
@@ -176,6 +181,18 @@ fn shapes_for(kind: IconKind) -> &'static [SvgShape] {
             "M12 22 c4 -2 8 -5.5 8 -10 V5 l-8 -3 l-8 3 v7 c0 4.5 4 8 8 10 M9.5 9.5 l5 5 M14.5 9.5 l-5 5",
         )],
         IconKind::Check => &[Path("M5 12.5l4.5 4.5L19 7")],
+        IconKind::Star => &[Path(
+            "M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9Z",
+        )],
+        IconKind::StarFilled => &[FilledPath(
+            "M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9Z",
+        )],
+        IconKind::Bookmark => &[Path(
+            "M6 3.5h12a1 1 0 0 1 1 1v16.5l-7-4-7 4V4.5a1 1 0 0 1 1-1Z",
+        )],
+        IconKind::Folder => &[Path(
+            "M3 6a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z",
+        )],
     }
 }
 
@@ -229,7 +246,10 @@ pub fn draw_icon(
                     rt.DrawRoundedRectangle(&rr, &brush, sw, ss);
                 }
                 SvgShape::Path(d) => {
-                    draw_svg_path(f, rt, &brush, sw, d, ox, oy, scale);
+                    draw_svg_path(f, rt, &brush, sw, d, ox, oy, scale, false);
+                }
+                SvgShape::FilledPath(d) => {
+                    draw_svg_path(f, rt, &brush, sw, d, ox, oy, scale, true);
                 }
             }
         }
@@ -466,6 +486,7 @@ unsafe fn draw_svg_path(
     ox: f32,
     oy: f32,
     scale: f32,
+    filled: bool,
 ) {
     let ops = parse_svg_ops(d);
     if ops.is_empty() {
@@ -489,7 +510,10 @@ unsafe fn draw_svg_path(
                 if figure_open {
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 }
-                sink.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.BeginFigure(
+                    pt(x, y),
+                    if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW },
+                );
                 figure_open = true;
             }
             SvgOp::LineTo(x, y) => {
@@ -540,6 +564,9 @@ unsafe fn draw_svg_path(
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
     }
     if sink.Close().is_ok() {
+        if filled {
+            rt.FillGeometry(&geo, brush, None);
+        }
         rt.DrawGeometry(&geo, brush, sw, Some(&f.round_stroke));
     }
 }
@@ -585,10 +612,14 @@ mod tests {
             IconKind::ShieldCheck,
             IconKind::ShieldOff,
             IconKind::Check,
+            IconKind::Star,
+            IconKind::StarFilled,
+            IconKind::Bookmark,
+            IconKind::Folder,
         ];
         for kind in all {
             for shape in shapes_for(kind) {
-                if let SvgShape::Path(d) = shape {
+                if let SvgShape::Path(d) | SvgShape::FilledPath(d) = shape {
                     let ops = parse_svg_ops(d);
                     assert!(!ops.is_empty(), "empty SVG ops for {kind:?}");
                     assert!(

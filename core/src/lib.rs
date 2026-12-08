@@ -3,6 +3,7 @@
 //! zip export/import, workspaces, tab sleep heuristics, and updater manifest evaluation.
 
 pub mod adblock;
+pub mod bookmarks;
 pub mod downloads;
 pub mod ffi;
 pub mod history;

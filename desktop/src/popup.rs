@@ -429,10 +429,12 @@ impl PopupInner {
                     } else if hover == Some(idx) {
                         fill_rounded(&rt, r, 6.0, pal.hover_overlay);
                     }
-                    let icon = if item.kind == "search" {
-                        IconKind::Search
+                    let (icon, icon_col) = if item.kind == "search" {
+                        (IconKind::Search, pal.text_muted)
+                    } else if item.kind == "bookmark" {
+                        (IconKind::StarFilled, pal.accent)
                     } else {
-                        IconKind::History
+                        (IconKind::History, pal.text_muted)
                     };
                     draw_icon(
                         &self.factories,
@@ -440,7 +442,7 @@ impl PopupInner {
                         icon,
                         LogicalRect::new(r.x + 8.0, r.y, 18.0, ROW_H),
                         13.0,
-                        pal.text_muted,
+                        icon_col,
                     );
                     let title = if item.kind == "search" {
                         item.title.clone()

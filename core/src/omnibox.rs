@@ -1,17 +1,21 @@
 //! Address bar normalization (with Google search fallback) and suggestion builder.
 
+use crate::bookmarks::BookmarkEntry;
 use crate::history::HistoryEntry;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
-    /// `search` (typed query/URL) or `history`.
+    /// `search` (typed query/URL), `bookmark`, or `history`.
     pub kind: String,
     pub url: String,
     pub title: String,
     pub favicon_url: Option<String>,
+    #[serde(default)]
+    pub target_profile_id: Option<String>,
 }
 
 /// Checks if an address host (without scheme) targets `localhost` or a local/private IPv4 address.
@@ -91,27 +95,52 @@ pub fn normalize_address_input(raw: &str) -> Result<url::Url, String> {
         .map_err(|e| format!("URL tidak valid: {e}"))
 }
 
-/// Builds suggestion rows: typed query first (when non-empty), then ranked per-profile history.
-pub fn build_suggestions(query: &str, history: Vec<HistoryEntry>) -> Vec<Suggestion> {
+/// Builds suggestion rows: typed query first (when non-empty), then bookmarks, then history.
+pub fn build_suggestions_with_bookmarks(
+    query: &str,
+    bookmarks: Vec<BookmarkEntry>,
+    history: Vec<HistoryEntry>,
+) -> Vec<Suggestion> {
     let q = query.trim();
-    let mut items = Vec::with_capacity(history.len() + 1);
+    let mut items = Vec::with_capacity(bookmarks.len() + history.len() + 1);
     if !q.is_empty() {
         items.push(Suggestion {
             kind: "search".into(),
             url: q.to_string(),
             title: q.to_string(),
             favicon_url: None,
+            target_profile_id: None,
+        });
+    }
+    let mut seen_urls = HashSet::new();
+    for b in bookmarks {
+        seen_urls.insert(b.url.clone());
+        items.push(Suggestion {
+            kind: "bookmark".into(),
+            url: b.url,
+            title: b.title,
+            favicon_url: b.favicon_url,
+            target_profile_id: b.target_profile_id,
         });
     }
     for e in history {
+        if seen_urls.contains(&e.url) {
+            continue;
+        }
         items.push(Suggestion {
             kind: "history".into(),
             url: e.url,
             title: e.title,
             favicon_url: e.favicon_url,
+            target_profile_id: None,
         });
     }
     items
+}
+
+/// Builds suggestion rows: typed query first (when non-empty), then ranked per-profile history.
+pub fn build_suggestions(query: &str, history: Vec<HistoryEntry>) -> Vec<Suggestion> {
+    build_suggestions_with_bookmarks(query, Vec::new(), history)
 }
 
 #[cfg(test)]
@@ -179,5 +208,38 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].kind, "search");
         assert_eq!(items[1].kind, "history");
+
+        let b = BookmarkEntry {
+            id: "b1".into(),
+            title: "GitHub Staging".into(),
+            url: "https://github.com/".into(),
+            folder: "Umum".into(),
+            target_profile_id: Some("p_admin".into()),
+            profile_only: false,
+            favicon_url: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let h_dup = HistoryEntry {
+            url: "https://github.com/".into(),
+            title: "GitHub".into(),
+            favicon_url: None,
+            visit_count: 5,
+            last_visit_ms: 200,
+        };
+        let h_other = HistoryEntry {
+            url: "https://gitlab.com/".into(),
+            title: "GitLab".into(),
+            favicon_url: None,
+            visit_count: 2,
+            last_visit_ms: 150,
+        };
+        let mixed = build_suggestions_with_bookmarks("git", vec![b], vec![h_dup, h_other]);
+        assert_eq!(mixed.len(), 3);
+        assert_eq!(mixed[0].kind, "search");
+        assert_eq!(mixed[1].kind, "bookmark");
+        assert_eq!(mixed[1].target_profile_id.as_deref(), Some("p_admin"));
+        assert_eq!(mixed[2].kind, "history");
+        assert_eq!(mixed[2].url, "https://gitlab.com/");
     }
 }
