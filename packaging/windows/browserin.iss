@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for Browserin Windows x64 Installer (per-user by default, no admin required)
 #ifndef AppVersion
-  #define AppVersion "1.0.4"
+  #define AppVersion "1.0.5"
 #endif
 
 [Setup]
@@ -22,6 +22,7 @@ UninstallDisplayIcon={app}\browserin.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+ChangesAssociations=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 AppMutex=Local\Browserin.Native.SingleInstance.Mutex
@@ -43,3 +44,18 @@ Name: "{autodesktop}\Browserin"; Filename: "{app}\browserin.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\browserin.exe"; Description: "{cm:LaunchProgram,Browserin}"; Flags: nowait postinstall skipifsilent
+
+[Registry]
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Browserin"; ValueData: "Software\Browserin\Capabilities"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Browserin"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Browserin\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Browserin"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Browserin Multi-Role & Dual-View Browser"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\browserin.exe"",0"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "BrowserinHTML"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "BrowserinHTML"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "BrowserinHTML"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "BrowserinHTML"
+Root: HKCU; Subkey: "Software\Classes\BrowserinHTML"; ValueType: string; ValueName: ""; ValueData: "Browserin HTML Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\BrowserinHTML"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\BrowserinHTML\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\browserin.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\BrowserinHTML\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\browserin.exe"" ""%1"""

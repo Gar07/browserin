@@ -152,6 +152,26 @@ fn default_sound_volume() -> u8 {
     100
 }
 
+/// Target role profile used when opening external links (`http://`, `https://`, `.html`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalLinkTarget {
+    #[default]
+    DefaultProfile,
+    ActiveProfile,
+    Ephemeral,
+}
+
+impl ExternalLinkTarget {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DefaultProfile => "Profil Default",
+            Self::ActiveProfile => "Profil Aktif",
+            Self::Ephemeral => "Tab Ephemeral",
+        }
+    }
+}
+
 /// Configurable preferences for the lazy-initialized built-in BitTorrent engine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -245,6 +265,8 @@ pub struct AppPreferences {
     #[serde(default)]
     pub app_mode: AppMode,
     #[serde(default)]
+    pub external_link_target: ExternalLinkTarget,
+    #[serde(default)]
     pub adblock: crate::adblock::AdblockPreferences,
 }
 
@@ -269,6 +291,7 @@ impl Default for AppPreferences {
             sound_muted: false,
             auto_lock_minutes: 0,
             app_mode: AppMode::Casual,
+            external_link_target: ExternalLinkTarget::DefaultProfile,
             adblock: crate::adblock::AdblockPreferences::default(),
         }
     }
@@ -633,6 +656,59 @@ pub fn extract_cli_url(argv: &[String]) -> Option<String> {
     })
 }
 
+/// Extracts the first navigable external launch target (`http://`, `https://`, `file:///`,
+/// or a local `.html`/`.htm` path) passed via CLI arguments, skipping argv[0] and flags.
+pub fn extract_cli_launch_target(argv: &[String]) -> Option<String> {
+    argv.iter().skip(1).find_map(|arg| parse_cli_launch_arg(arg))
+}
+
+fn parse_cli_launch_arg(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file:///") {
+        let parsed = url::Url::parse(trimmed).ok()?;
+        return Some(parsed.to_string());
+    }
+    if lower.contains("://") || lower.starts_with("javascript:") || lower.starts_with("data:") {
+        return None;
+    }
+    let p = std::path::Path::new(trimmed);
+    let is_html = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
+    if !is_html {
+        return None;
+    }
+    if p.is_absolute() {
+        url::Url::from_file_path(p).ok().map(|u| u.to_string())
+    } else if p.exists() {
+        std::fs::canonicalize(p)
+            .ok()
+            .and_then(|abs| url::Url::from_file_path(abs).ok())
+            .map(|u| u.to_string())
+    } else {
+        None
+    }
+}
+
+/// Resolves the `(profile_id, is_ephemeral)` destination for opening an external link
+/// according to the user's configured `ExternalLinkTarget`.
+pub fn resolve_external_link_profile(
+    target: ExternalLinkTarget,
+    default_profile: (String, bool),
+    active_profile: Option<(String, bool)>,
+) -> (String, bool) {
+    match target {
+        ExternalLinkTarget::DefaultProfile => default_profile,
+        ExternalLinkTarget::ActiveProfile => active_profile.unwrap_or(default_profile),
+        ExternalLinkTarget::Ephemeral => ("ephemeral".to_string(), true),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,6 +740,7 @@ mod tests {
             sound_muted: true,
             auto_lock_minutes: 15,
             app_mode: AppMode::Developer,
+            external_link_target: ExternalLinkTarget::Ephemeral,
             adblock: crate::adblock::AdblockPreferences {
                 enabled: false,
                 cosmetic_enabled: false,
@@ -790,6 +867,45 @@ mod tests {
 
         let no_url = vec!["C:\\RoleTab\\roletab.exe".to_string(), "not-a-url".to_string()];
         assert_eq!(extract_cli_url(&no_url), None);
+
+        let html_args = vec![
+            "C:\\Program Files\\Browserin\\browserin.exe".to_string(),
+            "--flag".to_string(),
+            "C:\\Users\\QA\\Documents\\report test.html".to_string(),
+        ];
+        assert_eq!(
+            extract_cli_launch_target(&html_args),
+            Some("file:///C:/Users/QA/Documents/report%20test.html".to_string())
+        );
+
+        let blocked_args = vec![
+            "browserin.exe".to_string(),
+            "javascript:alert(1)".to_string(),
+            "C:\\Users\\QA\\script.exe".to_string(),
+        ];
+        assert_eq!(extract_cli_launch_target(&blocked_args), None);
+    }
+
+    #[test]
+    fn resolves_external_link_profile_across_targets() {
+        let def = ("prof-default".to_string(), false);
+        let active = ("prof-admin".to_string(), false);
+        assert_eq!(
+            resolve_external_link_profile(ExternalLinkTarget::DefaultProfile, def.clone(), Some(active.clone())),
+            def
+        );
+        assert_eq!(
+            resolve_external_link_profile(ExternalLinkTarget::ActiveProfile, def.clone(), Some(active.clone())),
+            active
+        );
+        assert_eq!(
+            resolve_external_link_profile(ExternalLinkTarget::ActiveProfile, def.clone(), None),
+            def
+        );
+        assert_eq!(
+            resolve_external_link_profile(ExternalLinkTarget::Ephemeral, def, Some(active)),
+            ("ephemeral".to_string(), true)
+        );
     }
 
     #[test]

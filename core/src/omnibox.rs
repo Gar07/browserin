@@ -71,6 +71,7 @@ pub fn normalize_address_input(raw: &str) -> Result<url::Url, String> {
     if trimmed == "about:blank"
         || trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
+        || trimmed.starts_with("file:///")
     {
         return trimmed
             .parse::<url::Url>()

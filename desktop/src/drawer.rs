@@ -23,6 +23,7 @@ use crate::d2d::{
     draw_line, draw_rounded, draw_text, fill_rect, fill_rounded, measure_text_width,
     D2dFactorySet, LogicalRect, TextAlign,
 };
+use crate::default_browser::DefaultBrowserStatus;
 use crate::icons::{draw_icon, IconKind};
 use crate::theme::{contrast_fg, parse_hex_color, ThemePalette};
 
@@ -107,6 +108,7 @@ pub enum DropdownKind {
     SoundVolume,
     BrowserLockAction,
     AutoLockMinutes,
+    ExternalLinkTarget,
     NetworkProfile,
     ProfileDns(String),
     ProfileProxy(String),
@@ -165,6 +167,8 @@ pub enum DrawerAction {
     LockNow,
     LockChangeOpen,
     LockDisableOpen,
+    DefaultBrowserOpenSettings,
+    DefaultBrowserUnregister,
     AdblockAddWhitelist,
     AdblockRemoveWhitelist(String),
     OpenDropdown(DropdownKind),
@@ -224,6 +228,8 @@ pub struct DrawerSnapshot {
     pub prefs: AppPreferences,
     pub lock_enabled: bool,
     pub vault_format_label: String,
+    pub default_browser_status: DefaultBrowserStatus,
+    pub default_browser_notice: Option<String>,
     pub update_result: Option<UpdateCheckResult>,
     pub update_status: String,
     pub update_percent: Option<u8>,
@@ -488,6 +494,29 @@ pub fn compute_subtab_rects_dyn(
 pub fn clamp_drawer_scroll(scroll_y: f32, content_height: f32, viewport_height: f32) -> f32 {
     let max_scroll = (content_height - viewport_height).max(0.0);
     scroll_y.clamp(0.0, max_scroll)
+}
+
+/// Menghitung posisi tombol aksi kartu Browser Default serta memastikan label <= 3 kata.
+pub fn compute_default_browser_action_layout(
+    x: f32,
+    y: f32,
+    card_w: f32,
+    status: DefaultBrowserStatus,
+) -> (LogicalRect, &'static str, Option<(LogicalRect, &'static str)>) {
+    let btn_h = 30.0_f32;
+    let primary_lbl = if status == DefaultBrowserStatus::Default {
+        "Buka Setelan OS"
+    } else {
+        "Jadikan Default"
+    };
+    if status.is_registered() {
+        let half_w = ((card_w - 8.0) * 0.5).max(80.0);
+        let pri_r = LogicalRect::new(x, y, half_w, btn_h);
+        let unreg_r = LogicalRect::new(x + half_w + 8.0, y, (card_w - half_w - 8.0).max(80.0), btn_h);
+        (pri_r, primary_lbl, Some((unreg_r, "Hapus Registrasi")))
+    } else {
+        (LogicalRect::new(x, y, card_w, btn_h), primary_lbl, None)
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -2345,7 +2374,75 @@ pub fn paint_drawer(
                             push_clipped_hit(&mut hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
                         }
                     }
-                    unscroll_h += up_card.h;
+                    y += up_card.h + 10.0;
+                    unscroll_h += up_card.h + 10.0;
+
+                    // Browser Default (Windows) card
+                    let db_sub = format!(
+                        "Status: {} | HTTP, HTTPS & HTML",
+                        data.default_browser_status.label()
+                    );
+                    let db_card_h = draw_setting_group_card(
+                        rt,
+                        f,
+                        pal,
+                        x,
+                        y,
+                        card_w,
+                        "Browser Default (Windows)",
+                        Some(&db_sub),
+                        vec![SettingGroupRow {
+                            label: "Tautan Eksternal",
+                            tooltip_key: "set_ext_link",
+                            tooltip: "Pilih profil pembuka saat tautan atau file HTML dibuka dari aplikasi lain.".into(),
+                            value: data.prefs.external_link_target.label().into(),
+                            badge_color: None,
+                            dropdown: DropdownKind::ExternalLinkTarget,
+                        }],
+                        scroll_top,
+                        clip_bottom,
+                        body_hover,
+                        &mut hits,
+                        &mut tooltips,
+                    );
+                    y += db_card_h + 8.0;
+                    unscroll_h += db_card_h + 8.0;
+
+                    let (pri_r, db_primary_lbl, unreg_opt) =
+                        compute_default_browser_action_layout(x, y, card_w, data.default_browser_status);
+                    let db_btn_h = pri_r.h;
+                    if y + db_btn_h >= scroll_top && y <= clip_bottom {
+                        draw_btn(rt, f, pal, pri_r, db_primary_lbl, true, false, body_hover);
+                        push_clipped_hit(
+                            &mut hits,
+                            pri_r,
+                            DrawerAction::DefaultBrowserOpenSettings,
+                            scroll_top,
+                            clip_bottom,
+                        );
+                        if let Some((unreg_r, unreg_lbl)) = unreg_opt {
+                            draw_btn(rt, f, pal, unreg_r, unreg_lbl, false, true, body_hover);
+                            push_clipped_hit(
+                                &mut hits,
+                                unreg_r,
+                                DrawerAction::DefaultBrowserUnregister,
+                                scroll_top,
+                                clip_bottom,
+                            );
+                        }
+                    }
+                    y += db_btn_h;
+                    unscroll_h += db_btn_h;
+
+                    if let Some(msg) = data.default_browser_notice.as_deref() {
+                        y += 6.0;
+                        unscroll_h += 6.0;
+                        let msg_r = LogicalRect::new(x + 4.0, y, card_w - 8.0, 18.0);
+                        if msg_r.y + msg_r.h >= scroll_top && msg_r.y <= clip_bottom {
+                            draw_text(rt, &f.ui_11, msg, msg_r, pal.text_muted, TextAlign::Left);
+                        }
+                        unscroll_h += 18.0;
+                    }
                 }
                 MonitorSubTab::Settings => {
                     let mode_val = match data.prefs.app_mode {
@@ -3909,5 +4006,38 @@ mod tests {
         assert_eq!(super::filter_profiles(&profiles, "cloudflare").len(), 1);
         assert_eq!(super::filter_profiles(&profiles, "guest").len(), 1);
         assert_eq!(super::filter_profiles(&profiles, "zzz").len(), 0);
+    }
+
+    #[test]
+    fn computes_default_browser_card_buttons_within_390px_drawer_without_overflow() {
+        use super::DefaultBrowserStatus;
+        let drawer_w = 390.0_f32;
+        let x = 14.0_f32;
+        let card_w = drawer_w - 28.0;
+
+        let (pri_unreg, lbl_unreg, sec_unreg) = super::compute_default_browser_action_layout(
+            x,
+            200.0,
+            card_w,
+            DefaultBrowserStatus::NotRegistered,
+        );
+        assert_eq!(lbl_unreg, "Jadikan Default");
+        assert!(lbl_unreg.split_whitespace().count() <= 3);
+        assert!(sec_unreg.is_none());
+        assert!((pri_unreg.w - card_w).abs() < 0.01);
+
+        for status in [
+            DefaultBrowserStatus::RegisteredNotDefault,
+            DefaultBrowserStatus::Default,
+        ] {
+            let (pri, lbl, sec) =
+                super::compute_default_browser_action_layout(x, 200.0, card_w, status);
+            let (unreg_r, unreg_lbl) = sec.expect("unregister button should render when registered");
+            assert!(lbl.split_whitespace().count() <= 3);
+            assert!(unreg_lbl.split_whitespace().count() <= 3);
+            assert!(pri.x >= x);
+            assert!(pri.x + pri.w <= unreg_r.x - 7.9);
+            assert!(unreg_r.x + unreg_r.w <= x + card_w + 0.01);
+        }
     }
 }

@@ -5,6 +5,7 @@
 mod app_window;
 mod audio;
 mod d2d;
+mod default_browser;
 mod dialog;
 mod drawer;
 mod drawer_win;
@@ -20,7 +21,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use roletab_core::profile::sync_profiles_store;
-use roletab_core::state::{extract_cli_url, CoreContext};
+use roletab_core::state::{
+    extract_cli_launch_target, resolve_external_link_profile, CoreContext,
+};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::Storage::FileSystem::{
@@ -93,7 +96,7 @@ fn app_dirs() -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
 }
 
 fn try_forward_to_running_instance(args: &[String]) {
-    let url = extract_cli_url(args).unwrap_or_default();
+    let url = extract_cli_launch_target(args).unwrap_or_default();
     let pipe_w = HSTRING::from(PIPE_NAME);
     unsafe {
         if let Ok(h) = CreateFileW(
@@ -114,8 +117,6 @@ fn try_forward_to_running_instance(args: &[String]) {
 fn start_pipe_listener(
     hwnd: windows::Win32::Foundation::HWND,
     tx: std::sync::mpsc::Sender<AppEvent>,
-    default_profile: String,
-    default_eph: bool,
 ) {
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || loop {
@@ -146,15 +147,7 @@ fn start_pipe_listener(
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let trimmed = line.trim().to_string();
                 if !trimmed.is_empty() {
-                    post_event(
-                        hwnd,
-                        &tx,
-                        AppEvent::OpenLinkInProfile {
-                            profile_id: default_profile.clone(),
-                            is_ephemeral: default_eph,
-                            url: trimmed,
-                        },
-                    );
+                    post_event(hwnd, &tx, AppEvent::ExternalLaunchTarget(trimmed));
                 }
             }
         }
@@ -215,19 +208,25 @@ fn main() {
         ("ephemeral".to_string(), true)
     };
 
-    let start_url = extract_cli_url(&args);
+    let ext_target = core.preferences.lock().unwrap().external_link_target;
+    let start_url = extract_cli_launch_target(&args);
+    let (launch_id, launch_eph) = if start_url.is_some() {
+        resolve_external_link_profile(ext_target, (startup_id.clone(), startup_eph), None)
+    } else {
+        (startup_id.clone(), startup_eph)
+    };
     let bundle = app_window::create_browser_window(
         core,
         webview2_ver,
         factories,
-        startup_id.clone(),
-        startup_eph,
+        launch_id,
+        launch_eph,
         start_url,
     );
 
     {
         let tx = bundle.state.borrow().tx.clone();
-        start_pipe_listener(bundle.hwnd, tx, startup_id, startup_eph);
+        start_pipe_listener(bundle.hwnd, tx);
     }
 
     let mut msg = MSG::default();

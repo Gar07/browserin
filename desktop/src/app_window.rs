@@ -38,9 +38,10 @@ use roletab_core::responsive::{
 };
 use roletab_core::state::{
     compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom,
-    feature_allowed_in_mode, parse_sound_volume_input, save_preferences, AppMode, CoreContext,
-    DevFeature, DevToolId, DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind,
-    TabEntry, ThemeMode, UiDensity,
+    feature_allowed_in_mode, parse_sound_volume_input, resolve_external_link_profile,
+    save_preferences, AppMode, CoreContext, DevFeature, DevToolId, DownloadEngineKind,
+    DownloadEntry, DownloadStatus, ExternalLinkTarget, TabCrashKind, TabEntry, ThemeMode,
+    UiDensity,
 };
 use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
@@ -95,6 +96,10 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 static APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
 use crate::audio::apply_universal_audio;
+use crate::default_browser::{
+    open_windows_default_apps_settings, query_default_browser_status, unregister_default_browser,
+    DefaultBrowserStatus,
+};
 use crate::icons::{draw_icon, IconKind};
 use crate::d2d::{
     arrow_cursor, decode_png_bitmap, dip_to_px, draw_bitmap_rect, draw_line, draw_rounded,
@@ -1033,6 +1038,9 @@ pub struct BrowserWindow {
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
+    pending_external_urls: Vec<String>,
+    default_browser_status: DefaultBrowserStatus,
+    default_browser_notice: Option<String>,
     pending_modal: Option<PendingModal>,
     pending_win_cmd: Option<PendingWinCmd>,
     manual_fullscreen: bool,
@@ -1305,6 +1313,9 @@ pub fn create_browser_window(
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
+        pending_external_urls: Vec::new(),
+        default_browser_status: query_default_browser_status(),
+        default_browser_notice: None,
         pending_modal: None,
         pending_win_cmd: None,
         manual_fullscreen: false,
@@ -1486,6 +1497,33 @@ impl BrowserWindow {
             }
             self.spawn_webview_for(&tab_id);
         }
+    }
+
+    fn open_external_launch_target(&mut self, url: &str) {
+        let (target, def_pref) = {
+            let p = self.core.preferences.lock().unwrap();
+            (p.external_link_target, p.default_profile.clone())
+        };
+        let list = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def_pref.as_deref(),
+        );
+        let default_pair = if let Some(p) = list.iter().find(|r| r.is_default).or(list.first()) {
+            (p.id.clone(), false)
+        } else {
+            ("ephemeral".to_string(), true)
+        };
+        let active_pair = self.active_tab().map(|t| {
+            if t.entry.is_ephemeral {
+                ("ephemeral".to_string(), true)
+            } else {
+                (t.entry.profile_id.clone(), false)
+            }
+        });
+        let (dest_id, dest_eph) = resolve_external_link_profile(target, default_pair, active_pair);
+        self.open_tab(dest_id, dest_eph, Some(url));
     }
 
     fn write_profile_dns_to_disk(&self, pid: &str) {
@@ -2520,6 +2558,10 @@ impl BrowserWindow {
                 if let Some((pk, eph, u)) = self.pending_startup_tab.take() {
                     self.open_tab(pk, eph, u.as_deref());
                 }
+                let queued_ext: Vec<String> = self.pending_external_urls.drain(..).collect();
+                for u in queued_ext {
+                    self.open_external_launch_target(&u);
+                }
                 self.sync_url_edit();
                 self.layout_children();
                 self.sync_universal_audio();
@@ -2893,6 +2935,8 @@ impl BrowserWindow {
             prefs,
             lock_enabled: self.core.lock.is_enabled(),
             vault_format_label: self.core.passwords.vault_format_label().to_string(),
+            default_browser_status: self.default_browser_status,
+            default_browser_notice: self.default_browser_notice.clone(),
             update_result: self.update_result.clone(),
             update_status: self.update_status.clone(),
             update_percent: self.update_percent,
@@ -4312,6 +4356,14 @@ impl BrowserWindow {
                     opt(&format!("alock:{m}"), &lbl, prefs.auto_lock_minutes == m)
                 })
                 .collect(),
+            DropdownKind::ExternalLinkTarget => [
+                ("ext:default", ExternalLinkTarget::DefaultProfile),
+                ("ext:active", ExternalLinkTarget::ActiveProfile),
+                ("ext:ephemeral", ExternalLinkTarget::Ephemeral),
+            ]
+            .into_iter()
+            .map(|(id, t)| opt(id, t.label(), prefs.external_link_target == t))
+            .collect(),
             DropdownKind::NetworkProfile => {
                 let list = sync_profiles_store(
                     &self.core.profiles_dir,
@@ -4836,6 +4888,22 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.auto_lock_minutes = m;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::ExternalLinkTarget => {
+                let next = match id {
+                    "ext:default" => Some(ExternalLinkTarget::DefaultProfile),
+                    "ext:active" => Some(ExternalLinkTarget::ActiveProfile),
+                    "ext:ephemeral" => Some(ExternalLinkTarget::Ephemeral),
+                    _ => None,
+                };
+                if let Some(target) = next {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.external_link_target = target;
                         let _ = save_preferences(&self.core.prefs_path, &p);
                     }
                     self.sync_drawer(false);
@@ -5751,6 +5819,31 @@ impl BrowserWindow {
             DrawerAction::LockDisableOpen => {
                 self.pending_modal = Some(PendingModal::LockDisable(None));
             }
+            DrawerAction::DefaultBrowserOpenSettings => {
+                match open_windows_default_apps_settings() {
+                    Ok(()) => {
+                        self.default_browser_status = query_default_browser_status();
+                        self.default_browser_notice =
+                            Some("Pilih Browserin di Setelan Windows yang terbuka.".into());
+                    }
+                    Err(e) => {
+                        self.default_browser_notice = Some(e);
+                    }
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::DefaultBrowserUnregister => {
+                match unregister_default_browser() {
+                    Ok(()) => {
+                        self.default_browser_status = query_default_browser_status();
+                        self.default_browser_notice = Some("Registrasi Browser Default dihapus.".into());
+                    }
+                    Err(e) => {
+                        self.default_browser_notice = Some(e);
+                    }
+                }
+                self.sync_drawer(false);
+            }
             DrawerAction::OpenDropdown(_) => {}
             DrawerAction::AdblockAddWhitelist => {
                 self.pending_modal = Some(PendingModal::AddAdblockWhitelist(None));
@@ -6260,9 +6353,18 @@ impl BrowserWindow {
                     if self.core.lock.is_locked() {
                         if self.pending_startup_tab.is_none() && self.tabs.is_empty() {
                             self.pending_startup_tab = Some((profile_id, is_ephemeral, Some(url)));
+                        } else {
+                            self.pending_external_urls.push(url);
                         }
                     } else {
                         self.open_tab(profile_id, is_ephemeral, Some(&url));
+                    }
+                }
+                AppEvent::ExternalLaunchTarget(url) => {
+                    if self.core.lock.is_locked() {
+                        self.pending_external_urls.push(url);
+                    } else {
+                        self.open_external_launch_target(&url);
                     }
                 }
                 AppEvent::DownloadStarted {
@@ -8277,8 +8379,17 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(bw) = bundle.state.try_borrow() {
                     bw.popup.hide();
                 }
-            } else if let Ok(bw) = bundle.state.try_borrow() {
+            } else if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                let next_status = query_default_browser_status();
+                let status_changed = bw.default_browser_status != next_status;
+                bw.default_browser_status = next_status;
+                if next_status == DefaultBrowserStatus::Default {
+                    bw.default_browser_notice = None;
+                }
                 bw.reposition_drawer();
+                if status_changed && bw.drawer == Some(DrawerTab::Monitor) {
+                    bw.sync_drawer(false);
+                }
             }
             LRESULT(0)
         }

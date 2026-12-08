@@ -231,6 +231,7 @@ pub enum AppEvent {
         is_ephemeral: bool,
         url: String,
     },
+    ExternalLaunchTarget(String),
     DownloadStarted {
         dl_id: String,
         tab_id: String,
