@@ -25,11 +25,13 @@ use roletab_core::mobile_sim::{
 use roletab_core::omnibox::{build_suggestions, normalize_address_input, Suggestion};
 use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
 use roletab_core::profile::{
-    build_profile_proxy_url, clear_closed_profile_disk_data, create_profile_record,
-    delete_dir_with_retry, find_profile_record, profile_data_dir, remove_profile_record,
-    resolve_profile_dns_template, set_default_profile_record, sync_profiles_store,
-    touch_profile_last_used, update_profile_dns_record, update_profile_record,
-    write_profile_local_state_dns, DnsMode, ProxyMode, EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
+    build_profile_proxy_url, clear_closed_profile_disk_data, clear_profile_cache_dirs,
+    create_profile_record, delete_dir_with_retry, dir_size_bytes, find_profile_record,
+    profile_cache_size_bytes, profile_data_dir, remove_profile_record,
+    resolve_profile_dns_template, set_default_profile_record, should_auto_clear_profile_cache,
+    sync_profiles_store, touch_profile_last_used, update_profile_dns_record,
+    update_profile_record, write_profile_local_state_dns, DnsMode, ProxyMode,
+    EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
 };
 use roletab_core::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
 use roletab_core::responsive::{
@@ -38,10 +40,10 @@ use roletab_core::responsive::{
 };
 use roletab_core::state::{
     compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom,
-    feature_allowed_in_mode, parse_sound_volume_input, resolve_external_link_profile,
-    save_preferences, AppMode, CoreContext, DevFeature, DevToolId, DownloadEngineKind,
-    DownloadEntry, DownloadStatus, ExternalLinkTarget, TabCrashKind, TabEntry, ThemeMode,
-    UiDensity,
+    feature_allowed_in_mode, format_cache_limit_label, normalize_cache_limit_mb,
+    parse_sound_volume_input, resolve_external_link_profile, save_preferences, AppMode,
+    CoreContext, DevFeature, DevToolId, DownloadEngineKind, DownloadEntry, DownloadStatus,
+    ExternalLinkTarget, TabCrashKind, TabEntry, ThemeMode, UiDensity,
 };
 use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
@@ -1038,6 +1040,8 @@ pub struct BrowserWindow {
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
+    pending_cache_clear_profiles: HashSet<String>,
+    auto_cache_cleared_at: HashMap<String, u64>,
     pending_external_urls: Vec<String>,
     default_browser_status: DefaultBrowserStatus,
     default_browser_notice: Option<String>,
@@ -1065,6 +1069,8 @@ enum PendingModal {
     AddCredential(String),
     ImportProfile,
     ExportProfile(String),
+    ClearProfileCache(String),
+    ClearAllCache,
     ClearProfileData(String),
     DeleteProfile(String),
     PickDownloadsDir,
@@ -1313,6 +1319,8 @@ pub fn create_browser_window(
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
+        pending_cache_clear_profiles: HashSet::new(),
+        auto_cache_cleared_at: HashMap::new(),
         pending_external_urls: Vec::new(),
         default_browser_status: query_default_browser_status(),
         default_browser_notice: None,
@@ -1354,6 +1362,7 @@ pub fn create_browser_window(
         let mut bw = win.borrow_mut();
         let notifier = bw.download_notifier();
         bw.core.torrents.set_notify(notifier);
+        bw.enforce_cache_limit_now(true);
         if bw.core.lock.is_locked() {
             bw.pending_startup_tab = Some((init_profile_key, init_ephemeral, init_url));
         } else {
@@ -4148,6 +4157,12 @@ impl BrowserWindow {
                 is_separator: false,
             },
             MenuRow {
+                id: "pa:clear_cache".into(),
+                label: "Clear Cache".into(),
+                badge_color: None,
+                is_separator: false,
+            },
+            MenuRow {
                 id: "pa:clear".into(),
                 label: "Bersihkan Data".into(),
                 badge_color: None,
@@ -4230,6 +4245,10 @@ impl BrowserWindow {
                 opt("pw:on", "Aktif", prefs.save_passwords),
                 opt("pw:off", "Mati", !prefs.save_passwords),
             ],
+            DropdownKind::CacheLimitMb => [0_u32, 64, 128, 256, 512]
+                .into_iter()
+                .map(|mb| opt(&format!("ccl:{mb}"), &format_cache_limit_label(mb), normalize_cache_limit_mb(prefs.cache_limit_mb) == mb))
+                .collect(),
             DropdownKind::AdblockEnabled => vec![
                 opt("ab:on", "Aktif", prefs.adblock.enabled),
                 opt("ab:off", "Mati", !prefs.adblock.enabled),
@@ -4711,6 +4730,19 @@ impl BrowserWindow {
                     let _ = save_preferences(&self.core.prefs_path, &p);
                 }
                 self.sync_drawer(false);
+            }
+            DropdownKind::CacheLimitMb => {
+                if let Some(raw) = id.strip_prefix("ccl:").and_then(|s| s.parse::<u32>().ok()) {
+                    let next = normalize_cache_limit_mb(raw);
+                    {
+                        let mut p = self.core.preferences.lock().unwrap();
+                        p.cache_limit_mb = next;
+                        let _ = save_preferences(&self.core.prefs_path, &p);
+                    }
+                    self.auto_cache_cleared_at.clear();
+                    self.enforce_cache_limit_now(true);
+                    self.sync_drawer(false);
+                }
             }
             DropdownKind::AdblockEnabled => {
                 let on = id == "ab:on";
@@ -5552,6 +5584,9 @@ impl BrowserWindow {
                 self.sync_drawer(false);
             }
             DrawerAction::ProfileMenu(_) => {}
+            DrawerAction::ConfirmClearAllCache => {
+                self.pending_modal = Some(PendingModal::ClearAllCache);
+            }
             DrawerAction::DownloadOpen(path) => {
                 let w = HSTRING::from(path);
                 unsafe { let _ = ShellExecuteW(None, w!("open"), &w, None, None, SW_SHOWNORMAL); }
@@ -6277,6 +6312,33 @@ impl BrowserWindow {
                     for tid in ready_tabs {
                         self.spawn_webview_for(&tid);
                     }
+                    let done_cache_pids: Vec<String> = self
+                        .pending_cache_clear_profiles
+                        .iter()
+                        .filter(|pid| {
+                            profile_data_dir(&self.core.profiles_dir, pid)
+                                .display()
+                                .to_string()
+                                == data_dir
+                        })
+                        .cloned()
+                        .collect();
+                    for pid in done_cache_pids {
+                        let pdir = profile_data_dir(&self.core.profiles_dir, &pid);
+                        let _ = clear_profile_cache_dirs(&pdir);
+                        self.pending_cache_clear_profiles.remove(&pid);
+                    }
+                    if self.drawer.is_some() {
+                        self.sync_drawer(false);
+                    }
+                    self.repaint();
+                }
+                AppEvent::DiskCacheCleared { profile_id } => {
+                    let pdir = profile_data_dir(&self.core.profiles_dir, &profile_id);
+                    let stats = clear_profile_cache_dirs(&pdir);
+                    if !stats.had_locked_files {
+                        self.pending_cache_clear_profiles.remove(&profile_id);
+                    }
                     if self.drawer.is_some() {
                         self.sync_drawer(false);
                     }
@@ -6621,6 +6683,9 @@ impl BrowserWindow {
                             }
                             "pa:export" => {
                                 self.pending_modal = Some(PendingModal::ExportProfile(pid));
+                            }
+                            "pa:clear_cache" => {
+                                self.pending_modal = Some(PendingModal::ClearProfileCache(pid));
                             }
                             "pa:clear" => {
                                 self.pending_modal = Some(PendingModal::ClearProfileData(pid));
@@ -7055,7 +7120,90 @@ impl BrowserWindow {
         for id in sleep_ids {
             self.sleep_tab(&id);
         }
+        self.enforce_cache_limit_now(false);
         if self.drawer == Some(DrawerTab::Monitor) {
+            self.sync_drawer(false);
+        }
+    }
+
+    fn clear_cache_for_profile(&mut self, profile_id: &str) -> u64 {
+        let ctrls = self.controllers.borrow();
+        let mut live_dispatched = false;
+        for t in &self.tabs {
+            if !t.entry.is_ephemeral && t.entry.profile_id == profile_id {
+                if let Some(c) = ctrls.get(&t.entry.id) {
+                    if c.clear_disk_cache(self.hwnd, self.tx.clone(), profile_id.to_string()) {
+                        live_dispatched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        drop(ctrls);
+
+        let pdir = profile_data_dir(&self.core.profiles_dir, profile_id);
+        let stats = clear_profile_cache_dirs(&pdir);
+        if stats.had_locked_files || live_dispatched {
+            self.pending_cache_clear_profiles.insert(profile_id.to_string());
+        } else {
+            self.pending_cache_clear_profiles.remove(profile_id);
+        }
+        stats.freed_bytes
+    }
+
+    fn clear_cache_for_all_profiles(&mut self) -> u64 {
+        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let profiles = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        );
+        let mut freed = 0_u64;
+        for prof in profiles {
+            freed = freed.saturating_add(self.clear_cache_for_profile(&prof.id));
+        }
+        freed
+    }
+
+    fn enforce_cache_limit_now(&mut self, ignore_cooldown: bool) {
+        let (limit_mb, def) = {
+            let p = self.core.preferences.lock().unwrap();
+            (normalize_cache_limit_mb(p.cache_limit_mb), p.default_profile.clone())
+        };
+        if limit_mb == 0 {
+            return;
+        }
+        let profiles = sync_profiles_store(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            def.as_deref(),
+        );
+        let now = unix_now_secs();
+        let mut cleared_any = false;
+        for prof in profiles {
+            let has_open_tab = self
+                .tabs
+                .iter()
+                .any(|t| !t.entry.is_ephemeral && t.entry.profile_id == prof.id);
+            if !ignore_cooldown && has_open_tab {
+                if let Some(&last_ts) = self.auto_cache_cleared_at.get(&prof.id) {
+                    if now.saturating_sub(last_ts) < 120 {
+                        continue;
+                    }
+                }
+            }
+            let pdir = profile_data_dir(&self.core.profiles_dir, &prof.id);
+            let total_bytes = dir_size_bytes(&pdir);
+            let cache_bytes = profile_cache_size_bytes(&pdir);
+            if should_auto_clear_profile_cache(total_bytes, cache_bytes, limit_mb) {
+                self.clear_cache_for_profile(&prof.id);
+                self.auto_cache_cleared_at.insert(prof.id.clone(), now);
+                cleared_any = true;
+            }
+        }
+        if cleared_any && self.drawer == Some(DrawerTab::Profiles) {
             self.sync_drawer(false);
         }
     }
@@ -7604,6 +7752,102 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::ClearProfileCache(pid) => {
+            let (prof_name, total_sz, cache_sz, open_cnt) = {
+                let bw = bundle.state.borrow();
+                let name = find_profile_record(
+                    &core.profiles_dir,
+                    &core.profiles_store_path,
+                    &core.profile_names_path,
+                    &pid,
+                )
+                .map(|r| r.name)
+                .unwrap_or_else(|| pid.clone());
+                let pdir = profile_data_dir(&core.profiles_dir, &pid);
+                let total_sz = dir_size_bytes(&pdir);
+                let cache_sz = profile_cache_size_bytes(&pdir);
+                let open_cnt = bw
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.entry.is_ephemeral && t.entry.profile_id == pid)
+                    .count();
+                (name, total_sz, cache_sz, open_cnt)
+            };
+            let mut msg = format!(
+                "Bersihkan cache untuk profil \"{prof_name}\"?\n\nUkuran profil: {} | Cache: {}\nFolder yang dibersihkan: Cache, Code Cache, GPUCache.\nCookies, login sesi, dan data situs tetap aman.",
+                format_bytes_human(total_sz),
+                format_bytes_human(cache_sz)
+            );
+            if open_cnt > 0 {
+                msg.push_str(&format!(
+                    "\n\nCatatan: {open_cnt} tab sedang terbuka - sisa file terkunci dibersihkan otomatis saat tab ditutup."
+                ));
+            }
+            if show_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Clear Cache",
+                &msg,
+                "Clear Cache",
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                bw.clear_cache_for_profile(&pid);
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::ClearAllCache => {
+            let (prof_count, total_sz, cache_sz, active_profiles) = {
+                let bw = bundle.state.borrow();
+                let def = core.preferences.lock().unwrap().default_profile.clone();
+                let profiles = sync_profiles_store(
+                    &core.profiles_dir,
+                    &core.profiles_store_path,
+                    &core.profile_names_path,
+                    def.as_deref(),
+                );
+                let mut tot = 0_u64;
+                let mut cache = 0_u64;
+                let mut act = 0_usize;
+                for p in &profiles {
+                    let pdir = profile_data_dir(&core.profiles_dir, &p.id);
+                    tot = tot.saturating_add(dir_size_bytes(&pdir));
+                    cache = cache.saturating_add(profile_cache_size_bytes(&pdir));
+                    if bw
+                        .tabs
+                        .iter()
+                        .any(|t| !t.entry.is_ephemeral && t.entry.profile_id == p.id)
+                    {
+                        act += 1;
+                    }
+                }
+                (profiles.len(), tot, cache, act)
+            };
+            let mut msg = format!(
+                "Bersihkan cache untuk semua profil ({prof_count} profil)?\n\nTotal ukuran profil: {} | Total cache: {}\nFolder yang dibersihkan: Cache, Code Cache, GPUCache.\nCookies, login sesi, dan data situs di semua profil tetap aman.",
+                format_bytes_human(total_sz),
+                format_bytes_human(cache_sz)
+            );
+            if active_profiles > 0 {
+                msg.push_str(&format!(
+                    "\n\nCatatan: {active_profiles} profil memiliki tab aktif - sisa file terkunci dibersihkan otomatis saat tab ditutup."
+                ));
+            }
+            if show_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Clear All Cache",
+                &msg,
+                "Clear All Cache",
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                bw.clear_cache_for_all_profiles();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
         PendingModal::ClearProfileData(pid) => {
             if show_confirm_modal(
                 hwnd,
@@ -7662,6 +7906,8 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 let dir = profile_data_dir(&core.profiles_dir, &pid);
                 bw.pending_dns_profiles.remove(&pid);
                 bw.pending_proxy_profiles.remove(&pid);
+                bw.pending_cache_clear_profiles.remove(&pid);
+                bw.auto_cache_cleared_at.remove(&pid);
                 bw.pending_dns_respawns.retain(|(_, p, _)| p != &pid);
                 bw.env_cache.invalidate(&dir.display().to_string());
                 let _ = delete_dir_with_retry(&dir, 15, std::time::Duration::from_millis(120));

@@ -172,6 +172,20 @@ impl ExternalLinkTarget {
     }
 }
 
+pub fn normalize_cache_limit_mb(mb: u32) -> u32 {
+    match mb {
+        64 | 128 | 256 | 512 => mb,
+        _ => 0,
+    }
+}
+
+pub fn format_cache_limit_label(mb: u32) -> String {
+    match normalize_cache_limit_mb(mb) {
+        0 => "Nonaktif".to_string(),
+        v => format!("{v} MB"),
+    }
+}
+
 /// Configurable preferences for the lazy-initialized built-in BitTorrent engine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -266,6 +280,9 @@ pub struct AppPreferences {
     pub app_mode: AppMode,
     #[serde(default)]
     pub external_link_target: ExternalLinkTarget,
+    /// Batas ukuran profil (MB) sebelum Cache/Code Cache/GPUCache dibersihkan otomatis (0 = Nonaktif).
+    #[serde(default)]
+    pub cache_limit_mb: u32,
     #[serde(default)]
     pub adblock: crate::adblock::AdblockPreferences,
 }
@@ -292,6 +309,7 @@ impl Default for AppPreferences {
             auto_lock_minutes: 0,
             app_mode: AppMode::Casual,
             external_link_target: ExternalLinkTarget::DefaultProfile,
+            cache_limit_mb: 0,
             adblock: crate::adblock::AdblockPreferences::default(),
         }
     }
@@ -741,6 +759,7 @@ mod tests {
             auto_lock_minutes: 15,
             app_mode: AppMode::Developer,
             external_link_target: ExternalLinkTarget::Ephemeral,
+            cache_limit_mb: 128,
             adblock: crate::adblock::AdblockPreferences {
                 enabled: false,
                 cosmetic_enabled: false,
@@ -758,12 +777,21 @@ mod tests {
         assert!(!AppPreferences::default().sound_muted);
         assert_eq!(AppPreferences::default().auto_lock_minutes, 0);
         assert_eq!(AppPreferences::default().app_mode, AppMode::Casual);
+        assert_eq!(AppPreferences::default().cache_limit_mb, 0);
 
         // Backward-compatibility: legacy preferences.json without appMode defaults to Casual
         std::fs::write(&path, r#"{"theme":"dark","language":"id"}"#).unwrap();
         let legacy = load_preferences(&path);
         assert_eq!(legacy.theme, ThemeMode::Dark);
         assert_eq!(legacy.app_mode, AppMode::Casual);
+        assert_eq!(legacy.cache_limit_mb, 0);
+
+        assert_eq!(format_cache_limit_label(0), "Nonaktif");
+        assert_eq!(format_cache_limit_label(64), "64 MB");
+        assert_eq!(format_cache_limit_label(128), "128 MB");
+        assert_eq!(format_cache_limit_label(256), "256 MB");
+        assert_eq!(format_cache_limit_label(512), "512 MB");
+        assert_eq!(normalize_cache_limit_mb(999), 0);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

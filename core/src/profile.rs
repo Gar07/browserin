@@ -625,6 +625,89 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
+/// Subdirektori cache WebView2 yang dibersihkan oleh aksi Clear Cache tanpa menyentuh login/cookies.
+pub const CACHE_ONLY_SUBDIRS: [&str; 3] = ["Cache", "Code Cache", "GPUCache"];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheClearStats {
+    pub freed_bytes: u64,
+    pub had_locked_files: bool,
+}
+
+fn cache_target_dirs(profile_dir: &Path) -> [PathBuf; 6] {
+    let eb = profile_dir.join("EBWebView").join("Default");
+    let cr = profile_dir.join("Default");
+    [
+        eb.join(CACHE_ONLY_SUBDIRS[0]),
+        eb.join(CACHE_ONLY_SUBDIRS[1]),
+        eb.join(CACHE_ONLY_SUBDIRS[2]),
+        cr.join(CACHE_ONLY_SUBDIRS[0]),
+        cr.join(CACHE_ONLY_SUBDIRS[1]),
+        cr.join(CACHE_ONLY_SUBDIRS[2]),
+    ]
+}
+
+fn remove_dir_best_effort(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return dir.exists();
+    };
+    let mut any_locked = false;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if remove_dir_best_effort(&p) {
+                any_locked = true;
+            }
+        } else if std::fs::remove_file(&p).is_err() {
+            any_locked = true;
+        }
+    }
+    if std::fs::remove_dir(dir).is_err() && dir.exists() {
+        any_locked = true;
+    }
+    any_locked
+}
+
+/// Menghitung total ukuran fisik `Cache`, `Code Cache`, dan `GPUCache` di dalam folder profil.
+pub fn profile_cache_size_bytes(profile_dir: &Path) -> u64 {
+    let mut total = 0_u64;
+    for target in cache_target_dirs(profile_dir) {
+        if target.exists() {
+            total = total.saturating_add(dir_size_bytes(&target));
+        }
+    }
+    total
+}
+
+/// Menghapus hanya `Cache`, `Code Cache`, dan `GPUCache` tanpa menyentuh `Cookies`, `Local Storage`, atau `IndexedDB`.
+pub fn clear_profile_cache_dirs(profile_dir: &Path) -> CacheClearStats {
+    let before = profile_cache_size_bytes(profile_dir);
+    let mut had_locked_files = false;
+    for target in cache_target_dirs(profile_dir) {
+        if target.exists() && remove_dir_best_effort(&target) {
+            had_locked_files = true;
+        }
+    }
+    let after = profile_cache_size_bytes(profile_dir);
+    CacheClearStats {
+        freed_bytes: before.saturating_sub(after),
+        had_locked_files,
+    }
+}
+
+/// Menentukan apakah profil harus dibersihkan cache-nya secara otomatis berdasarkan batas MB.
+pub fn should_auto_clear_profile_cache(
+    profile_size_bytes: u64,
+    cache_size_bytes: u64,
+    limit_mb: u32,
+) -> bool {
+    if limit_mb == 0 {
+        return false;
+    }
+    let limit_bytes = u64::from(limit_mb).saturating_mul(1024 * 1024);
+    profile_size_bytes > limit_bytes && cache_size_bytes > 0
+}
+
 /// Clears browser cache/cookies files inside a closed profile's data directory cleanly
 /// across WebView2 (`EBWebView/Default`) and Chromium/CEF (`Default`) layouts.
 pub fn clear_closed_profile_disk_data(profile_dir: &Path) -> Result<(), String> {
@@ -1029,5 +1112,51 @@ mod tests {
         assert_eq!(reverted.dns_template, None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clears_only_cache_code_cache_and_gpucache_preserving_cookies() {
+        let base = std::env::temp_dir().join(format!("roletab_cache_only_{}", Uuid::new_v4().simple()));
+        let eb_def = base.join("EBWebView").join("Default");
+        std::fs::create_dir_all(eb_def.join("Cache").join("Cache_Data")).unwrap();
+        std::fs::create_dir_all(eb_def.join("Code Cache").join("js")).unwrap();
+        std::fs::create_dir_all(eb_def.join("GPUCache")).unwrap();
+        std::fs::create_dir_all(eb_def.join("IndexedDB")).unwrap();
+        std::fs::create_dir_all(eb_def.join("Local Storage")).unwrap();
+
+        std::fs::write(eb_def.join("Cache").join("Cache_Data").join("data_0"), vec![7_u8; 4096]).unwrap();
+        std::fs::write(eb_def.join("Code Cache").join("js").join("c.bin"), vec![9_u8; 2048]).unwrap();
+        std::fs::write(eb_def.join("GPUCache").join("index"), vec![3_u8; 512]).unwrap();
+        std::fs::write(eb_def.join("Cookies"), b"session_cookie=keep_me").unwrap();
+        std::fs::write(eb_def.join("IndexedDB").join("db.bin"), b"idb_keep").unwrap();
+        std::fs::write(eb_def.join("Local Storage").join("ls.ldb"), b"ls_keep").unwrap();
+
+        assert_eq!(profile_cache_size_bytes(&base), 4096 + 2048 + 512);
+        let stats = clear_profile_cache_dirs(&base);
+        assert_eq!(stats.freed_bytes, 4096 + 2048 + 512);
+        assert!(!stats.had_locked_files);
+        assert_eq!(profile_cache_size_bytes(&base), 0);
+        assert!(!eb_def.join("Cache").exists());
+        assert!(!eb_def.join("Code Cache").exists());
+        assert!(!eb_def.join("GPUCache").exists());
+
+        // Cookies and site login state must stay intact
+        assert_eq!(
+            std::fs::read(eb_def.join("Cookies")).unwrap(),
+            b"session_cookie=keep_me"
+        );
+        assert!(eb_def.join("IndexedDB").join("db.bin").exists());
+        assert!(eb_def.join("Local Storage").join("ls.ldb").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn evaluates_auto_cache_limit_cleanly() {
+        let mb = 1024 * 1024_u64;
+        assert!(!should_auto_clear_profile_cache(600 * mb, 200 * mb, 0));
+        assert!(!should_auto_clear_profile_cache(128 * mb, 50 * mb, 128));
+        assert!(should_auto_clear_profile_cache(129 * mb, 10 * mb, 128));
+        assert!(!should_auto_clear_profile_cache(129 * mb, 0, 128));
     }
 }

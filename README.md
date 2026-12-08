@@ -64,6 +64,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan kembali kapan saja.
 - **Klik Kanan Tautan ke Profil Lain:** Klik kanan tautan di halaman mana pun lalu pilih **Buka Link di Profil** untuk langsung membukanya sebagai peran lain.
 - **Export & Import Profil (`.zip`):** Pindahkan profil lengkap beserta data sesi, pengaturan Proxy, dan DNS antar perangkat.
+- **Kontrol Cache Profil (`Clear Cache` & Batas Otomatis):** Bersihkan `Cache`, `Code Cache`, dan `GPUCache` per profil atau semua profil tanpa menghapus cookies/login, serta aktifkan batas ukuran profil otomatis (`64`–`512 MB`) di kartu **Privasi & Data**.
 - **Smart Tab Sleep & Audio Pin Guard:** Tab idle ditidurkan otomatis sesuai jadwal, tetapi tab yang sedang memutar audio atau disematkan tetap aktif.
 
 ### Mode Kasual & Mode Developer (`Developer Toolbox`)
@@ -156,7 +157,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.5" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.6" packaging/windows/browserin.iss
 ```
 
 </details>

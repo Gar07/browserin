@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for Browserin Windows x64 Installer (per-user by default, no admin required)
 #ifndef AppVersion
-  #define AppVersion "1.0.5"
+  #define AppVersion "1.0.6"
 #endif
 
 [Setup]

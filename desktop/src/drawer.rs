@@ -11,8 +11,8 @@ use roletab_core::passwords::SavedPasswordEntry;
 use roletab_core::profile::{DnsMode, ProfileSummary, ProxyMode};
 use roletab_core::responsive::ResponsiveSplitConfig;
 use roletab_core::state::{
-    filter_dev_tools, AppMode, AppPreferences, DevToolId, DownloadEngineKind, DownloadEntry,
-    DownloadStatus, Language, TabEntry, ThemeMode, UiDensity,
+    filter_dev_tools, format_cache_limit_label, AppMode, AppPreferences, DevToolId,
+    DownloadEngineKind, DownloadEntry, DownloadStatus, Language, TabEntry, ThemeMode, UiDensity,
 };
 use roletab_core::torrent::{resolve_torrent_open_path, TorrentState, TorrentTaskEntry};
 use roletab_core::updater::UpdateCheckResult;
@@ -91,6 +91,7 @@ pub enum DropdownKind {
     SaveHistory,
     HistoryRetention,
     SavePasswords,
+    CacheLimitMb,
     AdblockEnabled,
     AdblockLevel,
     AdblockCosmetic,
@@ -128,6 +129,7 @@ pub enum DrawerAction {
     ImportProfile,
     ProfileClearQuery,
     ProfileMenu(String),
+    ConfirmClearAllCache,
     DownloadOpen(String),
     DownloadReveal(String),
     DownloadFilterSelect(DownloadFilter),
@@ -517,6 +519,24 @@ pub fn compute_default_browser_action_layout(
     } else {
         (LogicalRect::new(x, y, card_w, btn_h), primary_lbl, None)
     }
+}
+
+/// Menghitung posisi tombol link header `Clear All Cache` pada sidebar Kelola Profil agar tidak tumpang tindih.
+pub fn compute_profiles_header_layout(
+    area_x: f32,
+    area_w: f32,
+    area_y: f32,
+    show_clear_all: bool,
+    link_w: f32,
+) -> (f32, Option<LogicalRect>) {
+    let close_x = area_x + area_w - 38.0;
+    if !show_clear_all {
+        return (area_w - 54.0, None);
+    }
+    let w = link_w.clamp(84.0, 122.0);
+    let clr_r = LogicalRect::new(close_x - w - 10.0, area_y + 11.0, w, 22.0);
+    let title_w = (clr_r.x - area_x - 18.0).max(52.0);
+    (title_w, Some(clr_r))
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -1041,6 +1061,23 @@ pub fn paint_drawer(
             text: "Hapus seluruh riwayat profil ini.".into(),
         });
         (clr_r.x - area.x - 18.0).max(52.0)
+    } else if data.active == DrawerTab::Profiles && !data.profiles.is_empty() {
+        let meas_w = measure_text_width(&f.dwrite, &f.ui_11, "Clear All Cache");
+        let (tw, clr_opt) =
+            compute_profiles_header_layout(area.x, area.w, area.y, true, meas_w);
+        if let Some(clr_r) = clr_opt {
+            draw_anchor_link(rt, f, pal, clr_r, "Clear All Cache", true, hover, TextAlign::Right);
+            hits.push(DrawerHit {
+                rect: clr_r,
+                action: DrawerAction::ConfirmClearAllCache,
+            });
+            tooltips.push(DrawerTooltip {
+                rect: clr_r,
+                key: "prof_clear_all_cache",
+                text: "Bersihkan Cache, Code Cache, dan GPUCache semua profil tanpa menghapus login.".into(),
+            });
+        }
+        tw
     } else if data.active == DrawerTab::Monitor && data.prefs.app_mode == AppMode::Developer {
         let tw = measure_text_width(&f.dwrite, &f.ui_14_bold, title);
         let badge_x = (area.x + 14.0 + tw + 8.0).min(close_r.x - 42.0);
@@ -2635,6 +2672,14 @@ pub fn paint_drawer(
                                 badge_color: None,
                                 dropdown: DropdownKind::SavePasswords,
                             },
+                            SettingGroupRow {
+                                label: "Batas Cache Profil",
+                                tooltip_key: "set_cache_limit",
+                                tooltip: "Bersihkan otomatis Cache, Code Cache, dan GPUCache saat ukuran profil melebihi batas tanpa menghapus login.".into(),
+                                value: format_cache_limit_label(data.prefs.cache_limit_mb),
+                                badge_color: None,
+                                dropdown: DropdownKind::CacheLimitMb,
+                            },
                         ],
                         scroll_top,
                         clip_bottom,
@@ -4039,5 +4084,12 @@ mod tests {
             assert!(pri.x + pri.w <= unreg_r.x - 7.9);
             assert!(unreg_r.x + unreg_r.w <= x + card_w + 0.01);
         }
+
+        let (title_w, clr_opt) = super::compute_profiles_header_layout(0.0, drawer_w, 94.0, true, 96.0);
+        let clr_r = clr_opt.expect("Clear All Cache anchor rect expected");
+        assert!("Clear All Cache".split_whitespace().count() <= 3);
+        assert!(title_w >= 120.0);
+        assert!(14.0 + title_w <= clr_r.x);
+        assert!(clr_r.x + clr_r.w <= drawer_w - 48.0 + 0.01);
     }
 }

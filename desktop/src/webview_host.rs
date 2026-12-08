@@ -28,7 +28,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2EnvironmentOptions, ICoreWebView2GetFaviconCompletedHandler,
     ICoreWebView2Profile2, ICoreWebView2Settings2, ICoreWebView2Settings4, ICoreWebView2_11,
     ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_8, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    ICoreWebView2_8, COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
     COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
     COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
@@ -49,7 +50,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler,
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, BrowserProcessExitedEventHandler,
-    BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    BytesReceivedChangedEventHandler, ClearBrowsingDataCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
@@ -232,6 +234,9 @@ pub enum AppEvent {
         url: String,
     },
     ExternalLaunchTarget(String),
+    DiskCacheCleared {
+        profile_id: String,
+    },
     DownloadStarted {
         dl_id: String,
         tab_id: String,
@@ -855,6 +860,33 @@ impl TabWebView {
                     }
                 }
             }
+        }
+    }
+
+    /// Membersihkan disk/code cache WebView2 (`COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE`) tanpa menyentuh cookies/login.
+    pub fn clear_disk_cache(&self, parent_hwnd: HWND, tx: Sender<AppEvent>, profile_id: String) -> bool {
+        unsafe {
+            let Ok(wv13) = self.core.cast::<ICoreWebView2_13>() else {
+                return false;
+            };
+            let Ok(profile) = wv13.Profile() else {
+                return false;
+            };
+            let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() else {
+                return false;
+            };
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |_| {
+                post_event(
+                    parent_hwnd,
+                    &tx,
+                    AppEvent::DiskCacheCleared {
+                        profile_id: profile_id.clone(),
+                    },
+                );
+                Ok(())
+            }));
+            p2.ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, &handler)
+                .is_ok()
         }
     }
 
