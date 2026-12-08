@@ -13,7 +13,7 @@ use roletab_core::profile::{DnsMode, ProfileSummary, ProxyMode};
 use roletab_core::responsive::ResponsiveSplitConfig;
 use roletab_core::state::{
     filter_dev_tools, format_cache_limit_label, AppMode, AppPreferences, DevToolId,
-    DownloadEngineKind, DownloadEntry, DownloadStatus, Language, TabEntry, ThemeMode, UiDensity,
+    DownloadEntry, DownloadStatus, Language, TabEntry, ThemeMode, UiDensity,
 };
 use roletab_core::torrent::{resolve_torrent_open_path, TorrentState, TorrentTaskEntry};
 use roletab_core::updater::UpdateCheckResult;
@@ -108,6 +108,7 @@ pub enum DropdownKind {
     GroupDownloads,
     SegmentedDownloads,
     DownloadThreads,
+    OpenMediaInTab,
     TorrentEnabled,
     TorrentAutoStop,
     TorrentDht,
@@ -162,6 +163,7 @@ pub enum DrawerAction {
     TorrentRemove(String),
     TorrentOpen(String),
     TorrentReveal(String),
+    DownloadItemMenu { id: String, is_torrent: bool },
     DownloadsPickFolder,
     DownloadsResetFolder,
     EditTorrentProxy,
@@ -615,6 +617,31 @@ fn draw_anchor_link(
         windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: 0.45, ..fg }
     };
     draw_line(rt, ux, uy, ux + tw, uy, 1.0, line_col);
+}
+
+#[derive(Clone, Copy)]
+struct DownloadRowActionRects {
+    more_btn: LogicalRect,
+    open_link: LogicalRect,
+    folder_link: LogicalRect,
+}
+
+fn compute_download_item_action_rects(
+    row_x: f32,
+    row_y: f32,
+    row_w: f32,
+    btn_y: f32,
+    open_w: f32,
+    folder_w: f32,
+) -> DownloadRowActionRects {
+    let more_btn = LogicalRect::new(row_x + row_w - 28.0, row_y + 4.0, 26.0, 24.0);
+    let open_link = LogicalRect::new(row_x + 4.0, btn_y, open_w, 22.0);
+    let folder_link = LogicalRect::new(open_link.x + open_w + 12.0, btn_y, folder_w, 22.0);
+    DownloadRowActionRects {
+        more_btn,
+        open_link,
+        folder_link,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1931,7 +1958,44 @@ pub fn paint_drawer(
                 draw_empty_state_card(rt, f, pal, empty_card, ico, heading, sub);
                 unscroll_h += 126.0;
             } else {
-                for row in filtered {
+                let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    a: 0.45,
+                    ..pal.border
+                };
+                let open_link_w = measure_text_width(&f.dwrite, &f.ui_11, "Buka File").max(46.0) + 4.0;
+                let dir_link_w = measure_text_width(&f.dwrite, &f.ui_11, "Buka Folder").max(58.0) + 4.0;
+                let row_heights: Vec<f32> = filtered
+                    .iter()
+                    .map(|row| {
+                        let show_bar = match row {
+                            UnifiedDownloadRow::Http(dl) => matches!(
+                                dl.status,
+                                DownloadStatus::InProgress
+                                    | DownloadStatus::Paused
+                                    | DownloadStatus::Cancelled
+                            ),
+                            UnifiedDownloadRow::Torrent(tor) => matches!(
+                                tor.state,
+                                TorrentState::Initializing
+                                    | TorrentState::Downloading
+                                    | TorrentState::Seeding
+                                    | TorrentState::Paused
+                            ),
+                        };
+                        if show_bar { 82.0 } else { 66.0 }
+                    })
+                    .collect();
+                let card_h = row_heights.iter().sum::<f32>() + 4.0;
+                let group_card = LogicalRect::new(x, y, card_w, card_h);
+                if group_card.y + group_card.h >= scroll_top && group_card.y <= clip_bottom {
+                    fill_rounded(rt, group_card, 8.0, pal.surface_bg);
+                    draw_rounded(rt, group_card, 8.0, 1.0, pal.border);
+                }
+
+                let mut ry = y + 2.0;
+                for (idx, row) in filtered.into_iter().enumerate() {
+                    let row_h = row_heights[idx];
+                    let row_r = LogicalRect::new(x + 8.0, ry, card_w - 16.0, row_h);
                     match row {
                         UnifiedDownloadRow::Http(dl) => {
                             let show_bar = matches!(
@@ -1940,59 +2004,52 @@ pub fn paint_drawer(
                                     | DownloadStatus::Paused
                                     | DownloadStatus::Cancelled
                             );
-                            let card_h = if show_bar { 104.0 } else { 86.0 };
-                            let card = LogicalRect::new(x, y, card_w, card_h);
-                            if card.y + card.h >= scroll_top && card.y <= clip_bottom {
-                                fill_rounded(rt, card, 8.0, pal.surface_bg);
-                                draw_rounded(rt, card, 8.0, 1.0, pal.border);
+                            if row_r.y + row_r.h >= scroll_top && row_r.y <= clip_bottom {
+                                if idx > 0 {
+                                    draw_line(rt, x + 12.0, ry, x + card_w - 12.0, ry, 1.0, sep_col);
+                                }
 
                                 let pcol = parse_hex_color(&dl.profile_color, pal.accent);
                                 fill_rounded(
                                     rt,
-                                    LogicalRect::new(card.x + 10.0, card.y + 13.0, 8.0, 8.0),
+                                    LogicalRect::new(row_r.x + 4.0, row_r.y + 11.0, 8.0, 8.0),
                                     4.0,
                                     pcol,
                                 );
-                                let eng_lbl = if dl.engine == DownloadEngineKind::Segmented {
-                                    let total_t = dl.segments.max(1);
-                                    if dl.status == DownloadStatus::InProgress && dl.active_threads > 0 {
-                                        format!("{}/{} thread", dl.active_threads.min(total_t), total_t)
-                                    } else {
-                                        format!("{} thread", total_t)
-                                    }
-                                } else {
-                                    "WebView".to_string()
-                                };
-                                let eng_w = 72.0_f32;
-                                let eng_r = LogicalRect::new(
-                                    card.x + card.w - eng_w - 10.0,
-                                    card.y + 8.0,
-                                    eng_w,
-                                    18.0,
-                                );
-                                fill_rounded(rt, eng_r, 5.0, pal.panel_bg);
-                                draw_rounded(rt, eng_r, 5.0, 1.0, pal.border);
-                                draw_text(
-                                    rt,
-                                    &f.ui_10_bold,
-                                    &eng_lbl,
-                                    eng_r,
-                                    pal.text_muted,
-                                    TextAlign::Center,
-                                );
 
-                                draw_text(
-                                    rt,
-                                    &f.ui_12_bold,
-                                    &dl.file_name,
-                                    LogicalRect::new(
-                                        card.x + 23.0,
-                                        card.y + 7.0,
-                                        card.w - eng_w - 38.0,
-                                        20.0,
-                                    ),
-                                    pal.text_main,
-                                    TextAlign::Left,
+                                let btn_y = if show_bar { row_r.y + 52.0 } else { row_r.y + 40.0 };
+                                let act_rects = compute_download_item_action_rects(
+                                    row_r.x,
+                                    row_r.y,
+                                    row_r.w,
+                                    btn_y,
+                                    open_link_w,
+                                    dir_link_w,
+                                );
+                                let title_r = LogicalRect::new(
+                                    row_r.x + 18.0,
+                                    row_r.y + 5.0,
+                                    (act_rects.more_btn.x - (row_r.x + 18.0) - 4.0).max(40.0),
+                                    20.0,
+                                );
+                                draw_text(rt, &f.ui_12_bold, &dl.file_name, title_r, pal.text_main, TextAlign::Left);
+                                if dl.status == DownloadStatus::Completed {
+                                    push_clipped_hit(&mut hits, title_r, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
+                                }
+
+                                if body_hover.is_some_and(|(hx, hy)| act_rects.more_btn.contains(hx, hy)) {
+                                    fill_rounded(rt, act_rects.more_btn, 6.0, pal.panel_bg);
+                                }
+                                draw_icon(f, rt, IconKind::MoreVert, act_rects.more_btn, 14.0, pal.text_muted);
+                                push_clipped_hit(
+                                    &mut hits,
+                                    act_rects.more_btn,
+                                    DrawerAction::DownloadItemMenu {
+                                        id: dl.id.clone(),
+                                        is_torrent: false,
+                                    },
+                                    scroll_top,
+                                    clip_bottom,
                                 );
 
                                 let status_s = match dl.status {
@@ -2102,19 +2159,19 @@ pub fn paint_drawer(
                                     rt,
                                     &f.ui_11,
                                     &status_s,
-                                    LogicalRect::new(card.x + 10.0, card.y + 28.0, card.w - 20.0, 16.0),
+                                    LogicalRect::new(row_r.x + 4.0, row_r.y + 24.0, row_r.w - 8.0, 16.0),
                                     pal.text_muted,
                                     TextAlign::Left,
                                 );
 
-                                let btn_y = if show_bar {
+                                if show_bar {
                                     let track = LogicalRect::new(
-                                        card.x + 10.0,
-                                        card.y + 50.0,
-                                        card.w - 20.0,
-                                        5.0,
+                                        row_r.x + 4.0,
+                                        row_r.y + 42.0,
+                                        row_r.w - 8.0,
+                                        4.0,
                                     );
-                                    fill_rounded(rt, track, 2.5, pal.omnibox_bg);
+                                    fill_rounded(rt, track, 2.0, pal.omnibox_bg);
                                     if let Some(tot) = dl.total_bytes.filter(|&t| t > 0) {
                                         let ratio = (dl.received_bytes as f32 / tot as f32)
                                             .clamp(0.0, 1.0);
@@ -2134,55 +2191,44 @@ pub fn paint_drawer(
                                                     (track.w * ratio).max(4.0),
                                                     track.h,
                                                 ),
-                                                2.5,
+                                                2.0,
                                                 bar_col,
                                             );
                                         }
                                     }
-                                    card.y + 67.0
-                                } else {
-                                    card.y + 51.0
-                                };
+                                }
 
-                                let del_r = LogicalRect::new(card.x + card.w - 36.0, btn_y, 26.0, 24.0);
                                 match dl.status {
                                     DownloadStatus::InProgress => {
-                                        let b_pause = LogicalRect::new(card.x + 10.0, btn_y, 74.0, 24.0);
-                                        let b_cancel = LogicalRect::new(card.x + 90.0, btn_y, 74.0, 24.0);
+                                        let b_pause = LogicalRect::new(row_r.x + 4.0, btn_y, 64.0, 22.0);
+                                        let b_cancel = LogicalRect::new(row_r.x + 74.0, btn_y, 64.0, 22.0);
                                         draw_btn(rt, f, pal, b_pause, "Jeda", false, false, body_hover);
                                         draw_btn(rt, f, pal, b_cancel, "Batal", false, true, body_hover);
                                         push_clipped_hit(&mut hits, b_pause, DrawerAction::DownloadPause(dl.id.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, b_cancel, DrawerAction::DownloadCancel(dl.id.clone()), scroll_top, clip_bottom);
                                     }
                                     DownloadStatus::Paused => {
-                                        let b_res = LogicalRect::new(card.x + 10.0, btn_y, 78.0, 24.0);
-                                        let b_cancel = LogicalRect::new(card.x + 94.0, btn_y, 74.0, 24.0);
+                                        let b_res = LogicalRect::new(row_r.x + 4.0, btn_y, 68.0, 22.0);
+                                        let b_cancel = LogicalRect::new(row_r.x + 78.0, btn_y, 64.0, 22.0);
                                         draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
                                         draw_btn(rt, f, pal, b_cancel, "Batal", false, true, body_hover);
                                         push_clipped_hit(&mut hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
                                         push_clipped_hit(&mut hits, b_cancel, DrawerAction::DownloadCancel(dl.id.clone()), scroll_top, clip_bottom);
                                     }
                                     DownloadStatus::Completed => {
-                                        let b_open = LogicalRect::new(card.x + 10.0, btn_y, 82.0, 24.0);
-                                        let b_dir = LogicalRect::new(card.x + 98.0, btn_y, 118.0, 24.0);
-                                        draw_btn(rt, f, pal, b_open, "Buka File", false, false, body_hover);
-                                        draw_btn(rt, f, pal, b_dir, "Buka Folder", false, false, body_hover);
-                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
-                                        push_clipped_hit(&mut hits, b_open, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, b_dir, DrawerAction::DownloadReveal(dl.path.clone()), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, del_r, DrawerAction::DownloadRemove(dl.id.clone()), scroll_top, clip_bottom);
+                                        draw_anchor_link(rt, f, pal, act_rects.open_link, "Buka File", false, body_hover, TextAlign::Left);
+                                        draw_anchor_link(rt, f, pal, act_rects.folder_link, "Buka Folder", false, body_hover, TextAlign::Left);
+                                        push_clipped_hit(&mut hits, act_rects.open_link, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
+                                        push_clipped_hit(&mut hits, act_rects.folder_link, DrawerAction::DownloadReveal(dl.path.clone()), scroll_top, clip_bottom);
                                     }
                                     DownloadStatus::Failed | DownloadStatus::Cancelled => {
-                                        let b_res = LogicalRect::new(card.x + 10.0, btn_y, 78.0, 24.0);
+                                        let b_res = LogicalRect::new(row_r.x + 4.0, btn_y, 68.0, 22.0);
                                         draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
-                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, del_r, DrawerAction::DownloadRemove(dl.id.clone()), scroll_top, clip_bottom);
                                     }
                                 }
                             }
-                            y += card_h + 6.0;
-                            unscroll_h += card_h + 6.0;
+                            ry += row_h;
                         }
                         UnifiedDownloadRow::Torrent(tor) => {
                             let show_bar = matches!(
@@ -2192,30 +2238,39 @@ pub fn paint_drawer(
                                     | TorrentState::Seeding
                                     | TorrentState::Paused
                             );
-                            let card_h = if show_bar { 104.0 } else { 86.0 };
-                            let card = LogicalRect::new(x, y, card_w, card_h);
-                            if card.y + card.h >= scroll_top && card.y <= clip_bottom {
-                                fill_rounded(rt, card, 8.0, pal.surface_bg);
-                                draw_rounded(rt, card, 8.0, 1.0, pal.border);
+                            if row_r.y + row_r.h >= scroll_top && row_r.y <= clip_bottom {
+                                if idx > 0 {
+                                    draw_line(rt, x + 12.0, ry, x + card_w - 12.0, ry, 1.0, sep_col);
+                                }
 
                                 let pcol = parse_hex_color(&tor.profile_color, pal.accent);
                                 fill_rounded(
                                     rt,
-                                    LogicalRect::new(card.x + 10.0, card.y + 13.0, 8.0, 8.0),
+                                    LogicalRect::new(row_r.x + 4.0, row_r.y + 11.0, 8.0, 8.0),
                                     4.0,
                                     pcol,
                                 );
 
-                                // Small `torrent` pill label distinguishing P2P downloads in the unified list
-                                let tor_w = 56.0_f32;
-                                let tor_r = LogicalRect::new(
-                                    card.x + card.w - tor_w - 10.0,
-                                    card.y + 8.0,
-                                    tor_w,
-                                    18.0,
+                                let btn_y = if show_bar { row_r.y + 52.0 } else { row_r.y + 40.0 };
+                                let act_rects = compute_download_item_action_rects(
+                                    row_r.x,
+                                    row_r.y,
+                                    row_r.w,
+                                    btn_y,
+                                    open_link_w,
+                                    dir_link_w,
                                 );
-                                fill_rounded(rt, tor_r, 5.0, pal.panel_bg);
-                                draw_rounded(rt, tor_r, 5.0, 1.0, pal.accent);
+                                let open_path = resolve_torrent_open_path(tor).display().to_string();
+
+                                // Borderless `torrent` label + MoreVert menu button on top-right
+                                let tor_w = 48.0_f32;
+                                let tor_r = LogicalRect::new(
+                                    act_rects.more_btn.x - tor_w - 4.0,
+                                    row_r.y + 7.5,
+                                    tor_w,
+                                    17.0,
+                                );
+                                fill_rounded(rt, tor_r, 4.0, pal.hover_overlay);
                                 draw_text(
                                     rt,
                                     &f.ui_10_bold,
@@ -2225,18 +2280,30 @@ pub fn paint_drawer(
                                     TextAlign::Center,
                                 );
 
-                                draw_text(
-                                    rt,
-                                    &f.ui_12_bold,
-                                    &tor.name,
-                                    LogicalRect::new(
-                                        card.x + 23.0,
-                                        card.y + 7.0,
-                                        card.w - tor_w - 38.0,
-                                        20.0,
-                                    ),
-                                    pal.text_main,
-                                    TextAlign::Left,
+                                let title_r = LogicalRect::new(
+                                    row_r.x + 18.0,
+                                    row_r.y + 5.0,
+                                    (tor_r.x - (row_r.x + 18.0) - 4.0).max(40.0),
+                                    20.0,
+                                );
+                                draw_text(rt, &f.ui_12_bold, &tor.name, title_r, pal.text_main, TextAlign::Left);
+                                if tor.state == TorrentState::Completed {
+                                    push_clipped_hit(&mut hits, title_r, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
+                                }
+
+                                if body_hover.is_some_and(|(hx, hy)| act_rects.more_btn.contains(hx, hy)) {
+                                    fill_rounded(rt, act_rects.more_btn, 6.0, pal.panel_bg);
+                                }
+                                draw_icon(f, rt, IconKind::MoreVert, act_rects.more_btn, 14.0, pal.text_muted);
+                                push_clipped_hit(
+                                    &mut hits,
+                                    act_rects.more_btn,
+                                    DrawerAction::DownloadItemMenu {
+                                        id: tor.id.clone(),
+                                        is_torrent: true,
+                                    },
+                                    scroll_top,
+                                    clip_bottom,
                                 );
 
                                 let status_s = match tor.state {
@@ -2338,19 +2405,19 @@ pub fn paint_drawer(
                                     rt,
                                     &f.ui_11,
                                     &status_s,
-                                    LogicalRect::new(card.x + 10.0, card.y + 28.0, card.w - 20.0, 16.0),
+                                    LogicalRect::new(row_r.x + 4.0, row_r.y + 24.0, row_r.w - 8.0, 16.0),
                                     pal.text_muted,
                                     TextAlign::Left,
                                 );
 
-                                let btn_y = if show_bar {
+                                if show_bar {
                                     let track = LogicalRect::new(
-                                        card.x + 10.0,
-                                        card.y + 50.0,
-                                        card.w - 20.0,
-                                        5.0,
+                                        row_r.x + 4.0,
+                                        row_r.y + 42.0,
+                                        row_r.w - 8.0,
+                                        4.0,
                                     );
-                                    fill_rounded(rt, track, 2.5, pal.omnibox_bg);
+                                    fill_rounded(rt, track, 2.0, pal.omnibox_bg);
                                     if tor.total_bytes > 0 {
                                         let ratio = (tor.downloaded_bytes as f32
                                             / tor.total_bytes as f32)
@@ -2369,52 +2436,39 @@ pub fn paint_drawer(
                                                     (track.w * ratio).max(4.0),
                                                     track.h,
                                                 ),
-                                                2.5,
+                                                2.0,
                                                 bar_col,
                                             );
                                         }
                                     }
-                                    card.y + 67.0
-                                } else {
-                                    card.y + 51.0
-                                };
+                                }
 
-                                let del_r = LogicalRect::new(card.x + card.w - 36.0, btn_y, 26.0, 24.0);
-                                let open_path = resolve_torrent_open_path(tor).display().to_string();
                                 match tor.state {
                                     TorrentState::Initializing
                                     | TorrentState::Downloading
                                     | TorrentState::Seeding => {
-                                        let b_pause = LogicalRect::new(card.x + 10.0, btn_y, 74.0, 24.0);
+                                        let b_pause = LogicalRect::new(row_r.x + 4.0, btn_y, 64.0, 22.0);
                                         draw_btn(rt, f, pal, b_pause, "Jeda", false, false, body_hover);
-                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_pause, DrawerAction::TorrentPause(tor.id.clone()), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, del_r, DrawerAction::TorrentRemove(tor.id.clone()), scroll_top, clip_bottom);
                                     }
                                     TorrentState::Paused | TorrentState::Error => {
-                                        let b_res = LogicalRect::new(card.x + 10.0, btn_y, 78.0, 24.0);
+                                        let b_res = LogicalRect::new(row_r.x + 4.0, btn_y, 68.0, 22.0);
                                         draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
-                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
                                         push_clipped_hit(&mut hits, b_res, DrawerAction::TorrentResume(tor.id.clone()), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, del_r, DrawerAction::TorrentRemove(tor.id.clone()), scroll_top, clip_bottom);
                                     }
                                     TorrentState::Completed => {
-                                        let b_open = LogicalRect::new(card.x + 10.0, btn_y, 82.0, 24.0);
-                                        let b_dir = LogicalRect::new(card.x + 98.0, btn_y, 118.0, 24.0);
-                                        draw_btn(rt, f, pal, b_open, "Buka File", false, false, body_hover);
-                                        draw_btn(rt, f, pal, b_dir, "Buka Folder", false, false, body_hover);
-                                        draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Trash, body_hover);
-                                        push_clipped_hit(&mut hits, b_open, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, b_dir, DrawerAction::TorrentReveal(open_path), scroll_top, clip_bottom);
-                                        push_clipped_hit(&mut hits, del_r, DrawerAction::TorrentRemove(tor.id.clone()), scroll_top, clip_bottom);
+                                        draw_anchor_link(rt, f, pal, act_rects.open_link, "Buka File", false, body_hover, TextAlign::Left);
+                                        draw_anchor_link(rt, f, pal, act_rects.folder_link, "Buka Folder", false, body_hover, TextAlign::Left);
+                                        push_clipped_hit(&mut hits, act_rects.open_link, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
+                                        push_clipped_hit(&mut hits, act_rects.folder_link, DrawerAction::TorrentReveal(open_path), scroll_top, clip_bottom);
                                     }
                                 }
                             }
-                            y += card_h + 6.0;
-                            unscroll_h += card_h + 6.0;
+                            ry += row_h;
                         }
                     }
                 }
+                unscroll_h += card_h + 10.0;
             }
         }
         DrawerTab::Workspaces => {
@@ -2808,6 +2862,11 @@ pub fn paint_drawer(
                     let grp_val = if data.prefs.group_downloads_by_profile { "Aktif" } else { "Mati" };
                     let seg_val = if data.prefs.segmented_downloads_enabled { "Aktif" } else { "Mati" };
                     let th_val = format!("{} Thread", data.prefs.download_threads.clamp(1, 8));
+                    let media_open_val = if data.prefs.open_downloaded_media_in_tab {
+                        "Tab Browserin"
+                    } else {
+                        "Aplikasi OS"
+                    };
                     let tor_en_val = if data.prefs.torrent.enabled { "Aktif" } else { "Mati" };
                     let tor_stop_val = if data.prefs.torrent.auto_stop_seed { "Ya" } else { "Tidak" };
                     let has_socks = data
@@ -3140,6 +3199,14 @@ pub fn paint_drawer(
                                 value: th_val,
                                 badge_color: None,
                                 dropdown: DropdownKind::DownloadThreads,
+                            },
+                            SettingGroupRow {
+                                label: "Buka Media Unduhan",
+                                tooltip_key: "set_dl_media",
+                                tooltip: "Buka file PDF, gambar, video, dan audio langsung di tab Browserin atau pakai aplikasi OS.".into(),
+                                value: media_open_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::OpenMediaInTab,
                             },
                             SettingGroupRow {
                                 label: "Engine Torrent",
@@ -4398,5 +4465,11 @@ mod tests {
         assert!(bm_title_w >= 160.0);
         assert!(14.0 + bm_title_w <= exp_r.x);
         assert!(exp_r.x + exp_r.w <= drawer_w - 48.0 + 0.01);
+
+        let dl_act = super::compute_download_item_action_rects(x + 8.0, 200.0, card_w - 16.0, 240.0, 58.0, 72.0);
+        assert!(dl_act.open_link.x + dl_act.open_link.w < dl_act.folder_link.x);
+        assert!(dl_act.folder_link.x + dl_act.folder_link.w <= (x + 8.0) + (card_w - 16.0));
+        assert!(dl_act.more_btn.x + dl_act.more_btn.w <= (x + 8.0) + (card_w - 16.0) + 0.01);
+        assert!(dl_act.more_btn.y < dl_act.open_link.y);
     }
 }

@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for Browserin Windows x64 Installer (per-user by default, no admin required)
 #ifndef AppVersion
-  #define AppVersion "1.0.7"
+  #define AppVersion "1.0.8"
 #endif
 
 [Setup]
@@ -55,6 +55,7 @@ Root: HKCU; Subkey: "Software\Browserin\Capabilities\URLAssociations"; ValueType
 Root: HKCU; Subkey: "Software\Browserin\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "BrowserinHTML"
 Root: HKCU; Subkey: "Software\Browserin\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "BrowserinHTML"
 Root: HKCU; Subkey: "Software\Browserin\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "BrowserinHTML"
+Root: HKCU; Subkey: "Software\Browserin\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "BrowserinHTML"
 Root: HKCU; Subkey: "Software\Classes\BrowserinHTML"; ValueType: string; ValueName: ""; ValueData: "Browserin HTML Document"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\BrowserinHTML"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\BrowserinHTML\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\browserin.exe"",0"

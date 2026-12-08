@@ -17,10 +17,14 @@ use roletab_core::bookmarks::{
     normalize_bookmark_url, resolve_bookmark_open_profile, BookmarkEntry, DEFAULT_BOOKMARK_FOLDER,
 };
 use roletab_core::downloads::{
-    format_bytes_human, resolve_download_target_dir, resolve_unique_download_path,
-    SegmentedDownloadRequest,
+    format_bytes_human, infer_torrent_save_filename, resolve_download_target_dir,
+    resolve_unique_download_path, SegmentedDownloadRequest,
 };
 use roletab_core::history::{ClearRange, HistoryEntry};
+use roletab_core::media_viewer::{
+    classify_local_media_file, classify_local_media_url, extract_local_media_display_title,
+    local_path_to_file_url, resolve_torrent_media_targets, LocalMediaKind,
+};
 use roletab_core::mobile_sim::{
     compute_stage_layout, ColorSchemeMode, DevicePresetId, GeoPresetId, GeoRandomRadius,
     MobileOrientation, MobileSimConfig, MobileStageLayout, StageRect, UaPlatformMode, ZoomMode,
@@ -50,7 +54,7 @@ use roletab_core::state::{
 };
 use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
-    TorrentState, TorrentTaskEntry,
+    resolve_torrent_open_path, TorrentState, TorrentTaskEntry,
 };
 use roletab_core::updater::UpdateCheckResult;
 use roletab_core::workspace::{
@@ -117,9 +121,9 @@ use crate::dialog::{
     show_confirm_modal, show_credential_modal, show_custom_sound_volume_modal,
     show_disable_browser_lock_modal, show_download_url_modal, show_mobile_custom_coords_modal,
     show_mobile_custom_device_modal, show_profile_dns_modal, show_profile_form_modal,
-    show_profile_proxy_modal, show_setup_browser_lock_modal, show_torrent_prompt_modal,
-    show_torrent_proxy_modal, show_warning_confirm_modal, BookmarkModalOutcome,
-    BookmarkTargetOption,
+    show_profile_proxy_modal, show_setup_browser_lock_modal, show_torrent_confirm_modal,
+    show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
+    BookmarkModalOutcome, BookmarkTargetOption, TorrentConfirmChoice,
 };
 use crate::drawer::{
     BookmarkScopeFilter, DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind,
@@ -971,6 +975,7 @@ enum MenuContext {
     TabContext(String),
     ProfileActions(String),
     BookmarkActions(String),
+    DownloadItemActions { id: String, is_torrent: bool },
     PasswordPrompt(PendingPasswordSave),
     DevToolsPicker(String),
     DrawerDropdown(DropdownKind),
@@ -1153,6 +1158,16 @@ enum PendingModal {
         is_ephemeral: bool,
         save_dir: PathBuf,
         proxy_url: Option<String>,
+    },
+    ConfirmDeleteDownloadFromDisk {
+        id: String,
+        is_torrent: bool,
+        name: String,
+        path: String,
+    },
+    InfoNotice {
+        title: String,
+        message: String,
     },
     ConfirmSyncClick(String),
     MobileCustomDevice(String),
@@ -1520,6 +1535,12 @@ impl BrowserWindow {
             .or(default_url)
             .unwrap_or_else(|| "about:blank".to_string());
 
+        let initial_title = if local_media_tab_kind(&url).is_some() {
+            extract_local_media_display_title(&url).unwrap_or_else(|| "Media".into())
+        } else {
+            "Tab Baru".into()
+        };
+
         let entry = TabEntry {
             id: tab_id.clone(),
             window_label: "main".into(),
@@ -1540,7 +1561,7 @@ impl BrowserWindow {
             is_loading: false,
             has_cert_warning: false,
             favicon_url: None,
-            title: "Tab Baru".into(),
+            title: initial_title,
             url: url.clone(),
         };
 
@@ -1568,9 +1589,16 @@ impl BrowserWindow {
             }
             self.spawn_webview_for(&tab_id);
         }
+        if target_url.is_none() {
+            self.focus_url_bar_select_all();
+        }
     }
 
     fn open_external_launch_target(&mut self, url: &str) {
+        if local_media_tab_kind(url).is_some() {
+            self.open_tab("ephemeral".into(), true, Some(url));
+            return;
+        }
         let (target, def_pref) = {
             let p = self.core.preferences.lock().unwrap();
             (p.external_link_target, p.default_profile.clone())
@@ -2433,6 +2461,21 @@ impl BrowserWindow {
         self.repaint();
     }
 
+    fn focus_url_bar_select_all(&self) {
+        if self.core.lock.is_locked() || self.is_fullscreen() {
+            return;
+        }
+        unsafe {
+            let _ = SetFocus(Some(self.url_edit));
+            SendMessageW(
+                self.url_edit,
+                EM_SETSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(isize::MAX)),
+            );
+        }
+    }
+
     fn sync_url_edit(&mut self) {
         if self.url_dirty {
             return;
@@ -2441,10 +2484,21 @@ impl BrowserWindow {
             Some(t) if t.entry.url != "about:blank" => t.entry.url.clone(),
             _ => String::new(),
         };
+        if get_edit_text(self.url_edit) == text {
+            return;
+        }
         self.suppress_edit = true;
         let w = HSTRING::from(text);
         unsafe {
             let _ = SetWindowTextW(self.url_edit, &w);
+            if GetFocus() == self.url_edit {
+                SendMessageW(
+                    self.url_edit,
+                    EM_SETSEL,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(isize::MAX)),
+                );
+            }
         }
         self.suppress_edit = false;
     }
@@ -3285,24 +3339,35 @@ impl BrowserWindow {
                 }
             }
 
-            // Favicon or Globe
+            // Favicon or Media/Globe icon
             let fav_r = LogicalRect::new(tr.x + 9.0, tr.y + (tr.h - 15.0) * 0.5, 15.0, 15.0);
-            if let Some(bmp) = &t.favicon {
+            let media_kind = local_media_tab_kind(&t.entry.url);
+            if let Some(mk) = media_kind {
+                let ico_col = if is_active { pal.accent } else { pal.text_main };
+                draw_icon(f, &rt, media_tab_icon(mk), fav_r, 13.0, ico_col);
+            } else if let Some(bmp) = &t.favicon {
                 draw_bitmap_rect(&rt, bmp, fav_r);
             } else {
                 draw_icon(f, &rt, IconKind::Globe, fav_r, 12.5, pal.text_muted);
             }
 
-            // Compact Solid Role Badge
-            let badge_txt = if t.entry.is_ephemeral {
-                "Eph".to_string()
+            // Compact Solid Role Badge (hidden for Ephemeral local media tabs)
+            let hide_eph_badge = t.entry.is_ephemeral && media_kind.is_some();
+            let title_x = if hide_eph_badge {
+                fav_r.x + fav_r.w + 6.0
             } else {
-                t.entry.profile_key.chars().take(6).collect()
+                let badge_txt = if t.entry.is_ephemeral {
+                    "Eph".to_string()
+                } else {
+                    t.entry.profile_key.chars().take(6).collect()
+                };
+                let bw = (measure_text_width(&f.dwrite, &f.ui_10_bold, &badge_txt) + 8.0)
+                    .clamp(24.0, 54.0);
+                let br = LogicalRect::new(tr.x + 28.0, tr.y + (tr.h - 15.0) * 0.5, bw, 15.0);
+                fill_rounded(&rt, br, 4.0, parse_hex_color(&t.entry.profile_color, pal.accent));
+                draw_text(&rt, &f.ui_10_bold, &badge_txt, br, d2d_rgb(255, 255, 255), TextAlign::Center);
+                br.x + br.w + 6.0
             };
-            let bw = (measure_text_width(&f.dwrite, &f.ui_10_bold, &badge_txt) + 8.0).clamp(24.0, 54.0);
-            let br = LogicalRect::new(tr.x + 28.0, tr.y + (tr.h - 15.0) * 0.5, bw, 15.0);
-            fill_rounded(&rt, br, 4.0, parse_hex_color(&t.entry.profile_color, pal.accent));
-            draw_text(&rt, &f.ui_10_bold, &badge_txt, br, d2d_rgb(255, 255, 255), TextAlign::Center);
 
             // Title + status icons + Chrome-style close button
             let show_close = is_active || hovered;
@@ -3320,7 +3385,6 @@ impl BrowserWindow {
                 right_edge -= 14.0;
                 draw_icon(f, &rt, IconKind::Pin, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
             }
-            let title_x = br.x + br.w + 6.0;
             let title_w = (right_edge - title_x - 3.0).max(8.0);
             let title_str = if t.entry.title.trim().is_empty() || t.entry.url == "about:blank" {
                 "Tab Baru"
@@ -4404,6 +4468,94 @@ impl BrowserWindow {
         self.popup.show_menu(screen_x, screen_y, 196.0, rows);
     }
 
+    fn show_download_item_actions_menu(
+        &mut self,
+        item_id: String,
+        is_torrent: bool,
+        screen_x: i32,
+        screen_y: i32,
+    ) {
+        if self.popup.is_visible()
+            && matches!(
+                &self.menu_ctx,
+                Some(MenuContext::DownloadItemActions { id, is_torrent: cur_tor })
+                if id == &item_id && *cur_tor == is_torrent
+            )
+        {
+            self.popup.hide();
+            self.menu_ctx = None;
+            return;
+        }
+        let mut rows: Vec<MenuRow> = Vec::new();
+        let row = |id: &str, label: &str| MenuRow {
+            id: id.to_string(),
+            label: label.to_string(),
+            badge_color: None,
+            is_separator: false,
+        };
+        let sep = || MenuRow {
+            id: "sep".into(),
+            label: String::new(),
+            badge_color: None,
+            is_separator: true,
+        };
+        if is_torrent {
+            let Some(tor) = self.torrents.iter().find(|t| t.id == item_id) else {
+                return;
+            };
+            match tor.state {
+                TorrentState::Initializing | TorrentState::Downloading | TorrentState::Seeding => {
+                    rows.push(row("dlm:pause", "Jeda"));
+                }
+                TorrentState::Paused | TorrentState::Error => {
+                    rows.push(row("dlm:resume", "Lanjut"));
+                }
+                TorrentState::Completed => {
+                    rows.push(row("dlm:open", "Buka File"));
+                    rows.push(row("dlm:reveal", "Buka Folder"));
+                    let p = resolve_torrent_open_path(tor);
+                    if !resolve_torrent_media_targets(&p).is_empty() {
+                        rows.push(row("dlm:open_os", "Buka Aplikasi OS"));
+                    }
+                }
+            }
+        } else {
+            let Some(dl) = self.downloads.iter().find(|d| d.id == item_id) else {
+                return;
+            };
+            match dl.status {
+                DownloadStatus::InProgress => {
+                    rows.push(row("dlm:pause", "Jeda"));
+                    rows.push(row("dlm:cancel", "Batal"));
+                }
+                DownloadStatus::Paused => {
+                    rows.push(row("dlm:resume", "Lanjut"));
+                    rows.push(row("dlm:cancel", "Batal"));
+                }
+                DownloadStatus::Failed | DownloadStatus::Cancelled => {
+                    rows.push(row("dlm:resume", "Lanjut"));
+                }
+                DownloadStatus::Completed => {
+                    rows.push(row("dlm:open", "Buka File"));
+                    rows.push(row("dlm:reveal", "Buka Folder"));
+                    if classify_local_media_file(std::path::Path::new(&dl.path))
+                        .is_some_and(LocalMediaKind::is_rich_media)
+                    {
+                        rows.push(row("dlm:open_os", "Buka Aplikasi OS"));
+                    }
+                }
+            }
+        }
+        rows.push(sep());
+        rows.push(row("dlm:remove_list", "Hapus Riwayat"));
+        rows.push(row("dlm:remove_disk", "Hapus dari Disk"));
+        self.menu_ctx = Some(MenuContext::DownloadItemActions {
+            id: item_id,
+            is_torrent,
+        });
+        self.popup.show_menu(screen_x, screen_y, 190.0, rows);
+    }
+
     fn open_bookmark_url_with_binding(
         &mut self,
         url: &str,
@@ -4593,6 +4745,10 @@ impl BrowserWindow {
                 .into_iter()
                 .map(|t| opt(&format!("dlth:{t}"), &format!("{t} Thread"), prefs.download_threads == t))
                 .collect(),
+            DropdownKind::OpenMediaInTab => vec![
+                opt("openmedia:tab", "Tab Browserin", prefs.open_downloaded_media_in_tab),
+                opt("openmedia:os", "Aplikasi OS", !prefs.open_downloaded_media_in_tab),
+            ],
             DropdownKind::TorrentEnabled => vec![
                 opt("toren:on", "Aktif", prefs.torrent.enabled),
                 opt("toren:off", "Mati", !prefs.torrent.enabled),
@@ -5125,6 +5281,14 @@ impl BrowserWindow {
                     }
                     self.sync_drawer(false);
                 }
+            }
+            DropdownKind::OpenMediaInTab => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    p.open_downloaded_media_in_tab = id == "openmedia:tab";
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                self.sync_drawer(false);
             }
             DropdownKind::TorrentEnabled => {
                 let tor_prefs = {
@@ -5788,10 +5952,7 @@ impl BrowserWindow {
                     self.repaint();
                 }
             }
-            HitAction::FocusOmnibox => unsafe {
-                let _ = SetFocus(Some(self.url_edit));
-                SendMessageW(self.url_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
-            },
+            HitAction::FocusOmnibox => self.focus_url_bar_select_all(),
             HitAction::OpenTabInProfile { profile_id, is_ephemeral } => {
                 self.open_tab(profile_id, is_ephemeral, None);
             }
@@ -5927,8 +6088,7 @@ impl BrowserWindow {
                 self.pending_modal = Some(PendingModal::ClearAllCache);
             }
             DrawerAction::DownloadOpen(path) => {
-                let w = HSTRING::from(path);
-                unsafe { let _ = ShellExecuteW(None, w!("open"), &w, None, None, SW_SHOWNORMAL); }
+                self.open_local_path_in_tab_or_os(&PathBuf::from(path), false, false);
             }
             DrawerAction::DownloadReveal(path) => {
                 let _ = roletab_core::downloads::reveal_in_explorer(&PathBuf::from(path));
@@ -6010,8 +6170,16 @@ impl BrowserWindow {
                     self.repaint();
                 }
             }
+            DrawerAction::DownloadItemMenu { .. } => {}
             DrawerAction::DownloadRemove(id) => {
-                self.core.downloads.remove_entry(&id);
+                if let Some(entry) = self.downloads.iter().find(|d| d.id == id) {
+                    if entry.engine == DownloadEngineKind::WebView
+                        && matches!(entry.status, DownloadStatus::InProgress | DownloadStatus::Paused)
+                    {
+                        self.env_cache.cancel_webview_download(&id);
+                    }
+                }
+                self.core.downloads.remove_entry_with_disk(&id, false);
                 self.downloads = self.core.downloads.list();
                 self.sync_drawer(false);
                 self.repaint();
@@ -6035,8 +6203,7 @@ impl BrowserWindow {
                 self.repaint();
             }
             DrawerAction::TorrentOpen(path) => {
-                let w = HSTRING::from(path);
-                unsafe { let _ = ShellExecuteW(None, w!("open"), &w, None, None, SW_SHOWNORMAL); }
+                self.open_local_path_in_tab_or_os(&PathBuf::from(path), true, false);
             }
             DrawerAction::TorrentReveal(path) => {
                 let _ = roletab_core::downloads::reveal_in_explorer(&PathBuf::from(path));
@@ -6338,6 +6505,41 @@ impl BrowserWindow {
         }
     }
 
+    fn open_local_path_in_tab_or_os(
+        &mut self,
+        path: &std::path::Path,
+        is_torrent: bool,
+        force_os: bool,
+    ) {
+        if !path.exists() {
+            self.pending_modal = Some(PendingModal::InfoNotice {
+                title: "Berkas Tidak Ditemukan".into(),
+                message: format!("Berkas tidak lagi tersedia di disk:\n{}", path.display()),
+            });
+            return;
+        }
+        let open_in_tab = self.core.preferences.lock().unwrap().open_downloaded_media_in_tab;
+        if !force_os && open_in_tab {
+            let candidate = if is_torrent {
+                resolve_torrent_media_targets(path).into_iter().next()
+            } else if classify_local_media_file(path).is_some_and(LocalMediaKind::is_rich_media) {
+                Some(path.to_path_buf())
+            } else {
+                None
+            };
+            if let Some(media_path) = candidate {
+                if let Ok(file_url) = local_path_to_file_url(&media_path) {
+                    self.open_tab("ephemeral".into(), true, Some(&file_url));
+                    return;
+                }
+            }
+        }
+        let w = HSTRING::from(path.display().to_string());
+        unsafe {
+            let _ = ShellExecuteW(None, w!("open"), &w, None, None, SW_SHOWNORMAL);
+        }
+    }
+
     fn sync_bundle_edit_colors(bundle: &WindowBundle) {
         if let Ok(bw) = bundle.state.try_borrow() {
             bundle.edit_colors.set((
@@ -6383,10 +6585,7 @@ impl BrowserWindow {
                 if self.is_fullscreen() {
                     self.exit_fullscreen(true);
                 }
-                unsafe {
-                    let _ = SetFocus(Some(self.url_edit));
-                    SendMessageW(self.url_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(isize::MAX)));
-                }
+                self.focus_url_bar_select_all();
             }
             "reload_tab" => self.handle_action(HitAction::NavReload),
             "toggle_fullscreen" => {
@@ -6530,6 +6729,11 @@ impl BrowserWindow {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
                             t.entry.is_loading = false;
                             if !url.is_empty() { t.entry.url = url; }
+                            if local_media_tab_kind(&t.entry.url).is_some() {
+                                if let Some(fname) = extract_local_media_display_title(&t.entry.url) {
+                                    t.entry.title = fname;
+                                }
+                            }
                             t.entry.can_go_back = can_back;
                             t.entry.can_go_forward = can_fwd;
                             t.entry.has_cert_warning = cert_warning;
@@ -6558,7 +6762,13 @@ impl BrowserWindow {
                     let mut rec = None;
                     if pane == PaneRole::Desktop {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
-                            t.entry.title = title.clone();
+                            if local_media_tab_kind(&t.entry.url).is_some() {
+                                if let Some(fname) = extract_local_media_display_title(&t.entry.url) {
+                                    t.entry.title = fname;
+                                }
+                            } else {
+                                t.entry.title = title.clone();
+                            }
                             if !t.entry.is_ephemeral {
                                 rec = Some((t.entry.profile_id.clone(), t.entry.url.clone()));
                             }
@@ -7063,6 +7273,86 @@ impl BrowserWindow {
                                 }
                             }
                         }
+                        Some(MenuContext::DownloadItemActions {
+                            id: item_id,
+                            is_torrent,
+                        }) => match id.as_str() {
+                            "dlm:open" => {
+                                if is_torrent {
+                                    if let Some(tor) = self.torrents.iter().find(|t| t.id == item_id).cloned() {
+                                        let p = resolve_torrent_open_path(&tor);
+                                        self.open_local_path_in_tab_or_os(&p, true, false);
+                                    }
+                                } else if let Some(dl) = self.downloads.iter().find(|d| d.id == item_id).cloned() {
+                                    self.open_local_path_in_tab_or_os(&PathBuf::from(dl.path), false, false);
+                                }
+                            }
+                            "dlm:reveal" => {
+                                if is_torrent {
+                                    if let Some(tor) = self.torrents.iter().find(|t| t.id == item_id) {
+                                        let _ = roletab_core::downloads::reveal_in_explorer(&resolve_torrent_open_path(tor));
+                                    }
+                                } else if let Some(dl) = self.downloads.iter().find(|d| d.id == item_id) {
+                                    let _ = roletab_core::downloads::reveal_in_explorer(&PathBuf::from(&dl.path));
+                                }
+                            }
+                            "dlm:open_os" => {
+                                if is_torrent {
+                                    if let Some(tor) = self.torrents.iter().find(|t| t.id == item_id).cloned() {
+                                        let p = resolve_torrent_open_path(&tor);
+                                        self.open_local_path_in_tab_or_os(&p, true, true);
+                                    }
+                                } else if let Some(dl) = self.downloads.iter().find(|d| d.id == item_id).cloned() {
+                                    self.open_local_path_in_tab_or_os(&PathBuf::from(dl.path), false, true);
+                                }
+                            }
+                            "dlm:pause" => {
+                                if is_torrent {
+                                    self.handle_drawer_action(DrawerAction::TorrentPause(item_id));
+                                } else {
+                                    self.handle_drawer_action(DrawerAction::DownloadPause(item_id));
+                                }
+                            }
+                            "dlm:resume" => {
+                                if is_torrent {
+                                    self.handle_drawer_action(DrawerAction::TorrentResume(item_id));
+                                } else {
+                                    self.handle_drawer_action(DrawerAction::DownloadResume(item_id));
+                                }
+                            }
+                            "dlm:cancel" => {
+                                if !is_torrent {
+                                    self.handle_drawer_action(DrawerAction::DownloadCancel(item_id));
+                                }
+                            }
+                            "dlm:remove_list" => {
+                                if is_torrent {
+                                    self.handle_drawer_action(DrawerAction::TorrentRemove(item_id));
+                                } else {
+                                    self.handle_drawer_action(DrawerAction::DownloadRemove(item_id));
+                                }
+                            }
+                            "dlm:remove_disk" => {
+                                if is_torrent {
+                                    if let Some(tor) = self.torrents.iter().find(|t| t.id == item_id) {
+                                        self.pending_modal = Some(PendingModal::ConfirmDeleteDownloadFromDisk {
+                                            id: item_id,
+                                            is_torrent: true,
+                                            name: tor.name.clone(),
+                                            path: resolve_torrent_open_path(tor).display().to_string(),
+                                        });
+                                    }
+                                } else if let Some(dl) = self.downloads.iter().find(|d| d.id == item_id) {
+                                    self.pending_modal = Some(PendingModal::ConfirmDeleteDownloadFromDisk {
+                                        id: item_id,
+                                        is_torrent: false,
+                                        name: dl.file_name.clone(),
+                                        path: dl.path.clone(),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        },
                         Some(MenuContext::PasswordPrompt(cap)) => {
                             match id.as_str() {
                                 "pw:save" => {
@@ -7129,6 +7419,9 @@ impl BrowserWindow {
                         }
                         DrawerAction::BookmarkMenu(bm_id) => {
                             self.show_bookmark_actions_menu(bm_id, anchor_x, anchor_y);
+                        }
+                        DrawerAction::DownloadItemMenu { id, is_torrent } => {
+                            self.show_download_item_actions_menu(id, is_torrent, anchor_x, anchor_y);
                         }
                         DrawerAction::OpenDropdown(kind) => {
                             self.show_drawer_dropdown_menu(kind, anchor_x, anchor_y);
@@ -8715,26 +9008,64 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 } else if is_warn {
                     msg.push_str("\n\nPeringatan Proxy: Profil ini memakai Proxy, namun lalu lintas P2P/DHT torrent berjalan langsung (Direct).");
                 }
-                let accepted = if is_warn {
-                    show_warning_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
-                } else {
-                    show_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
-                };
-                if accepted {
-                    let _ = core.torrents.add_torrent_bytes(
-                        bytes,
-                        &source_url,
-                        &profile_id,
-                        &profile_name,
-                        &profile_color,
-                        is_ephemeral,
-                        &save_dir,
-                    );
-                    let mut bw = bundle.state.borrow_mut();
-                    bw.torrents = core.torrents.snapshot_tasks();
-                    bw.drawer = Some(DrawerTab::Downloads);
-                    bw.sync_drawer(true);
-                    bw.repaint();
+                let allow_save_file =
+                    source_url.starts_with("http://") || source_url.starts_with("https://");
+                match show_torrent_confirm_modal(
+                    hwnd,
+                    factories.clone(),
+                    palette,
+                    &msg,
+                    is_warn,
+                    allow_save_file,
+                ) {
+                    TorrentConfirmChoice::StartTorrent => {
+                        let _ = core.torrents.add_torrent_bytes(
+                            bytes,
+                            &source_url,
+                            &profile_id,
+                            &profile_name,
+                            &profile_color,
+                            is_ephemeral,
+                            &save_dir,
+                        );
+                        let mut bw = bundle.state.borrow_mut();
+                        bw.torrents = core.torrents.snapshot_tasks();
+                        bw.drawer = Some(DrawerTab::Downloads);
+                        bw.sync_drawer(true);
+                        bw.repaint();
+                    }
+                    TorrentConfirmChoice::SaveTorrentFile => {
+                        let raw_name = infer_torrent_save_filename(&source_url, &meta.name);
+                        match core.downloads.save_completed_bytes_file(
+                            &bytes,
+                            &raw_name,
+                            &source_url,
+                            &profile_id,
+                            &profile_name,
+                            &profile_color,
+                            is_ephemeral,
+                            &save_dir,
+                        ) {
+                            Ok(_) => {
+                                let mut bw = bundle.state.borrow_mut();
+                                bw.downloads = core.downloads.list();
+                                bw.drawer = Some(DrawerTab::Downloads);
+                                bw.sync_drawer(true);
+                                bw.repaint();
+                            }
+                            Err(err) => {
+                                let _ = show_confirm_modal(
+                                    hwnd,
+                                    factories,
+                                    palette,
+                                    "Gagal Simpan Torrent",
+                                    &err,
+                                    "Tutup",
+                                );
+                            }
+                        }
+                    }
+                    TorrentConfirmChoice::Cancel => {}
                 }
             }
         }
@@ -8842,6 +9173,48 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                     }
                 }
             }
+        }
+        PendingModal::ConfirmDeleteDownloadFromDisk {
+            id,
+            is_torrent,
+            name,
+            path,
+        } => {
+            let msg = format!(
+                "Hapus permanen berkas unduhan ini dari disk beserta riwayatnya?\n\nNama: {name}\nLokasi: {path}"
+            );
+            if show_warning_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Hapus Unduhan dari Disk",
+                &msg,
+                "Hapus",
+            ) {
+                if is_torrent {
+                    core.torrents.remove_task(&id, true);
+                } else {
+                    {
+                        let bw = bundle.state.borrow();
+                        if let Some(entry) = bw.downloads.iter().find(|d| d.id == id) {
+                            if entry.engine == DownloadEngineKind::WebView
+                                && matches!(entry.status, DownloadStatus::InProgress | DownloadStatus::Paused)
+                            {
+                                bw.env_cache.cancel_webview_download(&id);
+                            }
+                        }
+                    }
+                    core.downloads.remove_entry_with_disk(&id, true);
+                }
+                let mut bw = bundle.state.borrow_mut();
+                bw.downloads = core.downloads.list();
+                bw.torrents = core.torrents.snapshot_tasks();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
+        PendingModal::InfoNotice { title, message } => {
+            let _ = show_confirm_modal(hwnd, factories, palette, &title, &message, "Tutup");
         }
         PendingModal::ConfirmSyncClick(tid) => {
             let warning_msg = concat!(
@@ -9463,6 +9836,20 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
     }
 }
 
+fn local_media_tab_kind(url: &str) -> Option<LocalMediaKind> {
+    classify_local_media_url(url).filter(|k| k.is_rich_media())
+}
+
+fn media_tab_icon(kind: LocalMediaKind) -> IconKind {
+    match kind {
+        LocalMediaKind::Pdf => IconKind::FilePdf,
+        LocalMediaKind::Image => IconKind::Image,
+        LocalMediaKind::Video => IconKind::Video,
+        LocalMediaKind::Audio => IconKind::Audio,
+        LocalMediaKind::Html => IconKind::Globe,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9613,5 +10000,31 @@ mod tests {
                 assert!(s.avail_tabs_w >= 60.0);
             }
         }
+    }
+
+    #[test]
+    fn resolves_media_tab_icons_and_ignores_plain_web_or_html_urls() {
+        assert_eq!(local_media_tab_kind("https://example.com/file.pdf"), None);
+        assert_eq!(local_media_tab_kind("file:///C:/Docs/index.html"), None);
+        assert_eq!(
+            local_media_tab_kind("file:///C:/Docs/report.pdf"),
+            Some(LocalMediaKind::Pdf)
+        );
+        assert_eq!(
+            media_tab_icon(local_media_tab_kind("file:///C:/Docs/report.pdf").unwrap()),
+            IconKind::FilePdf
+        );
+        assert_eq!(
+            media_tab_icon(local_media_tab_kind("file:///C:/Pics/shot.webp").unwrap()),
+            IconKind::Image
+        );
+        assert_eq!(
+            media_tab_icon(local_media_tab_kind("file:///C:/Vids/demo.mp4").unwrap()),
+            IconKind::Video
+        );
+        assert_eq!(
+            media_tab_icon(local_media_tab_kind("file:///C:/Music/track.mp3").unwrap()),
+            IconKind::Audio
+        );
     }
 }

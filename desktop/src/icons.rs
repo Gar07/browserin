@@ -58,6 +58,11 @@ pub enum IconKind {
     StarFilled,
     Bookmark,
     Folder,
+    FilePdf,
+    Image,
+    Video,
+    Audio,
+    Info,
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +198,28 @@ fn shapes_for(kind: IconKind) -> &'static [SvgShape] {
         IconKind::Folder => &[Path(
             "M3 6a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z",
         )],
+        IconKind::FilePdf => &[Path(
+            "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6 M8 13h8 M8 17h5",
+        )],
+        IconKind::Image => &[
+            Rect { x: 3.0, y: 3.0, w: 18.0, h: 18.0, rx: 2.0 },
+            Circle { cx: 8.5, cy: 8.5, r: 1.5, filled: false },
+            Path("M21 15l-5-5L5 21"),
+        ],
+        IconKind::Video => &[
+            Rect { x: 2.0, y: 6.0, w: 14.0, h: 12.0, rx: 2.0 },
+            Path("M22 7l-6 4 6 4V7Z"),
+        ],
+        IconKind::Audio => &[
+            Circle { cx: 7.5, cy: 17.5, r: 2.5, filled: false },
+            Circle { cx: 17.5, cy: 15.5, r: 2.5, filled: false },
+            Path("M10 17.5V5l10-2v12.5"),
+        ],
+        IconKind::Info => &[
+            Circle { cx: 12.0, cy: 12.0, r: 10.0, filled: false },
+            Path("M12 16v-4"),
+            Circle { cx: 12.0, cy: 8.0, r: 1.0, filled: true },
+        ],
     }
 }
 
@@ -616,6 +643,11 @@ mod tests {
             IconKind::StarFilled,
             IconKind::Bookmark,
             IconKind::Folder,
+            IconKind::FilePdf,
+            IconKind::Image,
+            IconKind::Video,
+            IconKind::Audio,
+            IconKind::Info,
         ];
         for kind in all {
             for shape in shapes_for(kind) {

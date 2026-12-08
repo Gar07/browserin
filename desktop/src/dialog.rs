@@ -73,8 +73,9 @@ pub fn pick_folder(owner: HWND, initial_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 use crate::d2d::{
-    arrow_cursor, attach_silent_edit_subclass, dip_to_px, draw_rounded, draw_text, fill_rect,
-    fill_rounded, px_to_dip, set_pointer_cursor, D2dFactorySet, LogicalRect, TextAlign,
+    arrow_cursor, attach_silent_edit_subclass, dip_to_px, draw_line, draw_rounded, draw_text,
+    fill_rect, fill_rounded, measure_wrapped_text_height, px_to_dip, set_pointer_cursor,
+    D2dFactorySet, LogicalRect, TextAlign,
 };
 use crate::icons::{draw_icon, IconKind};
 use crate::theme::{parse_hex_color, ThemePalette};
@@ -200,8 +201,8 @@ pub struct ProfileFormResult {
 }
 
 pub fn estimate_confirm_modal_size(msg: &str) -> (f32, f32) {
-    if !msg.contains('\n') && msg.chars().count() < 120 {
-        return (400.0, 175.0);
+    if !msg.contains('\n') && msg.chars().count() < 110 {
+        return (420.0, 152.0);
     }
     let lines: f32 = msg
         .split('\n')
@@ -213,8 +214,64 @@ pub fn estimate_confirm_modal_size(msg: &str) -> (f32, f32) {
             }
         })
         .sum();
-    let h = (92.0 + lines * 18.0).clamp(210.0, 380.0);
+    let h = (104.0 + lines * 18.0).clamp(180.0, 420.0);
     (450.0, h)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ConfirmMessageLayout {
+    icon_box: LogicalRect,
+    text_box: LogicalRect,
+}
+
+fn compute_confirm_message_layout(w_dip: f32, h_dip: f32, text_h: f32) -> ConfirmMessageLayout {
+    let icon_box = LogicalRect::new(20.0, 20.0, 32.0, 32.0);
+    let msg_x = icon_box.x + icon_box.w + 14.0;
+    let footer_y = h_dip - 60.0;
+    let msg_y = if text_h > 0.0 && text_h <= 22.0 {
+        icon_box.y + ((icon_box.h - text_h) * 0.5 - 1.0).max(0.0)
+    } else {
+        icon_box.y + 6.0
+    };
+    let text_box = LogicalRect::new(
+        msg_x,
+        msg_y,
+        (w_dip - msg_x - 20.0).max(80.0),
+        (footer_y - msg_y - 12.0).max(24.0),
+    );
+    ConfirmMessageLayout { icon_box, text_box }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TorrentConfirmChoice {
+    StartTorrent,
+    SaveTorrentFile,
+    Cancel,
+}
+
+fn confirm_modal_button_rects(
+    w_dip: f32,
+    h_dip: f32,
+    has_secondary: bool,
+) -> (LogicalRect, Option<LogicalRect>, LogicalRect) {
+    let y = h_dip - 46.0;
+    let gap = 8.0;
+    let right = w_dip - 18.0;
+    if has_secondary {
+        let ok_w = 104.0;
+        let sec_w = 124.0;
+        let cancel_w = 76.0;
+        let ok_r = LogicalRect::new(right - ok_w, y, ok_w, 32.0);
+        let sec_r = LogicalRect::new(ok_r.x - gap - sec_w, y, sec_w, 32.0);
+        let cancel_r = LogicalRect::new(sec_r.x - gap - cancel_w, y, cancel_w, 32.0);
+        (cancel_r, Some(sec_r), ok_r)
+    } else {
+        let ok_w = 96.0;
+        let cancel_w = 82.0;
+        let ok_r = LogicalRect::new(right - ok_w, y, ok_w, 32.0);
+        let cancel_r = LogicalRect::new(ok_r.x - gap - cancel_w, y, cancel_w, 32.0);
+        (cancel_r, None, ok_r)
+    }
 }
 
 pub fn show_confirm_modal(
@@ -239,6 +296,49 @@ pub fn show_warning_confirm_modal(
     show_confirm_modal_impl(owner, factories, palette, title, message, confirm_label, true)
 }
 
+pub fn show_torrent_confirm_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    message: &str,
+    is_warning: bool,
+    allow_save_file: bool,
+) -> TorrentConfirmChoice {
+    let outcome = run_modal_inner(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Konfirmasi Unduh Torrent".into(),
+            message: Some(message.into()),
+            is_warning,
+            confirm_label: "Mulai Unduh".into(),
+            secondary_label: allow_save_file.then(|| "Simpan .torrent".to_string()),
+            show_name_input: false,
+            single_input: false,
+            mask_inputs: false,
+            single_hint: None,
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: String::new(),
+            second_label: String::new(),
+            empty_error: String::new(),
+            initial_name: String::new(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: None,
+        },
+    );
+    if outcome.secondary {
+        TorrentConfirmChoice::SaveTorrentFile
+    } else if outcome.form.is_some() {
+        TorrentConfirmChoice::StartTorrent
+    } else {
+        TorrentConfirmChoice::Cancel
+    }
+}
+
 fn show_confirm_modal_impl(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
@@ -257,6 +357,7 @@ fn show_confirm_modal_impl(
             message: Some(message.into()),
             is_warning,
             confirm_label: confirm_label.into(),
+            secondary_label: None,
             show_name_input: false,
             single_input: false,
             mask_inputs: false,
@@ -292,6 +393,7 @@ pub fn show_download_url_modal(
             message: None,
             is_warning: false,
             confirm_label: "Mulai Unduh".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: false,
             mask_inputs: false,
@@ -334,6 +436,7 @@ pub fn show_torrent_prompt_modal(
             message: None,
             is_warning: false,
             confirm_label: "Mulai Unduh".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: true,
             mask_inputs: false,
@@ -369,6 +472,7 @@ pub fn show_adblock_whitelist_modal(
             message: None,
             is_warning: false,
             confirm_label: "Simpan".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: true,
             mask_inputs: false,
@@ -405,6 +509,7 @@ pub fn show_custom_sound_volume_modal(
             message: None,
             is_warning: false,
             confirm_label: "Simpan".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: true,
             mask_inputs: false,
@@ -441,6 +546,7 @@ pub fn show_torrent_proxy_modal(
             message: None,
             is_warning: false,
             confirm_label: "Simpan".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: true,
             mask_inputs: false,
@@ -475,6 +581,7 @@ pub fn show_setup_browser_lock_modal(
             message: None,
             is_warning: false,
             confirm_label: "Simpan".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: false,
             mask_inputs: true,
@@ -509,6 +616,7 @@ pub fn show_disable_browser_lock_modal(
             message: None,
             is_warning: false,
             confirm_label: "Hapus Sandi".into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: true,
             mask_inputs: true,
@@ -549,6 +657,7 @@ pub fn show_profile_form_modal(
             message: None,
             is_warning: false,
             confirm_label: confirm_label.into(),
+            secondary_label: None,
             show_name_input: true,
             single_input: false,
             mask_inputs: false,
@@ -572,6 +681,7 @@ struct ModalSpec {
     message: Option<String>,
     is_warning: bool,
     confirm_label: String,
+    secondary_label: Option<String>,
     show_name_input: bool,
     single_input: bool,
     mask_inputs: bool,
@@ -599,11 +709,17 @@ struct ModalState {
     spec: RefCell<ModalSpec>,
     done: RefCell<bool>,
     accepted: RefCell<bool>,
+    secondary_accepted: RefCell<bool>,
     result_name: RefCell<String>,
     result_url: RefCell<String>,
 }
 
 static REG_MODAL: OnceLock<()> = OnceLock::new();
+
+struct ModalOutcome {
+    secondary: bool,
+    form: Option<ProfileFormResult>,
+}
 
 fn run_modal(
     owner: HWND,
@@ -611,6 +727,15 @@ fn run_modal(
     palette: ThemePalette,
     spec: ModalSpec,
 ) -> Option<ProfileFormResult> {
+    run_modal_inner(owner, factories, palette, spec).form
+}
+
+fn run_modal_inner(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    spec: ModalSpec,
+) -> ModalOutcome {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
     REG_MODAL.get_or_init(|| unsafe {
         let wc = WNDCLASSEXW {
@@ -632,9 +757,23 @@ fn run_modal(
             (400.0_f32, 320.0_f32)
         }
     } else if let Some(msg) = &spec.message {
-        estimate_confirm_modal_size(msg)
+        let (est_w, _) = estimate_confirm_modal_size(msg);
+        let w = if spec.secondary_label.is_some() {
+            est_w.max(456.0)
+        } else {
+            est_w
+        };
+        let msg_w = (w - 86.0).max(160.0);
+        let text_h = measure_wrapped_text_height(
+            &factories.dwrite,
+            &factories.ui_12_wrap_top,
+            msg,
+            msg_w,
+        );
+        let h = (20.0 + text_h.max(32.0) + 22.0 + 60.0).clamp(144.0, 420.0);
+        (w, h)
     } else {
-        (400.0_f32, 175.0_f32)
+        (420.0_f32, 168.0_f32)
     };
     let (w_px, h_px) = dialog_outer_size_px(w_dip, h_dip, dpi);
 
@@ -677,6 +816,7 @@ fn run_modal(
         spec: RefCell::new(spec),
         done: RefCell::new(false),
         accepted: RefCell::new(false),
+        secondary_accepted: RefCell::new(false),
         result_name: RefCell::new(String::new()),
         result_url: RefCell::new(String::new()),
     });
@@ -814,7 +954,7 @@ fn run_modal(
         let _ = SetFocus(Some(owner));
     }
 
-    if *state.accepted.borrow() {
+    let form = if *state.accepted.borrow() {
         let trim_out = !state.spec.borrow().mask_inputs;
         let name_val = state.result_name.borrow().clone();
         let url_val = state.result_url.borrow().clone();
@@ -825,6 +965,11 @@ fn run_modal(
         })
     } else {
         None
+    };
+    let secondary = *state.secondary_accepted.borrow();
+    ModalOutcome {
+        secondary,
+        form,
     }
 }
 
@@ -959,24 +1104,27 @@ impl ModalState {
                 }
             }
         } else if let Some(msg) = &spec.message {
-            let msg_x = if spec.is_warning {
-                draw_icon(
-                    &self.factories,
-                    &rt,
-                    IconKind::Warning,
-                    LogicalRect::new(18.0, 18.0, 24.0, 24.0),
-                    20.0,
-                    pal.warn,
-                );
-                50.0
+            let msg_w = (w_dip - 86.0).max(80.0);
+            let text_h = measure_wrapped_text_height(
+                &self.factories.dwrite,
+                &self.factories.ui_12_wrap_top,
+                msg,
+                msg_w,
+            );
+            let lay = compute_confirm_message_layout(w_dip, h_dip, text_h);
+            fill_rounded(&rt, lay.icon_box, 8.0, pal.panel_bg);
+            draw_rounded(&rt, lay.icon_box, 8.0, 1.0, pal.border);
+            let (ico_kind, ico_col) = if spec.is_warning {
+                (IconKind::Warning, pal.warn)
             } else {
-                18.0
+                (IconKind::Info, pal.accent)
             };
+            draw_icon(&self.factories, &rt, ico_kind, lay.icon_box, 17.0, ico_col);
             draw_text(
                 &rt,
-                &self.factories.ui_12_wrap,
+                &self.factories.ui_12_wrap_top,
                 msg,
-                LogicalRect::new(msg_x, 16.0, w_dip - msg_x - 18.0, (h_dip - 76.0).max(72.0)),
+                lay.text_box,
                 pal.text_main,
                 TextAlign::Left,
             );
@@ -987,17 +1135,29 @@ impl ModalState {
                 &rt,
                 &self.factories.ui_11,
                 err,
-                LogicalRect::new(18.0, h_dip - 80.0, w_dip - 36.0, 22.0),
+                LogicalRect::new(18.0, h_dip - 82.0, w_dip - 36.0, 20.0),
                 pal.danger,
                 TextAlign::Left,
             );
         }
 
-        let cancel_r = LogicalRect::new(w_dip - 194.0, h_dip - 48.0, 80.0, 32.0);
-        let ok_r = LogicalRect::new(w_dip - 106.0, h_dip - 48.0, 88.0, 32.0);
+        let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            a: 0.45,
+            ..pal.border
+        };
+        draw_line(&rt, 0.0, h_dip - 60.0, w_dip, h_dip - 60.0, 1.0, sep_col);
+
+        let (cancel_r, sec_r, ok_r) =
+            confirm_modal_button_rects(w_dip, h_dip, spec.secondary_label.is_some());
         fill_rounded(&rt, cancel_r, 8.0, pal.panel_bg);
         draw_rounded(&rt, cancel_r, 8.0, 1.0, pal.border);
         draw_text(&rt, &self.factories.ui_12, "Batal", cancel_r, pal.text_main, TextAlign::Center);
+
+        if let (Some(sr), Some(sec_lbl)) = (sec_r, &spec.secondary_label) {
+            fill_rounded(&rt, sr, 8.0, pal.panel_bg);
+            draw_rounded(&rt, sr, 8.0, 1.0, pal.border);
+            draw_text(&rt, &self.factories.ui_12, sec_lbl, sr, pal.text_main, TextAlign::Center);
+        }
 
         fill_rounded(&rt, ok_r, 8.0, pal.accent);
         draw_text(
@@ -1060,8 +1220,14 @@ unsafe extern "system" fn modal_wnd_proc(
             let _ = ScreenToClient(hwnd, &mut pt);
             let px = px_to_dip(pt.x, dpi);
             let py = px_to_dip(pt.y, dpi);
-            let on_btns = LogicalRect::new(w_dip - 194.0, h_dip - 48.0, 80.0, 32.0).contains(px, py)
-                || LogicalRect::new(w_dip - 106.0, h_dip - 48.0, 88.0, 32.0).contains(px, py);
+            let (cancel_r, sec_r, ok_r) = confirm_modal_button_rects(
+                w_dip,
+                h_dip,
+                st.spec.borrow().secondary_label.is_some(),
+            );
+            let on_btns = cancel_r.contains(px, py)
+                || sec_r.is_some_and(|r| r.contains(px, py))
+                || ok_r.contains(px, py);
             let on_swatch = st.spec.borrow().presets.iter().enumerate().any(|(i, _)| {
                 LogicalRect::new(18.0 + i as f32 * 34.0, 172.0, 26.0, 26.0).contains(px, py)
             });
@@ -1083,11 +1249,21 @@ unsafe extern "system" fn modal_wnd_proc(
             let px = px_to_dip(pt.x, dpi);
             let py = px_to_dip(pt.y, dpi);
 
-            if LogicalRect::new(w_dip - 194.0, h_dip - 48.0, 80.0, 32.0).contains(px, py) {
+            let (cancel_r, sec_r, ok_r) = confirm_modal_button_rects(
+                w_dip,
+                h_dip,
+                st.spec.borrow().secondary_label.is_some(),
+            );
+            if cancel_r.contains(px, py) {
                 *st.done.borrow_mut() = true;
                 return LRESULT(0);
             }
-            if LogicalRect::new(w_dip - 106.0, h_dip - 48.0, 88.0, 32.0).contains(px, py) {
+            if sec_r.is_some_and(|r| r.contains(px, py)) {
+                *st.secondary_accepted.borrow_mut() = true;
+                *st.done.borrow_mut() = true;
+                return LRESULT(0);
+            }
+            if ok_r.contains(px, py) {
                 st.accept();
                 return LRESULT(0);
             }
@@ -3071,12 +3247,41 @@ mod tests {
     fn scales_confirm_modal_height_for_multiline_warnings() {
         assert_eq!(
             estimate_confirm_modal_size("Hapus permanen profil?"),
-            (400.0, 175.0)
+            (420.0, 152.0)
         );
         let (w, h) = estimate_confirm_modal_size(
             "Baris 1\nBaris 2\nBaris 3\nBaris 4\nBaris 5\nBaris 6\nBaris 7\nBaris 8",
         );
         assert_eq!(w, 450.0);
-        assert!(h >= 210.0 && h <= 380.0);
+        assert!(h >= 180.0 && h <= 420.0);
+    }
+
+    #[test]
+    fn confirm_message_layout_aligns_icon_and_text_optically_without_overlap() {
+        let one_line = compute_confirm_message_layout(420.0, 152.0, 18.0);
+        let icon_mid_y = one_line.icon_box.y + one_line.icon_box.h * 0.5;
+        let text_mid_y = one_line.text_box.y + 9.0;
+        assert!((icon_mid_y - text_mid_y).abs() <= 2.0);
+        assert!(one_line.icon_box.x + one_line.icon_box.w + 12.0 <= one_line.text_box.x);
+        assert!(one_line.text_box.y + one_line.text_box.h <= 152.0 - 60.0);
+
+        let multi = compute_confirm_message_layout(456.0, 260.0, 96.0);
+        assert_eq!(multi.text_box.y, multi.icon_box.y + 6.0);
+        assert!(multi.text_box.h >= 96.0);
+    }
+
+    #[test]
+    fn torrent_confirm_three_button_rects_never_overlap_and_fit_width() {
+        let (cancel_r, sec_r, ok_r) = confirm_modal_button_rects(456.0, 220.0, true);
+        let sec_r = sec_r.expect("3-button confirm modal must expose secondary rect");
+        assert!(cancel_r.x >= 18.0);
+        assert!(cancel_r.x + cancel_r.w + 8.0 <= sec_r.x + 0.01);
+        assert!(sec_r.x + sec_r.w + 8.0 <= ok_r.x + 0.01);
+        assert!(ok_r.x + ok_r.w <= 456.0 - 18.0 + 0.01);
+
+        let (c2, s2, o2) = confirm_modal_button_rects(420.0, 152.0, false);
+        assert!(s2.is_none());
+        assert!(c2.x + c2.w + 7.9 < o2.x);
+        assert!(o2.x + o2.w <= 420.0 - 18.0 + 0.01);
     }
 }

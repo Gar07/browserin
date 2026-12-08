@@ -88,7 +88,8 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi berbasis **Argon2id**, dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif, dan pintasan cepat `Ctrl + Shift + L`.
 
 ### Download Manager, Torrent & Produktivitas
-- **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent (`magnet:` maupun `.torrent` via `librqbit`) terpadu dalam satu sidebar **Unduhan**, lengkap dengan opsi pengelompokan folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.
+- **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent paralel (`magnet:` maupun `.torrent` via `librqbit`) terpadu dalam satu kartu sidebar **Unduhan** yang ringkas dengan menu aksi (`...`), konfirmasi **Hapus dari Disk**, opsi folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.
+- **Built-in Media & PDF Viewer:** Buka berkas lokal PDF, video (`MP4`/`WebM`), audio (`MP3`/`WAV`/`FLAC`/`OGG`/`M4A`), dan gambar langsung di **tab Ephemeral terisolasi** tanpa label peran tambahan, lengkap dengan favicon sesuai tipe media serta dukungan asosiasi berkas `.pdf` Windows.
 - **Floating Sidebar Overlay:** Panel **Riwayat**, **Profil**, **Unduhan**, **Workspace**, **Monitor & Setelan**, serta **Developer Toolbox** mengambang di atas halaman tanpa menggeser ukuran viewport web aktif.
 - **Task Monitor & Crash Recovery:** Pantau penggunaan memori dan PID per profil, serta pulihkan tab yang mengalami crash tanpa mematikan tab lain.
 - **Browser Default Windows & Pembuka HTML:** Daftarkan **Browserin** di *Windows Settings -> Default apps* lewat tab **Info** (atau otomatis saat instalasi) dan tentukan profil tujuan (`Profil Default`, `Profil Tab Aktif`, atau `Tab Ephemeral`) saat membuka tautan `HTTP`/`HTTPS` atau berkas `.html`/`.htm` dari aplikasi lain.
@@ -160,7 +161,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.7" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.8" packaging/windows/browserin.iss
 ```
 
 </details>

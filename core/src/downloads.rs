@@ -331,7 +331,7 @@ pub fn parse_content_disposition_filename(header_val: &str) -> Option<String> {
     None
 }
 
-fn percent_decode_utf8(raw: &str) -> String {
+pub(crate) fn percent_decode_utf8(raw: &str) -> String {
     let mut bytes = Vec::with_capacity(raw.len());
     let src = raw.as_bytes();
     let mut i = 0;
@@ -362,6 +362,24 @@ pub fn infer_filename_from_url(url_str: &str) -> String {
         }
     }
     "download.bin".to_string()
+}
+
+/// Resolves a `.torrent` file name from `url_str`, falling back to `torrent_name` when the URL lacks `.torrent`.
+pub fn infer_torrent_save_filename(url_str: &str, torrent_name: &str) -> String {
+    let from_url = infer_filename_from_url(url_str);
+    if from_url.to_ascii_lowercase().ends_with(".torrent") {
+        return from_url;
+    }
+    let clean_base = if torrent_name.trim().is_empty() {
+        "unduhan".to_string()
+    } else {
+        sanitize_windows_folder_name(torrent_name)
+    };
+    if clean_base.to_ascii_lowercase().ends_with(".torrent") {
+        clean_base
+    } else {
+        format!("{clean_base}.torrent")
+    }
 }
 
 const DEFAULT_BROWSER_UA: &str =
@@ -680,6 +698,56 @@ impl DownloadManager {
             }
         }
         self.persist_entries();
+    }
+
+    /// Writes already-fetched bytes directly to `target_dir` and records a completed download entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_completed_bytes_file(
+        &self,
+        bytes: &[u8],
+        raw_file_name: &str,
+        url: &str,
+        profile_id: &str,
+        profile_name: &str,
+        profile_color: &str,
+        is_ephemeral: bool,
+        target_dir: &Path,
+    ) -> Result<DownloadEntry, String> {
+        fs::create_dir_all(target_dir).map_err(|e| format!("Gagal membuat folder unduhan: {e}"))?;
+        let dest = resolve_unique_download_path(target_dir, raw_file_name);
+        fs::write(&dest, bytes).map_err(|e| format!("Gagal menyimpan berkas: {e}"))?;
+        let file_name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unduhan.torrent")
+            .to_string();
+        let now = unix_now_secs();
+        let len = bytes.len() as u64;
+        let entry = DownloadEntry {
+            id: format!("dl-{}", Uuid::new_v4().simple()),
+            tab_id: String::new(),
+            profile_id: profile_id.to_string(),
+            profile_name: profile_name.to_string(),
+            profile_color: profile_color.to_string(),
+            is_ephemeral,
+            url: url.to_string(),
+            file_name,
+            path: dest.display().to_string(),
+            status: DownloadStatus::Completed,
+            received_bytes: len,
+            total_bytes: Some(len),
+            speed_bps: 0,
+            segments: 1,
+            active_threads: 0,
+            engine: DownloadEngineKind::WebView,
+            supports_range: false,
+            error: None,
+            started_at: now,
+            finished_at: Some(now),
+        };
+        self.entries.lock().unwrap().insert(0, entry.clone());
+        self.persist_entries();
+        Ok(entry)
     }
 
     /// Starts a new multi-thread HTTP segmented download (auto-probing if `req.probe_before_start` is true).
@@ -1022,6 +1090,11 @@ impl DownloadManager {
     }
 
     pub fn remove_entry(&self, dl_id: &str) {
+        self.remove_entry_with_disk(dl_id, false);
+    }
+
+    /// Removes a download entry from history, optionally deleting the completed file on disk too.
+    pub fn remove_entry_with_disk(&self, dl_id: &str, delete_from_disk: bool) {
         if let Some(ctrl) = self.controls.lock().unwrap().get(dl_id).cloned() {
             ctrl.purge.store(true, Ordering::SeqCst);
             ctrl.cancel.store(true, Ordering::SeqCst);
@@ -1035,6 +1108,9 @@ impl DownloadManager {
             let p = Path::new(&p_str);
             let _ = fs::remove_file(part_file_path(p));
             let _ = fs::remove_file(part_meta_path(p));
+            if delete_from_disk && p.is_file() {
+                let _ = fs::remove_file(p);
+            }
         }
         self.speed_tracker.lock().unwrap().remove(dl_id);
         self.persist_entries();
@@ -2219,5 +2295,82 @@ mod tests {
         assert!(!info.supports_range);
         assert_eq!(info.suggested_name.as_deref(), Some("direct.zip"));
         let _ = srv_thread.join();
+    }
+
+    #[test]
+    fn saves_completed_torrent_bytes_to_unique_download_path_and_history() {
+        let root = std::env::temp_dir().join(format!("browserin_save_tor_{}", Uuid::new_v4().simple()));
+        let store_path = root.join("downloads.json");
+        let target_dir = root.join("Downloads");
+
+        assert_eq!(
+            infer_torrent_save_filename("https://example.org/files/Ubuntu%2024.torrent", "Ignored"),
+            "Ubuntu 24.torrent"
+        );
+        assert_eq!(
+            infer_torrent_save_filename("https://example.org/dl.php?id=99", "Arch:Linux/ISO"),
+            "Arch_Linux_ISO.torrent"
+        );
+
+        let mgr = DownloadManager::new(store_path.clone());
+        let first = mgr
+            .save_completed_bytes_file(
+                b"d4:infod4:name4:testee",
+                "sample.torrent",
+                "https://example.org/sample.torrent",
+                "prof-1",
+                "Admin",
+                "#2563EB",
+                false,
+                &target_dir,
+            )
+            .unwrap();
+        let second = mgr
+            .save_completed_bytes_file(
+                b"d4:infod4:name5:test2ee",
+                "sample.torrent",
+                "https://example.org/sample.torrent",
+                "prof-e",
+                "Ephemeral",
+                "#0EA5E9",
+                true,
+                &target_dir,
+            )
+            .unwrap();
+
+        assert_eq!(first.file_name, "sample.torrent");
+        assert_eq!(second.file_name, "sample (1).torrent");
+        assert_eq!(first.status, DownloadStatus::Completed);
+        assert_eq!(fs::read(&first.path).unwrap(), b"d4:infod4:name4:testee");
+        assert_eq!(mgr.list().len(), 2);
+
+        let reloaded = DownloadManager::new(store_path);
+        assert_eq!(reloaded.list().len(), 1);
+        assert_eq!(reloaded.list()[0].file_name, "sample.torrent");
+
+        // Keep file on disk when delete_from_disk == false, remove when true
+        let keep_entry = reloaded.list()[0].clone();
+        assert!(Path::new(&keep_entry.path).is_file());
+        reloaded.remove_entry_with_disk(&keep_entry.id, false);
+        assert!(Path::new(&keep_entry.path).is_file());
+
+        let del_entry = reloaded
+            .save_completed_bytes_file(
+                b"delete-me",
+                "remove_disk.bin",
+                "https://example.org/remove_disk.bin",
+                "prof-1",
+                "Admin",
+                "#2563EB",
+                false,
+                &target_dir,
+            )
+            .unwrap();
+        assert!(Path::new(&del_entry.path).is_file());
+        reloaded.remove_entry_with_disk(&del_entry.id, true);
+        assert!(!Path::new(&del_entry.path).is_file());
+        assert!(reloaded.list().is_empty());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

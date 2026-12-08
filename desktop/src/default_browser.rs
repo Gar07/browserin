@@ -214,6 +214,7 @@ fn register_with_layout(layout: &RegistryLayout, exe_path: &Path) -> Result<(), 
     let file_assoc = format!(r"{}\FileAssociations", layout.capabilities);
     write_reg_sz(&file_assoc, Some(".htm"), PROG_ID)?;
     write_reg_sz(&file_assoc, Some(".html"), PROG_ID)?;
+    write_reg_sz(&file_assoc, Some(".pdf"), PROG_ID)?;
 
     write_reg_sz(&layout.prog_id_class, None, "Browserin HTML Document")?;
     write_reg_sz(&layout.prog_id_class, Some("URL Protocol"), "")?;
@@ -322,6 +323,10 @@ mod tests {
         assert_eq!(
             read_reg_sz(&format!(r"{}\shell\open\command", layout.prog_id_class), None).as_deref(),
             Some("\"C:\\Browserin\\v1\\browserin.exe\" \"%1\"")
+        );
+        assert_eq!(
+            read_reg_sz(&format!(r"{}\FileAssociations", layout.capabilities), Some(".pdf")).as_deref(),
+            Some(PROG_ID)
         );
 
         let exe2 = PathBuf::from(r"D:\Portable\Browserin\browserin.exe");

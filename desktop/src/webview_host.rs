@@ -1977,33 +1977,57 @@ fn wire_events(
             let _ = wv.CanGoForward(&mut fwd);
             let _ = wv.BrowserProcessId(&mut pid);
             if is_ok {
-                let ab_prefs = core_done.preferences.lock().unwrap().adblock.clone();
-                if ab_prefs.enabled {
-                    let host = roletab_core::adblock::extract_http_host(&url).unwrap_or_default();
-                    let local_bypass = roletab_core::adblock::is_local_bypass_host(&host);
-                    let site_wl = !host.is_empty()
-                        && roletab_core::adblock::is_whitelisted(&host, &ab_prefs.whitelist);
-                    if !local_bypass && !site_wl {
-                        let css_opt = core_done.adblock.cosmetic_css_for_url(&ab_prefs, &url);
-                        if css_opt.is_some() || ab_prefs.cosmetic_enabled {
-                            let js = AdblockManager::build_cosmetic_inject_script(
-                                css_opt.as_deref().unwrap_or(""),
-                            );
+                if url.starts_with("file:///") {
+                    if let Some(mk) = roletab_core::media_viewer::classify_local_media_url(&url) {
+                        let theme_mode = core_done.preferences.lock().unwrap().theme.clone();
+                        let is_dark = crate::theme::palette_for(&theme_mode, None).is_dark;
+                        let viewer_js = match mk {
+                            roletab_core::media_viewer::LocalMediaKind::Image => {
+                                Some(roletab_core::media_viewer::build_local_image_viewer_script(is_dark))
+                            }
+                            roletab_core::media_viewer::LocalMediaKind::Video => {
+                                Some(roletab_core::media_viewer::build_local_media_player_script(is_dark, true))
+                            }
+                            roletab_core::media_viewer::LocalMediaKind::Audio => {
+                                Some(roletab_core::media_viewer::build_local_media_player_script(is_dark, false))
+                            }
+                            roletab_core::media_viewer::LocalMediaKind::Pdf
+                            | roletab_core::media_viewer::LocalMediaKind::Html => None,
+                        };
+                        if let Some(js) = viewer_js {
                             let w_js = windows::core::HSTRING::from(js);
                             let _ = wv.ExecuteScript(&w_js, None);
                         }
                     }
+                } else if url.starts_with("http://") || url.starts_with("https://") {
+                    let ab_prefs = core_done.preferences.lock().unwrap().adblock.clone();
+                    if ab_prefs.enabled {
+                        let host = roletab_core::adblock::extract_http_host(&url).unwrap_or_default();
+                        let local_bypass = roletab_core::adblock::is_local_bypass_host(&host);
+                        let site_wl = !host.is_empty()
+                            && roletab_core::adblock::is_whitelisted(&host, &ab_prefs.whitelist);
+                        if !local_bypass && !site_wl {
+                            let css_opt = core_done.adblock.cosmetic_css_for_url(&ab_prefs, &url);
+                            if css_opt.is_some() || ab_prefs.cosmetic_enabled {
+                                let js = AdblockManager::build_cosmetic_inject_script(
+                                    css_opt.as_deref().unwrap_or(""),
+                                );
+                                let w_js = windows::core::HSTRING::from(js);
+                                let _ = wv.ExecuteScript(&w_js, None);
+                            }
+                        }
+                    }
+                    let (base_id, _) = split_ctrl_key(&tid_done);
+                    let final_cnt = core_done.adblock.tab_stats(base_id, &url, &ab_prefs).blocked_count;
+                    post_event(
+                        parent_hwnd,
+                        &tx_done,
+                        AppEvent::AdblockStatsChanged {
+                            tab_id: base_id.to_string(),
+                            blocked_count: final_cnt,
+                        },
+                    );
                 }
-                let (base_id, _) = split_ctrl_key(&tid_done);
-                let final_cnt = core_done.adblock.tab_stats(base_id, &url, &ab_prefs).blocked_count;
-                post_event(
-                    parent_hwnd,
-                    &tx_done,
-                    AppEvent::AdblockStatsChanged {
-                        tab_id: base_id.to_string(),
-                        blocked_count: final_cnt,
-                    },
-                );
             }
         }
         post_event(

@@ -18,9 +18,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -52,6 +52,7 @@ pub struct D2dFactorySet {
     pub ui_14_bold: IDWriteTextFormat,
     pub ui_20_bold: IDWriteTextFormat,
     pub ui_12_wrap: IDWriteTextFormat,
+    pub ui_12_wrap_top: IDWriteTextFormat,
 }
 
 impl D2dFactorySet {
@@ -106,6 +107,11 @@ impl D2dFactorySet {
             }
         };
 
+        let ui_12_wrap_top = make_ui(12.5, false, true)?;
+        unsafe {
+            ui_12_wrap_top.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        }
+
         Ok(Self {
             ui_12: make_ui(12.5, false, false)?,
             ui_12_bold: make_ui(12.5, true, false)?,
@@ -115,6 +121,7 @@ impl D2dFactorySet {
             ui_14_bold: make_ui(14.5, true, false)?,
             ui_20_bold: make_ui(20.0, true, false)?,
             ui_12_wrap: make_ui(12.0, false, true)?,
+            ui_12_wrap_top,
             d2d,
             dwrite,
             wic,
@@ -199,7 +206,7 @@ pub fn decode_png_bitmap(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct LogicalRect {
     pub x: f32,
     pub y: f32,
@@ -347,6 +354,27 @@ pub fn measure_text_width(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text
         }
     }
     text.len() as f32 * 7.0
+}
+
+pub fn measure_wrapped_text_height(
+    dwrite: &IDWriteFactory,
+    fmt: &IDWriteTextFormat,
+    text: &str,
+    max_width: f32,
+) -> f32 {
+    if text.is_empty() || max_width <= 1.0 {
+        return 0.0;
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        if let Ok(layout) = dwrite.CreateTextLayout(&wide, fmt, max_width, 2000.0) {
+            let mut metrics = Default::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                return metrics.height.max(18.0);
+            }
+        }
+    }
+    20.0
 }
 
 /// Ensures `ManuallyDrop` wrappers aren't needed externally by giving clean DPI scaling helpers.

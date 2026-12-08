@@ -671,7 +671,7 @@ unsafe extern "system" fn drawer_wnd_proc(
                     y: dip_to_px(h.rect.y + h.rect.h + 2.0, dpi),
                 };
                 match &h.action {
-                    DrawerAction::ProfileMenu(_) => {
+                    DrawerAction::ProfileMenu(_) | DrawerAction::DownloadItemMenu { .. } => {
                         pt.x = dip_to_px((h.rect.x + h.rect.w - 190.0).max(8.0), dpi);
                     }
                     DrawerAction::OpenDropdown(_) => {

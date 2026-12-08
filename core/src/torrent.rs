@@ -24,7 +24,7 @@ use crate::profile::{build_profile_proxy_url, ProxyMode};
 use crate::state::TorrentPreferences;
 
 const MAX_TORRENT_FILE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ACTIVE_CONCURRENT_INITS: usize = 3;
+const MAX_ACTIVE_CONCURRENT_INITS: usize = 4;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -281,10 +281,17 @@ enum WorkerCmd {
     Remove {
         task_id: String,
         delete_files: bool,
+        fallback_entry: Box<TorrentTaskEntry>,
+        fallback_meta_bytes: Option<Vec<u8>>,
     },
     UpdatePrefs {
         prefs: TorrentPreferences,
         restart_session: bool,
+    },
+    AddFinished {
+        task_id: String,
+        generation: u64,
+        result: Result<Arc<ManagedTorrent>, String>,
     },
     Shutdown(Sender<()>),
 }
@@ -425,6 +432,7 @@ impl TorrentManager {
             return Ok(w.tx.clone());
         }
         let (tx, rx) = mpsc::channel();
+        let worker_tx = tx.clone();
         let store_path = self.store_path.clone();
         let dht_path = self.dht_path.clone();
         let entries = self.entries.clone();
@@ -434,7 +442,16 @@ impl TorrentManager {
         let join = std::thread::Builder::new()
             .name("browserin-torrent-rt".into())
             .spawn(move || {
-                run_worker_thread(rx, store_path, dht_path, default_dir, entries, prefs, notify);
+                run_worker_thread(
+                    worker_tx,
+                    rx,
+                    store_path,
+                    dht_path,
+                    default_dir,
+                    entries,
+                    prefs,
+                    notify,
+                );
             })
             .map_err(|e| format!("Gagal memulai worker torrent: {e}"))?;
         *guard = Some(WorkerHandle {
@@ -654,20 +671,42 @@ impl TorrentManager {
     }
 
     pub fn remove_task(&self, id: &str, delete_files: bool) -> bool {
-        let removed_meta = {
+        let removed = {
             let mut guard = self.entries.lock().unwrap();
             let Some(pos) = guard.iter().position(|d| d.id == id) else {
                 return false;
             };
-            let removed = guard.remove(pos);
-            removed.meta_file_name
+            guard.remove(pos)
         };
-        Self::remove_meta_file(&self.meta_dir, removed_meta.as_deref());
-        if let Some(w) = self.worker.lock().unwrap().as_ref() {
-            let _ = w.tx.send(WorkerCmd::Remove {
+        let meta_bytes = if delete_files {
+            removed
+                .meta_file_name
+                .as_deref()
+                .and_then(|f| fs::read(self.meta_dir.join(f)).ok())
+        } else {
+            None
+        };
+        Self::remove_meta_file(&self.meta_dir, removed.meta_file_name.as_deref());
+        let shared_by_other = !removed.info_hash.is_empty()
+            && self
+                .entries
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.info_hash.eq_ignore_ascii_case(&removed.info_hash));
+        let sent_to_worker = if let Some(w) = self.worker.lock().unwrap().as_ref() {
+            w.tx.send(WorkerCmd::Remove {
                 task_id: id.to_string(),
-                delete_files,
-            });
+                delete_files: delete_files && !shared_by_other,
+                fallback_entry: Box::new(removed.clone()),
+                fallback_meta_bytes: meta_bytes.clone(),
+            })
+            .is_ok()
+        } else {
+            false
+        };
+        if !sent_to_worker && delete_files && !shared_by_other {
+            delete_torrent_payload_from_disk(&removed, meta_bytes.as_deref());
         }
         Self::persist_snapshot(&self.store_path, &self.entries);
         self.emit_notify();
@@ -736,7 +775,9 @@ impl TorrentManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_worker_thread(
+    worker_tx: Sender<WorkerCmd>,
     rx: Receiver<WorkerCmd>,
     store_path: PathBuf,
     dht_path: PathBuf,
@@ -787,10 +828,12 @@ fn run_worker_thread(
 
     let meta_dir = store_path.with_file_name("torrents_meta");
     let mut handles: HashMap<String, Arc<ManagedTorrent>> = HashMap::new();
+    let mut in_flight_adds: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
+    let mut session_gen: u64 = 1;
     let mut last_persist = std::time::Instant::now();
 
     loop {
-        let timeout = if handles.is_empty() {
+        let timeout = if handles.is_empty() && in_flight_adds.is_empty() {
             Duration::from_secs(2)
         } else {
             Duration::from_millis(500)
@@ -799,9 +842,12 @@ fn run_worker_thread(
             Ok(cmd) => {
                 if handle_worker_cmd(
                     cmd,
+                    &worker_tx,
                     &rt,
                     &mut session,
+                    &mut session_gen,
                     &mut handles,
+                    &mut in_flight_adds,
                     &entries,
                     &prefs,
                     &store_path,
@@ -819,9 +865,12 @@ fn run_worker_thread(
         while let Ok(cmd) = rx.try_recv() {
             if handle_worker_cmd(
                 cmd,
+                &worker_tx,
                 &rt,
                 &mut session,
+                &mut session_gen,
                 &mut handles,
+                &mut in_flight_adds,
                 &entries,
                 &prefs,
                 &store_path,
@@ -888,9 +937,12 @@ async fn create_librqbit_session(
 #[allow(clippy::too_many_arguments)]
 fn handle_worker_cmd(
     cmd: WorkerCmd,
+    worker_tx: &Sender<WorkerCmd>,
     rt: &tokio::runtime::Runtime,
     session: &mut Arc<Session>,
+    session_gen: &mut u64,
     handles: &mut HashMap<String, Arc<ManagedTorrent>>,
+    in_flight_adds: &mut HashMap<String, tokio::task::AbortHandle>,
     entries: &Arc<Mutex<Vec<TorrentTaskEntry>>>,
     prefs: &Arc<Mutex<TorrentPreferences>>,
     store_path: &Path,
@@ -906,12 +958,12 @@ fn handle_worker_cmd(
             save_dir,
         } => {
             let cur_prefs = prefs.lock().unwrap().clone();
-            add_to_session(
+            spawn_add_to_session(
+                worker_tx,
                 rt,
                 session,
-                handles,
-                entries,
-                store_path,
+                *session_gen,
+                in_flight_adds,
                 &task_id,
                 AddTorrent::from_url(uri),
                 save_dir,
@@ -925,12 +977,12 @@ fn handle_worker_cmd(
             save_dir,
         } => {
             let cur_prefs = prefs.lock().unwrap().clone();
-            add_to_session(
+            spawn_add_to_session(
+                worker_tx,
                 rt,
                 session,
-                handles,
-                entries,
-                store_path,
+                *session_gen,
+                in_flight_adds,
                 &task_id,
                 AddTorrent::from_bytes(bytes),
                 save_dir,
@@ -939,6 +991,9 @@ fn handle_worker_cmd(
             TorrentManager::emit_notify_arc(notify);
         }
         WorkerCmd::Pause { task_id } => {
+            if let Some(abort) = in_flight_adds.remove(&task_id) {
+                abort.abort();
+            }
             if let Some(h) = handles.get(&task_id) {
                 let _ = rt.block_on(session.pause(h));
             }
@@ -960,12 +1015,12 @@ fn handle_worker_cmd(
                 } else {
                     AddTorrent::from_url(source_uri)
                 };
-                add_to_session(
+                spawn_add_to_session(
+                    worker_tx,
                     rt,
                     session,
-                    handles,
-                    entries,
-                    store_path,
+                    *session_gen,
+                    in_flight_adds,
                     &task_id,
                     add,
                     save_dir,
@@ -977,21 +1032,90 @@ fn handle_worker_cmd(
         WorkerCmd::Remove {
             task_id,
             delete_files,
+            fallback_entry,
+            fallback_meta_bytes,
         } => {
-            if let Some(h) = handles.remove(&task_id) {
-                // Guard against librqbit `Session::delete` panic when metadata is not yet resolved.
-                if h.with_metadata(|_| ()).is_ok() {
-                    let _ = rt.block_on(session.delete(TorrentIdOrHash::Id(h.id()), delete_files));
-                } else {
-                    let _ = rt.block_on(session.pause(&h));
-                }
+            if let Some(abort) = in_flight_adds.remove(&task_id) {
+                abort.abort();
             }
+            if let Some(h) = handles.remove(&task_id) {
+                let hash_hex = h.info_hash().as_string();
+                let shared_by_other = entries
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|t| !hash_hex.is_empty() && t.info_hash.eq_ignore_ascii_case(&hash_hex));
+                if !shared_by_other {
+                    // Guard against librqbit `Session::delete` panic when metadata is not yet resolved.
+                    if h.with_metadata(|_| ()).is_ok() {
+                        let _ = rt.block_on(session.delete(TorrentIdOrHash::Id(h.id()), delete_files));
+                    } else {
+                        let _ = rt.block_on(session.pause(&h));
+                        if delete_files {
+                            delete_torrent_payload_from_disk(
+                                &fallback_entry,
+                                fallback_meta_bytes.as_deref(),
+                            );
+                        }
+                    }
+                }
+            } else if delete_files {
+                delete_torrent_payload_from_disk(&fallback_entry, fallback_meta_bytes.as_deref());
+            }
+        }
+        WorkerCmd::AddFinished {
+            task_id,
+            generation,
+            result,
+        } => {
+            if generation != *session_gen {
+                return false;
+            }
+            in_flight_adds.remove(&task_id);
+            let entry_state = entries
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| t.id == task_id)
+                .map(|t| t.state);
+            match entry_state {
+                None => {
+                    if let Ok(h) = result {
+                        let hash_hex = h.info_hash().as_string();
+                        let shared_by_other = entries.lock().unwrap().iter().any(|t| {
+                            !hash_hex.is_empty() && t.info_hash.eq_ignore_ascii_case(&hash_hex)
+                        });
+                        if !shared_by_other && h.with_metadata(|_| ()).is_ok() {
+                            let _ = rt.block_on(session.delete(TorrentIdOrHash::Id(h.id()), false));
+                        }
+                    }
+                }
+                Some(TorrentState::Paused) => {
+                    if let Ok(h) = result {
+                        let _ = rt.block_on(session.pause(&h));
+                        handles.insert(task_id, h);
+                    }
+                }
+                Some(_) => match result {
+                    Ok(h) => {
+                        handles.insert(task_id, h);
+                    }
+                    Err(err) => {
+                        mark_task_error(entries, store_path, &task_id, err);
+                    }
+                },
+            }
+            TorrentManager::emit_notify_arc(notify);
         }
         WorkerCmd::UpdatePrefs {
             prefs: new_prefs,
             restart_session,
         } => {
             if restart_session {
+                *session_gen += 1;
+                for (_, abort) in in_flight_adds.drain() {
+                    abort.abort();
+                }
                 for h in handles.values() {
                     let _ = rt.block_on(session.pause(h));
                 }
@@ -1031,12 +1155,12 @@ fn handle_worker_cmd(
                         } else {
                             AddTorrent::from_url(uri)
                         };
-                        add_to_session(
+                        spawn_add_to_session(
+                            worker_tx,
                             rt,
                             session,
-                            handles,
-                            entries,
-                            store_path,
+                            *session_gen,
+                            in_flight_adds,
                             &tid,
                             add,
                             dir,
@@ -1051,6 +1175,9 @@ fn handle_worker_cmd(
             }
         }
         WorkerCmd::Shutdown(ack) => {
+            for (_, abort) in in_flight_adds.drain() {
+                abort.abort();
+            }
             for h in handles.values() {
                 let _ = rt.block_on(session.pause(h));
             }
@@ -1063,39 +1190,82 @@ fn handle_worker_cmd(
     false
 }
 
+fn delete_torrent_payload_from_disk(entry: &TorrentTaskEntry, meta_bytes: Option<&[u8]>) {
+    let base = PathBuf::from(&entry.save_dir);
+    if !base.exists() {
+        return;
+    }
+    if let Some(bytes) = meta_bytes {
+        if let Ok(parsed) = torrent_from_bytes(bytes) {
+            if let Ok(validated) = parsed.info.data.validate() {
+                for item in validated.iter_file_details() {
+                    let rel = item.filename.to_pathbuf();
+                    if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                        let full = base.join(&rel);
+                        if full.is_file() {
+                            let _ = fs::remove_file(&full);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let trimmed = entry.name.trim();
+    if !trimmed.is_empty() {
+        let safe_single = Path::new(trimmed)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if safe_single {
+            let candidate = base.join(trimmed);
+            if candidate != base {
+                if candidate.is_file() {
+                    let _ = fs::remove_file(&candidate);
+                } else if candidate.is_dir() {
+                    let _ = fs::remove_dir_all(&candidate);
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn add_to_session(
+fn spawn_add_to_session(
+    worker_tx: &Sender<WorkerCmd>,
     rt: &tokio::runtime::Runtime,
     session: &Arc<Session>,
-    handles: &mut HashMap<String, Arc<ManagedTorrent>>,
-    entries: &Arc<Mutex<Vec<TorrentTaskEntry>>>,
-    store_path: &Path,
+    session_gen: u64,
+    in_flight_adds: &mut HashMap<String, tokio::task::AbortHandle>,
     task_id: &str,
-    add: AddTorrent<'_>,
+    add: AddTorrent<'static>,
     save_dir: PathBuf,
     prefs: &TorrentPreferences,
 ) {
+    if let Some(prev) = in_flight_adds.remove(task_id) {
+        prev.abort();
+    }
     let mut opts = AddTorrentOptions::default();
     opts.overwrite = true;
     opts.output_folder = Some(save_dir.display().to_string());
     opts.ratelimits = rate_limits_from_prefs(prefs);
-    match rt.block_on(session.add_torrent(add, Some(opts))) {
-        Ok(AddTorrentResponse::Added(_, handle))
-        | Ok(AddTorrentResponse::AlreadyManaged(_, handle)) => {
-            handles.insert(task_id.to_string(), handle);
-        }
-        Ok(AddTorrentResponse::ListOnly(_)) => {
-            mark_task_error(
-                entries,
-                store_path,
-                task_id,
-                "Mode list-only tidak didukung saat unduh".to_string(),
-            );
-        }
-        Err(e) => {
-            mark_task_error(entries, store_path, task_id, format!("Gagal memulai torrent: {e}"));
-        }
-    }
+    let session_c = Arc::clone(session);
+    let tx_c = worker_tx.clone();
+    let tid_c = task_id.to_string();
+    let join = rt.spawn(async move {
+        let result = match session_c.add_torrent(add, Some(opts)).await {
+            Ok(AddTorrentResponse::Added(_, handle))
+            | Ok(AddTorrentResponse::AlreadyManaged(_, handle)) => Ok(handle),
+            Ok(AddTorrentResponse::ListOnly(_)) => {
+                Err("Mode list-only tidak didukung saat unduh".to_string())
+            }
+            Err(e) => Err(format!("Gagal memulai torrent: {e}")),
+        };
+        let _ = tx_c.send(WorkerCmd::AddFinished {
+            task_id: tid_c,
+            generation: session_gen,
+            result,
+        });
+    });
+    in_flight_adds.insert(task_id.to_string(), join.abort_handle());
 }
 
 fn mark_task_error(
@@ -1435,6 +1605,130 @@ mod tests {
         assert_eq!(mgr.snapshot_tasks().len(), 1);
         assert_eq!(mgr.clear_finished(), 1);
         assert!(mgr.snapshot_tasks().is_empty());
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn slow_magnet_does_not_block_second_concurrent_torrent_or_controls() {
+        let base = std::env::temp_dir().join(format!("browserin_tor_conc_{}", Uuid::new_v4().simple()));
+        let store = base.join("torrents.json");
+        let mgr = TorrentManager::new(store);
+
+        // Bind a closed/non-HTTP port so tracker lookup stalls without resolving metadata immediately.
+        let magnet_task = mgr
+            .add_magnet(
+                "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=SlowMagnet&tr=http://127.0.0.1:9/ann",
+                "p1",
+                "Admin",
+                "#b91c1c",
+                false,
+                &base.join("dl_a"),
+            )
+            .unwrap();
+
+        let bytes_b = sample_minimal_torrent_bytes("SecondFast.bin", 16384);
+        let fast_task = mgr
+            .add_torrent_bytes(
+                bytes_b,
+                "https://example.org/second.torrent",
+                "p2",
+                "User",
+                "#2563eb",
+                false,
+                &base.join("dl_b"),
+            )
+            .unwrap();
+
+        // Wait up to 3s for SecondFast.bin to leave Initializing even while SlowMagnet is still resolving.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut second_progressed = false;
+        while std::time::Instant::now() < deadline {
+            if let Some(t) = mgr.snapshot_tasks().into_iter().find(|t| t.id == fast_task.id) {
+                if t.state != TorrentState::Initializing {
+                    second_progressed = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            second_progressed,
+            "second torrent should transition out of Initializing concurrently without waiting for slow magnet"
+        );
+
+        assert!(mgr.pause_task(&magnet_task.id));
+        assert!(mgr.remove_task(&magnet_task.id, false));
+        mgr.shutdown_graceful(Duration::from_millis(800));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn remove_task_with_delete_files_deletes_reloaded_torrent_payload_only_when_requested() {
+        let base = std::env::temp_dir().join(format!("browserin_tor_del_{}", Uuid::new_v4().simple()));
+        let store = base.join("torrents.json");
+        let dl_dir = base.join("Downloads");
+        fs::create_dir_all(&dl_dir).unwrap();
+        let file_a = dl_dir.join("KeepMe.iso");
+        let file_b = dl_dir.join("DeleteMe.iso");
+        fs::write(&file_a, b"keep").unwrap();
+        fs::write(&file_b, b"delete").unwrap();
+
+        let existing = vec![
+            TorrentTaskEntry {
+                id: "tor-keep".into(),
+                info_hash: "1111111111111111111111111111111111111111".into(),
+                name: "KeepMe.iso".into(),
+                profile_id: "p1".into(),
+                profile_name: "Admin".into(),
+                profile_color: "#2563eb".into(),
+                is_ephemeral: false,
+                source_uri: "magnet:?xt=urn:btih:1111111111111111111111111111111111111111".into(),
+                save_dir: dl_dir.display().to_string(),
+                total_bytes: 4,
+                downloaded_bytes: 4,
+                uploaded_bytes: 0,
+                download_bps: 0,
+                upload_bps: 0,
+                peers: 0,
+                seeds: 0,
+                state: TorrentState::Completed,
+                error: None,
+                added_at_secs: 10,
+                meta_file_name: None,
+            },
+            TorrentTaskEntry {
+                id: "tor-del".into(),
+                info_hash: "2222222222222222222222222222222222222222".into(),
+                name: "DeleteMe.iso".into(),
+                profile_id: "p1".into(),
+                profile_name: "Admin".into(),
+                profile_color: "#2563eb".into(),
+                is_ephemeral: false,
+                source_uri: "magnet:?xt=urn:btih:2222222222222222222222222222222222222222".into(),
+                save_dir: dl_dir.display().to_string(),
+                total_bytes: 6,
+                downloaded_bytes: 6,
+                uploaded_bytes: 0,
+                download_bps: 0,
+                upload_bps: 0,
+                peers: 0,
+                seeds: 0,
+                state: TorrentState::Completed,
+                error: None,
+                added_at_secs: 20,
+                meta_file_name: None,
+            },
+        ];
+        fs::write(&store, serde_json::to_string_pretty(&existing).unwrap()).unwrap();
+
+        let mgr = TorrentManager::new(store);
+        assert!(mgr.remove_task("tor-keep", false));
+        assert!(file_a.is_file(), "history-only removal must preserve disk file");
+
+        assert!(mgr.remove_task("tor-del", true));
+        assert!(!file_b.exists(), "delete_files=true must remove payload on disk");
+        assert!(dl_dir.is_dir(), "parent Downloads folder must stay intact");
 
         let _ = fs::remove_dir_all(base);
     }

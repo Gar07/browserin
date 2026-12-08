@@ -65,6 +65,15 @@ pub fn looks_like_domain(input: &str) -> bool {
     tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
 }
 
+fn is_explicit_local_fs_path(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let has_win_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    has_win_drive || s.starts_with("\\\\") || s.starts_with('/')
+}
+
 /// Normalizes user-typed address bar input into a navigable `url::Url`,
 /// routing non-URL search keywords directly to Google Search.
 pub fn normalize_address_input(raw: &str) -> Result<url::Url, String> {
@@ -80,6 +89,15 @@ pub fn normalize_address_input(raw: &str) -> Result<url::Url, String> {
         return trimmed
             .parse::<url::Url>()
             .map_err(|e| format!("URL tidak valid: {e}"));
+    }
+    let unquoted = trimmed.trim_matches('"');
+    if is_explicit_local_fs_path(unquoted) {
+        let p = std::path::Path::new(unquoted);
+        if !crate::media_viewer::is_browser_viewable_file(p) {
+            return Err("Tipe berkas lokal tidak didukung untuk dibuka di browser".to_string());
+        }
+        return url::Url::from_file_path(p)
+            .map_err(|_| "Path berkas lokal tidak valid".to_string());
     }
     if is_local_or_private_host(trimmed) {
         return format!("http://{trimmed}")
@@ -193,6 +211,11 @@ mod tests {
             "https://www.google.com/search?q=rust"
         );
         assert!(normalize_address_input("   ").is_err());
+        assert_eq!(
+            normalize_address_input(r#""C:\Users\QA\Documents\manual.pdf""#).unwrap().as_str(),
+            "file:///C:/Users/QA/Documents/manual.pdf"
+        );
+        assert!(normalize_address_input(r"C:\Tools\setup.exe").is_err());
     }
 
     #[test]

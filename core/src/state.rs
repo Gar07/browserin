@@ -268,6 +268,8 @@ pub struct AppPreferences {
     pub segmented_downloads_enabled: bool,
     #[serde(default = "default_download_threads")]
     pub download_threads: u8,
+    #[serde(default = "default_true")]
+    pub open_downloaded_media_in_tab: bool,
     #[serde(default)]
     pub torrent: TorrentPreferences,
     #[serde(default = "default_sound_volume")]
@@ -303,6 +305,7 @@ impl Default for AppPreferences {
             save_passwords: true,
             segmented_downloads_enabled: true,
             download_threads: 4,
+            open_downloaded_media_in_tab: true,
             torrent: TorrentPreferences::default(),
             sound_volume: 100,
             sound_muted: false,
@@ -700,11 +703,7 @@ fn parse_cli_launch_arg(raw: &str) -> Option<String> {
         return None;
     }
     let p = std::path::Path::new(trimmed);
-    let is_html = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
-    if !is_html {
+    if !crate::media_viewer::is_browser_viewable_file(p) {
         return None;
     }
     if p.is_absolute() {
@@ -759,6 +758,7 @@ mod tests {
             save_passwords: false,
             segmented_downloads_enabled: true,
             download_threads: 8,
+            open_downloaded_media_in_tab: false,
             torrent: TorrentPreferences::default(),
             sound_volume: 65,
             sound_muted: true,
@@ -916,8 +916,34 @@ mod tests {
             "browserin.exe".to_string(),
             "javascript:alert(1)".to_string(),
             "C:\\Users\\QA\\script.exe".to_string(),
+            "C:\\Users\\QA\\run.ps1".to_string(),
         ];
         assert_eq!(extract_cli_launch_target(&blocked_args), None);
+
+        let pdf_args = vec![
+            "browserin.exe".to_string(),
+            "C:\\Users\\QA\\Documents\\Dokumen Uji.pdf".to_string(),
+        ];
+        assert_eq!(
+            extract_cli_launch_target(&pdf_args),
+            Some("file:///C:/Users/QA/Documents/Dokumen%20Uji.pdf".to_string())
+        );
+
+        let vid_args = vec![
+            "browserin.exe".to_string(),
+            "C:\\Videos\\clip.mp4".to_string(),
+        ];
+        assert_eq!(
+            extract_cli_launch_target(&vid_args),
+            Some("file:///C:/Videos/clip.mp4".to_string())
+        );
+
+        // Backward compatibility for legacy preferences JSON without openDownloadedMediaInTab
+        let legacy: AppPreferences = serde_json::from_str(
+            r#"{"theme":"dark","language":"id"}"#,
+        )
+        .unwrap();
+        assert!(legacy.open_downloaded_media_in_tab);
     }
 
     #[test]
