@@ -13,7 +13,7 @@ iscc packaging/windows/browserin.iss
 
 The portable executable is at `target/release/browserin.exe`. Inno Setup puts its installer in `dist/`. Run the same tag-to-package build used by the release workflow when reproducing a published installer.
 
-For the Gar07 preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select the preview install, registry, and app data identity. The versioned workflow builds the executable once for installer and portable packages, tests both installer languages, and writes `SHA256SUMS.txt` for each package. Check a manually downloaded package against this file with `Get-FileHash -Algorithm SHA256`.
+For the Gar07 preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select the preview install, registry, and app data identity. Push a `release/*` branch to produce candidate artifacts for review. A version tag creates a draft release from the same workflow. The workflow builds one executable for installer and portable packages, tests both installer languages, and writes `SHA256SUMS.txt` for each package. Check a manually downloaded package against this file with `Get-FileHash -Algorithm SHA256`.
 
 The Windows app checks the release metadata for its own repository and opens the version's release page after validating the asset record and published checksum. Download and install from that page once you have verified the package.
 

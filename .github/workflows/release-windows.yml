@@ -2,6 +2,7 @@ name: Release Windows
 
 on:
   push:
+    branches: ['release/**']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -37,6 +38,8 @@ jobs:
           } elseif ($env:BROWSERIN_CANDIDATE) {
             if ($env:BROWSERIN_CANDIDATE -cnotmatch '^[1-9][0-9]*$') { throw 'Candidate must be a positive number' }
             $version = "$baseVersion-rc.$env:BROWSERIN_CANDIDATE"
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $version = "$baseVersion-rc.1"
           }
           $env:BROWSERIN_BUILD_VERSION = $version
           $features = @()
