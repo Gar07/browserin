@@ -154,7 +154,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .with_title("Browserin")
         .with_inner_size(LogicalSize::new(1120.0, 740.0))
         .with_min_inner_size(LogicalSize::new(440.0, 340.0))
-        .with_visible(false)
+        .with_visible(cfg!(target_os = "linux"))
         .build(&event_loop)?;
     let mut surface = platform::Surface::new(&window)?;
     let proxy = event_loop.create_proxy();
@@ -422,6 +422,7 @@ impl Browser {
                     .command(command)
                     .and_then(|()| self.load_active().map_err(|e| e.to_string()))
                 {
+                    eprintln!("Browserin: {error}");
                     self.notice = error;
                 }
             }

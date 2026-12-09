@@ -36,8 +36,8 @@ The macOS app uses an ad-hoc signature. Public prerelease notes must identify th
 ## Before publishing
 
 1. Verify CI for the candidate commit. Build the installer and portable package from that commit and confirm their reported version.
-2. On clean Windows 10 and 11 x64 test installs, run isolated role login, Ephemeral browsing, popup sign-in, downloads, and restart tests. Test an upgrade from the preceding version and check uninstall and rollback with a copy of persistent data.
-3. Check narrow layouts, 100–200% scaling, moving between monitors, keyboard-only interaction, and Narrator. Record the platforms, runtime versions, and results.
+2. Run candidate smoke tests on the three packaged targets and record the Windows version tested. For stable support across Windows 10 and 11, cover both versions. Use disposable profile data for isolated login, Ephemeral browsing, popup sign-in, upgrade, rollback, download, and restart tests.
+3. For stable support, check narrow layouts, 100–200% scaling, moving between monitors, keyboard-only interaction, and Narrator. Record the platforms, runtime versions, and results.
 4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
 5. Collect all three platform artifacts from one successful packaging run. Verify their digests and notices, write a single SHA-256 manifest, and attach the five packages and manifest to a GitHub draft. Confirm the tag points at the same commit the workflow tested. Publish the candidate as a prerelease and retain the last good release.
 

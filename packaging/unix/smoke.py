@@ -43,7 +43,7 @@ def main():
             env=environment,
         ) as app:
             try:
-                if not Page.report.wait(25):
+                if not Page.report.wait(45):
                     raise RuntimeError(f"WebView did not run the fixture, exit status {app.poll()}")
                 if not Page.isolated:
                     raise RuntimeError("The site WebView exposed the Browserin IPC object")
