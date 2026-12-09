@@ -20,6 +20,12 @@ Use the per-site shield to inspect or change ad blocking for the current site. U
 
 Enable Developer mode in Settings. Dual-View shows the same session in two viewports. Enable synchronization only while testing a page where repeating interaction is appropriate. Mobile Sim previews a site with a device viewport and simulated inputs. Confirm behavior on a physical device before relying on a simulation for release QA.
 
+Press `F12` for WebView2 DevTools, including Elements, Console, Network, Sources, Application, and Performance. In Dual-View, choose the pane to inspect. For a quick timing check, open **Developer Toolbox → Web Diagnostics** or press `Ctrl+Shift+Y` after loading an HTTP(S) page. Read DNS, TCP, TLS, request-to-first-byte, transfer, first contentful paint, DOMContentLoaded, and load timings. TTFB includes transport and server processing. Resource entries are the browser's retained sample. A dash indicates an unavailable phase, which can occur with caches, service workers, or reused connections. Browserin displays the sample in memory and sends no measurement requests.
+
+In the same dialog, apply **4G**, **3G**, or **Offline** to the primary WebView in the active tab. Reload and reopen the dialog to measure that navigation. Use F12 to inspect or bypass cache and to see individual requests. Cache and service workers can still serve responses in Offline mode. Select **Normal** to remove simulation or return to Casual mode to reset Browserin's simulations across windows. The companion Dual-View pane, native downloads, and other tabs keep their own network conditions.
+
+In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
+
 ## Backup and recovery
 
 Close Browserin and back up the local and roaming app directories before testing an upgrade. A profile archive may include sensitive site state. Store it privately. Cookies and password vault data can be tied to the original device and Windows account. Use a separate test profile when rehearsing a restore.

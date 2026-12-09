@@ -12,8 +12,11 @@ adblock = { version = "0.13", default-features = false, features = ["embedded-do
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 getrandom = "0.2"
-librqbit = { version = "9.1", default-features = false, features = ["default-tls"] }
+librqbit = { version = "9.1", default-features = false }
+# Keep librqbit's existing SHA implementation and use the same system TLS backend as ureq.
+librqbit-core = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
 native-tls = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 semver = "1"

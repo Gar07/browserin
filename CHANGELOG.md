@@ -12,6 +12,10 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 - Added isolated Gar07 preview packages with workflow checksums and installer lifecycle smoke tests.
 - Updated Serde and serde_json to replace yanked packages and address three RustSec advisories.
 - Pinned the upstream uTP fix for the Ringbuf advisory until it is published on crates.io.
+- Added Web Diagnostics for page loading and connection timings, with per-tab 4G, 3G, and offline simulations.
+- Added pinned offline EasyPrivacy tracking filters and compatibility rules to Aggressive protection.
+- Optimized the Windows release executable for size while keeping the existing feature set.
+- Switched the torrent HTTPS client to system TLS, alongside the existing HTTPS updater and native HTTP downloads.
 
 ## 1.0.9
 
