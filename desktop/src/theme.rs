@@ -3,10 +3,16 @@
 use roletab_core::state::{ThemeMode, UiDensity};
 use windows::core::w;
 use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Graphics::Gdi::{
+    GetSysColor, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT,
+};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
 };
+use windows::Win32::UI::Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON};
+use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
 
 #[derive(Clone, Copy)]
 pub struct ThemePalette {
@@ -97,6 +103,9 @@ pub fn is_system_dark() -> bool {
 }
 
 pub fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
+    if let Some(palette) = high_contrast_palette() {
+        return palette;
+    }
     let dark = match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
@@ -152,6 +161,49 @@ pub fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
             warn: d2d_rgb(176, 96, 0),
         }
     }
+}
+
+fn high_contrast_palette() -> Option<ThemePalette> {
+    let size = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+    let mut settings = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size,
+            Some((&mut settings as *mut HIGHCONTRASTW).cast()),
+            Default::default(),
+        ).ok()?;
+    }
+    if settings.dwFlags.0 & HCF_HIGHCONTRASTON.0 == 0 {
+        return None;
+    }
+    let bg = unsafe { GetSysColor(COLOR_WINDOW) };
+    let fg = unsafe { GetSysColor(COLOR_WINDOWTEXT) };
+    let rgb = |color: u32| d2d_rgb(color as u8, (color >> 8) as u8, (color >> 16) as u8);
+    let bg_color = rgb(bg);
+    let fg_color = rgb(fg);
+    let muted = rgb(unsafe { GetSysColor(COLOR_GRAYTEXT) });
+    let highlight = rgb(unsafe { GetSysColor(COLOR_HIGHLIGHT) });
+    Some(ThemePalette {
+        is_dark: bg_color.r + bg_color.g + bg_color.b < 1.5,
+        frame_bg: bg_color,
+        toolbar_bg: bg_color,
+        tab_hover_bg: bg_color,
+        omnibox_bg: bg_color,
+        omnibox_bg_ref: COLORREF(bg),
+        panel_bg: bg_color,
+        surface_bg: bg_color,
+        border: fg_color,
+        text_main: fg_color,
+        text_main_ref: COLORREF(fg),
+        text_muted: muted,
+        hover_overlay: bg_color,
+        selected_bg: bg_color,
+        accent: highlight,
+        danger: fg_color,
+        ok: fg_color,
+        warn: fg_color,
+    })
 }
 
 /// Returns crisp dark (`#111827`) or white (`#FFFFFF`) foreground text for an accent fill color.

@@ -18,6 +18,33 @@ pub struct Suggestion {
     pub target_profile_id: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchProvider {
+    #[default]
+    Google,
+    DuckDuckGo,
+    Brave,
+}
+
+impl SearchProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Brave => "Brave Search",
+        }
+    }
+
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::Google => "https://www.google.com/search",
+            Self::DuckDuckGo => "https://duckduckgo.com/",
+            Self::Brave => "https://search.brave.com/search",
+        }
+    }
+}
+
 /// Checks if an address host (without scheme) targets `localhost` or a local/private IPv4 address.
 pub fn is_local_or_private_host(raw: &str) -> bool {
     let host_port = raw.split('/').next().unwrap_or(raw);
@@ -77,6 +104,13 @@ fn is_explicit_local_fs_path(s: &str) -> bool {
 /// Normalizes user-typed address bar input into a navigable `url::Url`,
 /// routing non-URL search keywords directly to Google Search.
 pub fn normalize_address_input(raw: &str) -> Result<url::Url, String> {
+    normalize_address_input_with_provider(raw, SearchProvider::default())
+}
+
+pub fn normalize_address_input_with_provider(
+    raw: &str,
+    provider: SearchProvider,
+) -> Result<url::Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("URL kosong".to_string());
@@ -109,7 +143,7 @@ pub fn normalize_address_input(raw: &str) -> Result<url::Url, String> {
             return Ok(u);
         }
     }
-    url::Url::parse_with_params("https://www.google.com/search", &[("q", trimmed)])
+    url::Url::parse_with_params(provider.endpoint(), &[("q", trimmed)])
         .map_err(|e| format!("URL tidak valid: {e}"))
 }
 
@@ -274,5 +308,22 @@ mod tests {
         assert_eq!(mixed[1].target_profile_id.as_deref(), Some("p_admin"));
         assert_eq!(mixed[2].kind, "history");
         assert_eq!(mixed[2].url, "https://gitlab.com/");
+    }
+
+    #[test]
+    fn changing_provider_only_changes_submitted_queries() {
+        for (provider, domain) in [
+            (SearchProvider::Google, "www.google.com"),
+            (SearchProvider::DuckDuckGo, "duckduckgo.com"),
+            (SearchProvider::Brave, "search.brave.com"),
+        ] {
+            let query = normalize_address_input_with_provider("harga & ukuran", provider).unwrap();
+            assert_eq!(query.host_str(), Some(domain));
+            let (key, value) = query.query_pairs().next().unwrap();
+            assert_eq!(key, "q");
+            assert_eq!(value, "harga & ukuran");
+            let site = normalize_address_input_with_provider("localhost:3000", provider).unwrap();
+            assert_eq!(site.as_str(), "http://localhost:3000/");
+        }
     }
 }

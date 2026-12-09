@@ -78,6 +78,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 ### Mode Kasual & Mode Developer (`Developer Toolbox`)
 - **Mode Kasual (Default):** Antarmuka bersih dengan 5 panel utama (**Riwayat**, **Profil**, **Unduhan**, **Workspace**, dan **Monitor & Setelan**) tanpa memenuhi layar dengan kontrol teknis.
 - **Mode Developer:** Mengaktifkan tombol **Developer Toolbox** dengan tata letak sidebar *split-vertical* (daftar *Tool* di atas dan konfigurasi dinamis di bawah) serta membuka akses **`F12` DevTools**.
+- **Diagnostik Web (`Ctrl+Shift+Y`):** Lihat DNS, TCP/TLS, TTFB, waktu transfer, DOM serta paint saat memuat web. Terapkan preset 4G, 3G, atau Offline ke panel utama tab untuk menguji pengalaman pengguna, lalu pilih Normal untuk reset. Pengukuran membaca navigasi yang sudah terjadi dan tetap lokal. [Panduan pengujian web](docs/USER_GUIDE.md#developer-tools)
 - **Dual-View Responsive QA:** Menampilkan viewport Desktop (skala proporsional) dan Mobile (`360 px` / `390 px` / `430 px`) berdampingan dalam satu sesi login, lengkap dengan preset perangkat, *Mobile UA*, *Sync Scroll*, *Sync Input*, dan *Sync Click*.
 - **Mobile Sim (Complete Mobile Simulation):** Uji 1 perangkat mobile penuh di area browser dengan panel kontrol langsung di samping frame (`iPhone SE` / `15 Pro` / `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, dan ukuran `Custom`), rotasi **Portrait/Landscape**, **User-Agent & Client Hints**, sentuhan mouse-to-touch, skema warna **Dark/Light**, simulasi **Virtual Keyboard**, skala zoom, serta **spoofing koordinat GPS** (`Latitude`, `Longitude`, preset kota, dan pengacakan radius `1`/`5`/`10`/`15 km`).
 
@@ -119,6 +120,8 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 | Pintasan | Fungsi |
 | --- | --- |
 | `Ctrl + T` | Buka tab baru sesuai role tab aktif |
+| `Ctrl + Shift + T` | Buka kembali tab web reguler yang terakhir ditutup |
+| `Ctrl + Shift + A` | Cari tab terbuka berdasarkan judul, URL, atau nama profil |
 | `Ctrl + Shift + N` | Buka tab Ephemeral (anonim terisolasi) |
 | `Ctrl + N` | Buka jendela Browserin baru |
 | `Ctrl + W` | Tutup tab aktif |
@@ -168,7 +171,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.9" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.1.0" packaging/windows/browserin.iss
 ```
 
 </details>

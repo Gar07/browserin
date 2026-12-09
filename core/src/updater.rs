@@ -12,6 +12,8 @@ pub struct UpdateCheckResult {
     pub pub_date: Option<String>,
     pub download_url: Option<String>,
     pub asset_name: Option<String>,
+    pub release_url: Option<String>,
+    pub asset_sha256: Option<String>,
     pub error: Option<String>,
 }
 
@@ -47,11 +49,16 @@ pub fn is_newer_semver(current: &str, candidate: &str) -> bool {
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    digest: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     body: Option<String>,
     #[serde(default)]
@@ -141,6 +148,8 @@ pub fn evaluate_github_release_for_os(
                 pub_date: None,
                 download_url: None,
                 asset_name: None,
+                release_url: None,
+                asset_sha256: None,
                 error: Some(err.to_string()),
             };
         }
@@ -164,13 +173,231 @@ pub fn evaluate_github_release_for_os(
         pub_date: rel.published_at,
         download_url: preferred.map(|a| a.browser_download_url.clone()),
         asset_name: preferred.map(|a| a.name.clone()),
+        release_url: None,
+        asset_sha256: None,
         error: None,
+    }
+}
+
+pub fn evaluate_trusted_windows_release(
+    current_version: &str,
+    release_json: &str,
+    repository: &str,
+) -> Result<UpdateCheckResult, String> {
+    let release: GitHubRelease = serde_json::from_str(release_json).map_err(|e| e.to_string())?;
+    let current = semver::Version::parse(current_version).map_err(|e| e.to_string())?;
+    let latest = published_version(&release)
+        .filter(|version| version.pre.is_empty())
+        .ok_or("Expected a published stable release")?;
+    windows_update_from_release(current, Some((release, latest)), repository)
+}
+
+fn published_version(release: &GitHubRelease) -> Option<semver::Version> {
+    let version = semver::Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+    let is_prerelease = !version.pre.is_empty();
+    (!release.draft && version.build.is_empty() && release.prerelease == is_prerelease)
+        .then_some(version)
+}
+
+fn evaluate_preview_windows_release(
+    current_version: &str,
+    release_json: &str,
+    repository: &str,
+) -> Result<UpdateCheckResult, String> {
+    let current = semver::Version::parse(current_version).map_err(|e| e.to_string())?;
+    let releases: Vec<GitHubRelease> =
+        serde_json::from_str(release_json).map_err(|e| e.to_string())?;
+    let latest = releases
+        .into_iter()
+        .filter_map(|release| published_version(&release).map(|version| (release, version)))
+        .max_by(|left, right| left.1.cmp(&right.1));
+    windows_update_from_release(current, latest, repository)
+}
+
+fn windows_update_from_release(
+    current: semver::Version,
+    selected: Option<(GitHubRelease, semver::Version)>,
+    repository: &str,
+) -> Result<UpdateCheckResult, String> {
+    let mut result = UpdateCheckResult {
+        current_version: current.to_string(),
+        available: false,
+        latest_version: None,
+        release_notes: None,
+        pub_date: None,
+        download_url: None,
+        asset_name: None,
+        release_url: None,
+        asset_sha256: None,
+        error: None,
+    };
+    let Some((release, latest)) = selected else {
+        return Ok(result);
+    };
+    result.latest_version = Some(latest.to_string());
+    result.release_notes = release.body;
+    result.pub_date = release.published_at;
+    if latest <= current {
+        return Ok(result);
+    }
+
+    let asset = [
+        "Browserin-win-x64-setup.exe",
+        "Browserin-win-x64.exe",
+        "Browserin-win-x64.zip",
+    ]
+    .into_iter()
+    .find_map(|name| release.assets.iter().find(|asset| asset.name == name))
+    .ok_or("The release has no matching Windows x64 asset")?;
+    let expected_url = format!(
+        "https://github.com/{repository}/releases/download/{}/{}",
+        release.tag_name, asset.name
+    );
+    if asset.browser_download_url != expected_url {
+        return Err("The release asset belongs to a different repository or version".into());
+    }
+    let digest = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("The release asset is missing a valid SHA-256 checksum")?;
+    result.release_url = Some(format!(
+        "https://github.com/{repository}/releases/tag/{}",
+        release.tag_name
+    ));
+    result.download_url = Some(expected_url);
+    result.asset_name = Some(asset.name.clone());
+    result.asset_sha256 = Some(digest.to_ascii_lowercase());
+    result.available = true;
+    Ok(result)
+}
+
+pub fn check_latest_windows_release(
+    current_version: &str,
+    repository: &str,
+) -> Result<UpdateCheckResult, String> {
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let current = semver::Version::parse(current_version).map_err(|e| e.to_string())?;
+    let preview = !current.pre.is_empty();
+    let path = if preview {
+        "releases?per_page=10"
+    } else {
+        "releases/latest"
+    };
+    let endpoint = format!("https://api.github.com/repos/{repository}/{path}");
+    let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
+    let response = ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .redirects(0)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .get(&endpoint)
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", &format!("Browserin/{current_version}"))
+        .call()
+        .map_err(|e| e.to_string())?;
+    if response.status() != 200 {
+        return Err(format!(
+            "Unexpected release service response ({})",
+            response.status()
+        ));
+    }
+    const MAX_METADATA: usize = 1024 * 1024;
+    let mut json = String::new();
+    response
+        .into_reader()
+        .take((MAX_METADATA + 1) as u64)
+        .read_to_string(&mut json)
+        .map_err(|e| e.to_string())?;
+    if json.len() > MAX_METADATA {
+        return Err("Release metadata exceeds the size limit".into());
+    }
+    if preview {
+        evaluate_preview_windows_release(current_version, &json, repository)
+    } else {
+        evaluate_trusted_windows_release(current_version, &json, repository)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_repository_version_and_digest_before_offering_windows_update() {
+        let repo = "Gar07/browserin";
+        let digest = "ab".repeat(32);
+        let json = serde_json::json!({
+            "tag_name": "v1.1.0",
+            "assets": [{
+                "name": "Browserin-win-x64-setup.exe",
+                "browser_download_url": "https://github.com/Gar07/browserin/releases/download/v1.1.0/Browserin-win-x64-setup.exe",
+                "digest": format!("sha256:{digest}"),
+            }],
+        }).to_string();
+        let release = evaluate_trusted_windows_release("1.1.0-rc.1", &json, repo).unwrap();
+        assert!(release.available);
+        assert_eq!(release.asset_sha256.as_deref(), Some(digest.as_str()));
+        assert_eq!(
+            release.release_url.as_deref(),
+            Some("https://github.com/Gar07/browserin/releases/tag/v1.1.0")
+        );
+        assert!(
+            !evaluate_trusted_windows_release("1.2.0", &json, repo)
+                .unwrap()
+                .available
+        );
+        assert!(evaluate_trusted_windows_release("1.0.9", &json, "insansimple/browserin").is_err());
+        assert!(evaluate_trusted_windows_release(
+            "1.0.9",
+            &json.replace(&digest, "unverified"),
+            repo
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn preview_selects_the_latest_published_candidate() {
+        let published = serde_json::json!({
+            "tag_name": "v1.1.0-rc.2",
+            "prerelease": true,
+            "assets": [{
+                "name": "Browserin-win-x64.zip",
+                "browser_download_url": "https://github.com/Gar07/browserin/releases/download/v1.1.0-rc.2/Browserin-win-x64.zip",
+                "digest": format!("sha256:{}", "ab".repeat(32)),
+            }]
+        });
+        let releases = serde_json::json!([
+            { "tag_name": "v1.1.0-rc.3", "prerelease": true, "draft": true },
+            published,
+            { "tag_name": "v1.0.9" }
+        ]);
+        let update = evaluate_preview_windows_release(
+            "1.1.0-rc.1",
+            &releases.to_string(),
+            "Gar07/browserin",
+        )
+        .unwrap();
+        assert!(update.available);
+        assert_eq!(update.latest_version.as_deref(), Some("1.1.0-rc.2"));
+        assert!(
+            !evaluate_preview_windows_release("1.1.0-rc.1", "[]", "Gar07/browserin")
+                .unwrap()
+                .available
+        );
+    }
+
+    #[test]
+    #[ignore = "requires HTTPS access to the public GitHub Releases API"]
+    fn checks_live_windows_release_over_native_tls() {
+        let update = check_latest_windows_release("0.0.0", "insansimple/browserin").unwrap();
+        assert!(update.available);
+        assert!(update.asset_sha256.is_some());
+    }
 
     #[test]
     fn evaluates_github_release_and_rejects_downgrades() {
@@ -185,7 +412,10 @@ mod tests {
         let up = evaluate_github_release("2.1.0", json);
         assert!(up.available);
         assert_eq!(up.latest_version.as_deref(), Some("2.2.0"));
-        assert_eq!(up.asset_name.as_deref(), Some("Browserin-2.2.0-win-x64-setup.exe"));
+        assert_eq!(
+            up.asset_name.as_deref(),
+            Some("Browserin-2.2.0-win-x64-setup.exe")
+        );
 
         assert!(!evaluate_github_release("2.2.0", json).available);
         assert!(!evaluate_github_release("2.3.0", json).available);
@@ -199,11 +429,15 @@ mod tests {
             ]
         }"#;
         assert_eq!(
-            evaluate_github_release_for_os("2.1.0", multi, TargetOs::MacOs).asset_name.as_deref(),
+            evaluate_github_release_for_os("2.1.0", multi, TargetOs::MacOs)
+                .asset_name
+                .as_deref(),
             Some("Browserin-2.3.0-universal.dmg")
         );
         assert_eq!(
-            evaluate_github_release_for_os("2.1.0", multi, TargetOs::Linux).asset_name.as_deref(),
+            evaluate_github_release_for_os("2.1.0", multi, TargetOs::Linux)
+                .asset_name
+                .as_deref(),
             Some("Browserin-2.3.0-x86_64.AppImage")
         );
 
@@ -216,7 +450,9 @@ mod tests {
             ]
         }"#;
         assert_eq!(
-            evaluate_github_release_for_os("1.0.0", dual_win, TargetOs::Windows).asset_name.as_deref(),
+            evaluate_github_release_for_os("1.0.0", dual_win, TargetOs::Windows)
+                .asset_name
+                .as_deref(),
             Some("Browserin-win-x64-setup.exe")
         );
     }

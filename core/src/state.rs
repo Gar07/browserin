@@ -46,6 +46,15 @@ impl Default for Language {
     }
 }
 
+impl Language {
+    pub fn text<'a>(&self, id: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Self::Id => id,
+            Self::En => en,
+        }
+    }
+}
+
 /// Application operating mode separating daily multi-role browsing from developer/QA tooling.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +81,7 @@ pub enum DevToolId {
     DualView,
     MobileSimulator,
     DevTools,
+    WebDiagnostics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -84,7 +94,7 @@ pub struct DevToolDescriptor {
     pub has_config_space: bool,
 }
 
-pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 3] = [
+pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 4] = [
     DevToolDescriptor {
         id: DevToolId::DualView,
         title: "Dual-View",
@@ -104,6 +114,13 @@ pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 3] = [
         title: "DevTools",
         tab_label: "DevTools",
         summary: "Inspektor DOM, Console & Network tab aktif",
+        has_config_space: false,
+    },
+    DevToolDescriptor {
+        id: DevToolId::WebDiagnostics,
+        title: "Web Diagnostics",
+        tab_label: "Web Diagnostics",
+        summary: "Latency, TTFB, 4G, 3G & offline",
         has_config_space: false,
     },
 ];
@@ -245,7 +262,12 @@ impl TorrentPreferences {
 #[serde(rename_all = "camelCase")]
 pub struct AppPreferences {
     pub theme: ThemeMode,
+    #[serde(default)]
     pub language: Language,
+    #[serde(default)]
+    pub search_provider: crate::omnibox::SearchProvider,
+    #[serde(default)]
+    pub restore_session: bool,
     #[serde(default)]
     pub default_profile: Option<String>,
     #[serde(default)]
@@ -294,6 +316,8 @@ impl Default for AppPreferences {
         Self {
             theme: ThemeMode::default(),
             language: Language::default(),
+            search_provider: crate::omnibox::SearchProvider::default(),
+            restore_session: false,
             default_profile: None,
             group_downloads_by_profile: false,
             downloads_dir: None,
@@ -664,11 +688,8 @@ pub fn load_preferences(path: &PathBuf) -> AppPreferences {
 
 /// Persists preferences to disk.
 pub fn save_preferences(path: &PathBuf, prefs: &AppPreferences) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
+    crate::storage::write_atomic(path, &json).map_err(|e| e.to_string())
 }
 
 /// Extracts the first `http://` or `https://` URL argument passed on launch.
@@ -747,6 +768,8 @@ mod tests {
         let updated = AppPreferences {
             theme: ThemeMode::Light,
             language: Language::En,
+            search_provider: crate::omnibox::SearchProvider::Brave,
+            restore_session: true,
             default_profile: Some("admin".to_string()),
             group_downloads_by_profile: false,
             downloads_dir: Some("D:\\Downloads".to_string()),
@@ -934,6 +957,8 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.open_downloaded_media_in_tab);
+        assert_eq!(legacy.search_provider, crate::omnibox::SearchProvider::Google);
+        assert!(!legacy.restore_session);
     }
 
     #[test]

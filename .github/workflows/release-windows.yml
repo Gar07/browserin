@@ -1,67 +1,130 @@
-name: Release Windows (Native Rust + Direct2D)
+name: Release Windows
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: ['release/**']
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Optional release candidate number
+        required: false
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
-  build-windows:
-    permissions:
-      contents: write
+  package:
+    if: github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin'
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-
-      - name: Run full workspace test suite
-        run: cargo test --workspace
-
-      - name: Build Browserin Windows portable & installer artifacts
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Test and build the versioned Windows binary
+        shell: pwsh
+        env:
+          BROWSERIN_CANDIDATE: ${{ inputs.candidate }}
         run: |
-          cargo build --release -p browserin
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/browserin.exe dist/Browserin-win-x64.exe -Force
-          Compress-Archive -Path dist/Browserin-win-x64.exe -DestinationPath dist/Browserin-win-x64.zip -Force
-
-          $ver = (Select-String -Path 'desktop/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
-          if (-not $iscc -and (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
-            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          $manifest = Get-Content -LiteralPath 'desktop/Cargo.toml'
+          $versionLine = $manifest | Select-String '^version\s*=\s*"([^"]+)"$' | Select-Object -First 1
+          $baseVersion = $versionLine.Matches[0].Groups[1].Value
+          $version = $baseVersion
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch ('^v' + [regex]::Escape($baseVersion) + '(-rc\.[1-9][0-9]*)?$')) {
+              throw "Tag must match the Cargo package version or a release candidate."
+            }
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } elseif ($env:BROWSERIN_CANDIDATE) {
+            if ($env:BROWSERIN_CANDIDATE -cnotmatch '^[1-9][0-9]*$') { throw 'Candidate must be a positive number' }
+            $version = "$baseVersion-rc.$env:BROWSERIN_CANDIDATE"
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $version = "$baseVersion-rc.1"
           }
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          $env:BROWSERIN_BUILD_VERSION = $version
+          $features = @()
+          if ($env:GITHUB_REPOSITORY -eq 'Gar07/browserin') {
+            $features = @('--features', 'browserin/gar07-preview')
           }
-          & $iscc "/DAppVersion=$ver" packaging/windows/browserin.iss
+          cargo +stable test --workspace --locked @features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --release -p browserin --locked @features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "BROWSERIN_BUILD_VERSION=$version" >> $env:GITHUB_ENV
 
-      - name: Upload Windows build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Package portable and per-user installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath target/release/browserin.exe -Destination dist/Browserin-win-x64.exe
+          Compress-Archive -LiteralPath dist/Browserin-win-x64.exe,core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt -DestinationPath dist/Browserin-win-x64.zip -CompressionLevel Optimal -Force
+          $bytes = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).Length
+          if ($bytes -gt 10000000) { Write-Warning "Raw executable exceeds the 10 MB target ($bytes bytes)." }
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $installerArgs = @("/DAppVersion=$env:BROWSERIN_BUILD_VERSION")
+          if ($env:GITHUB_REPOSITORY -eq 'Gar07/browserin') { $installerArgs += '/DForkPreview=1' }
+          & $iscc @installerArgs packaging/windows/browserin.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -LiteralPath dist -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii -LiteralPath dist/SHA256SUMS.txt
+
+      - name: Smoke test installer lifecycle
+        shell: pwsh
+        run: |
+          $installer = (Resolve-Path -LiteralPath dist/Browserin-win-x64-setup.exe).Path
+          $installDir = Join-Path $env:RUNNER_TEMP 'browserin-install-smoke'
+          $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $installDir))
+          foreach ($language in @('indonesian', 'english')) {
+            $operation = Start-Process -FilePath $installer -ArgumentList ($installArgs + "/LANG=$language") -PassThru -Wait -WindowStyle Hidden
+            if ($operation.ExitCode -ne 0) { throw "Installer failed ($language): $($operation.ExitCode)" }
+            $installed = Join-Path $installDir 'browserin.exe'
+            if (!(Test-Path -LiteralPath $installed)) { throw 'Browserin executable was not installed' }
+            $expected = (Get-FileHash -LiteralPath dist/Browserin-win-x64.exe).Hash
+            if ((Get-FileHash -LiteralPath $installed).Hash -ne $expected) { throw 'Installer binary differs from the tested portable binary' }
+          }
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          $operation = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait -WindowStyle Hidden
+          if ($operation.ExitCode -ne 0 -or (Test-Path -LiteralPath $installed)) {
+            throw "Uninstall failed: $($operation.ExitCode)"
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Browserin-win-x64-artifacts
-          path: |
-            dist/Browserin-win-x64-setup.exe
-            dist/Browserin-win-x64.exe
-            dist/Browserin-win-x64.zip
+          path: dist/
+          if-no-files-found: error
 
-      - name: Create GitHub Draft Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Browserin-win-x64-artifacts
+          path: dist
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS.txt
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
+          prerelease: ${{ contains(github.ref_name, '-rc.') }}
+          generate_release_notes: true
           files: |
             dist/Browserin-win-x64-setup.exe
             dist/Browserin-win-x64.exe
             dist/Browserin-win-x64.zip
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true

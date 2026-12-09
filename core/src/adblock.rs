@@ -1,7 +1,7 @@
 //! Cross-OS built-in Ad Blocker & Cosmetic Filter engine (`adblock-rust`).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub const BUNDLED_FILTER_LIST: &str = include_str!("../assets/adblock_filters.txt");
+const EASYPRIVACY_NETWORK: [&str; 3] = [
+    include_str!("../assets/easyprivacy/easyprivacy_trackingservers_thirdparty.txt"),
+    include_str!("../assets/easyprivacy/easyprivacy_allowlist.txt"),
+    include_str!("../assets/easyprivacy/easyprivacy_allowlist_international.txt"),
+];
 const CACHE_MAGIC: &[u8; 8] = b"BRADB001";
 
 const COMMON_AD_CLASSES: [&str; 12] = [
@@ -38,7 +43,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Protection aggressiveness for popup / cross-origin new-tab interception.
+/// Protection aggressiveness for tracker requests and popup interception.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AdblockLevel {
@@ -99,18 +104,18 @@ pub struct AdblockTabStats {
     pub whitelisted: bool,
 }
 
-fn bundled_filter_fingerprint() -> u64 {
+fn bundled_filter_fingerprint(extra: &[&str]) -> u64 {
     // Stable FNV-1a 64-bit hash to invalidate stale `.dat` cache if bundled rules change.
     let mut hash: u64 = 0xcbf29ce484222325;
-    for b in BUNDLED_FILTER_LIST.as_bytes() {
-        hash ^= u64::from(*b);
+    for b in std::iter::once(BUNDLED_FILTER_LIST).chain(extra.iter().copied()).flat_map(str::bytes) {
+        hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
 }
 
-fn build_engine_from_bundled(cache_path: Option<&PathBuf>) -> Engine {
-    let fp = bundled_filter_fingerprint().to_le_bytes();
+fn build_engine_from_bundled(cache_path: Option<&Path>, extra: &[&str]) -> Engine {
+    let fp = bundled_filter_fingerprint(extra).to_le_bytes();
     if let Some(cp) = cache_path {
         if let Ok(bytes) = std::fs::read(cp) {
             if bytes.len() > 16 && &bytes[..8] == CACHE_MAGIC && &bytes[8..16] == fp {
@@ -124,6 +129,9 @@ fn build_engine_from_bundled(cache_path: Option<&PathBuf>) -> Engine {
 
     let mut set = FilterSet::new(false);
     set.add_filter_list(BUNDLED_FILTER_LIST.to_string(), ParseOptions::default());
+    for rules in extra {
+        set.add_filter_list((*rules).to_owned(), ParseOptions::default());
+    }
     let engine = Engine::new_with_filter_set(set);
 
     if let Some(cp) = cache_path {
@@ -135,7 +143,7 @@ fn build_engine_from_bundled(cache_path: Option<&PathBuf>) -> Engine {
         blob.extend_from_slice(CACHE_MAGIC);
         blob.extend_from_slice(&fp);
         blob.extend_from_slice(&serialized);
-        let _ = std::fs::write(cp, blob);
+        let _ = crate::storage::write_atomic(cp, &blob);
     }
     engine
 }
@@ -328,6 +336,7 @@ fn has_ad_redirect_signature(url: &str) -> bool {
 pub struct AdblockManager {
     cache_path: Option<PathBuf>,
     engine: Arc<OnceLock<Engine>>,
+    aggressive_network: OnceLock<Engine>,
     tab_stats: Mutex<HashMap<String, AdblockTabStats>>,
     last_popup_ms: Mutex<HashMap<String, u64>>,
     link_intents: Mutex<HashMap<String, Vec<(String, u64)>>>,
@@ -341,11 +350,12 @@ impl AdblockManager {
         let bg_engine = Arc::clone(&engine);
         let bg_cache = cache_path.clone();
         std::thread::spawn(move || {
-            let _ = bg_engine.get_or_init(|| build_engine_from_bundled(bg_cache.as_ref()));
+            let _ = bg_engine.get_or_init(|| build_engine_from_bundled(bg_cache.as_deref(), &[]));
         });
         Self {
             cache_path,
             engine,
+            aggressive_network: OnceLock::new(),
             tab_stats: Mutex::new(HashMap::new()),
             last_popup_ms: Mutex::new(HashMap::new()),
             link_intents: Mutex::new(HashMap::new()),
@@ -356,7 +366,17 @@ impl AdblockManager {
 
     fn engine(&self) -> &Engine {
         self.engine
-            .get_or_init(|| build_engine_from_bundled(self.cache_path.as_ref()))
+            .get_or_init(|| build_engine_from_bundled(self.cache_path.as_deref(), &[]))
+    }
+
+    fn network_engine(&self, level: AdblockLevel) -> &Engine {
+        match level {
+            AdblockLevel::Standard => self.engine(),
+            AdblockLevel::Aggressive => self.aggressive_network.get_or_init(|| {
+                let cache = self.cache_path.as_ref().map(|path| path.with_extension("aggressive.dat"));
+                build_engine_from_bundled(cache.as_deref(), &EASYPRIVACY_NETWORK)
+            }),
+        }
     }
 
     pub fn set_tab_context(&self, tab_id: &str, url: &str, prefs: &AdblockPreferences) {
@@ -539,7 +559,7 @@ impl AdblockManager {
         let Ok(req) = Request::new(request_url, effective_src, resource_type, "GET") else {
             return AdblockCheckResult::allowed();
         };
-        let res = self.engine().check_network_request(&req);
+        let res = self.network_engine(prefs.level).check_network_request(&req);
         if res.should_block() {
             self.record_block_hit(tab_id, &page_host);
             AdblockCheckResult {
@@ -1045,36 +1065,41 @@ mod tests {
     }
 
     #[test]
+    fn easyprivacy_tracks_only_third_parties_in_aggressive_mode_and_uses_exceptions() {
+        let mgr = AdblockManager::new(None);
+        let mut prefs = AdblockPreferences::default();
+        let tracker = "https://blueconic.net/bostonglobemedia.js";
+        let blocks = |prefs: &AdblockPreferences, source: &str, kind: &str| {
+            mgr.should_block_request(prefs, "t", tracker, source, kind).blocked
+        };
+        assert!(blocks(&prefs, "https://example.org", "script"));
+        assert!(!blocks(&prefs, "https://bostonglobe.com", "script"));
+        assert!(!blocks(&prefs, "https://www.blueconic.net", "script"));
+        assert!(!blocks(&prefs, "http://localhost:8000", "script"));
+        assert!(!blocks(&prefs, "https://example.org", "document"));
+        prefs.whitelist.push("example.org".into());
+        assert!(!blocks(&prefs, "https://example.org", "script"));
+        prefs.whitelist.clear();
+        prefs.level = AdblockLevel::Standard;
+        assert!(!blocks(&prefs, "https://example.org", "script"));
+    }
+
+    #[test]
     fn saves_and_reloads_serialized_engine_cache() {
         let dir = std::env::temp_dir().join(format!("browserin_adblock_{}", uuid::Uuid::new_v4().simple()));
         let cache = dir.join("adblock.dat");
-        {
-            let m1 = AdblockManager::new(Some(cache.clone()));
-            let prefs = AdblockPreferences::default();
-            assert!(
-                m1.should_block_request(
-                    &prefs,
-                    "t1",
-                    "https://doubleclick.net/ad.js",
-                    "https://example.com/",
-                    "script"
-                )
-                .blocked
-            );
-        }
-        assert!(cache.exists());
-        let m2 = AdblockManager::new(Some(cache));
-        let prefs = AdblockPreferences::default();
-        assert!(
-            m2.should_block_request(
-                &prefs,
-                "t2",
-                "https://doubleclick.net/ad.js",
-                "https://example.com/",
-                "script"
-            )
-            .blocked
-        );
+        let req = Request::new(
+            "https://10xlaunch.ai/pixel", "https://example.org/", "image", "GET",
+        ).unwrap();
+        let standard = build_engine_from_bundled(Some(&cache), &[]);
+        assert!(!standard.check_network_request(&req).should_block());
+        let old = std::fs::read(&cache).unwrap();
+        let aggressive = build_engine_from_bundled(Some(&cache), &EASYPRIVACY_NETWORK);
+        assert!(aggressive.check_network_request(&req).should_block());
+        let new = std::fs::read(&cache).unwrap();
+        assert_ne!(&old[8..16], &new[8..16]);
+        let reloaded = build_engine_from_bundled(Some(&cache), &EASYPRIVACY_NETWORK);
+        assert!(reloaded.check_network_request(&req).should_block());
         let _ = std::fs::remove_dir_all(dir);
     }
 
