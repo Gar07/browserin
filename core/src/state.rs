@@ -902,15 +902,23 @@ mod tests {
         let no_url = vec!["C:\\RoleTab\\roletab.exe".to_string(), "not-a-url".to_string()];
         assert_eq!(extract_cli_url(&no_url), None);
 
-        let html_args = vec![
-            "C:\\Program Files\\Browserin\\browserin.exe".to_string(),
-            "--flag".to_string(),
-            "C:\\Users\\QA\\Documents\\report test.html".to_string(),
-        ];
-        assert_eq!(
-            extract_cli_launch_target(&html_args),
-            Some("file:///C:/Users/QA/Documents/report%20test.html".to_string())
-        );
+        let (data_dir, file_prefix) = if cfg!(windows) {
+            (r"C:\Users\QA\Documents", "file:///C:/Users/QA/Documents")
+        } else {
+            ("/home/qa", "file:///home/qa")
+        };
+        for (name, encoded) in [
+            ("report test.html", "report%20test.html"),
+            ("Dokumen Uji.pdf", "Dokumen%20Uji.pdf"),
+            ("clip.mp4", "clip.mp4"),
+        ] {
+            let path = PathBuf::from(data_dir).join(name);
+            let args = vec!["browserin".into(), "--flag".into(), path.display().to_string()];
+            assert_eq!(
+                extract_cli_launch_target(&args),
+                Some(format!("{file_prefix}/{encoded}"))
+            );
+        }
 
         let blocked_args = vec![
             "browserin.exe".to_string(),
@@ -919,24 +927,6 @@ mod tests {
             "C:\\Users\\QA\\run.ps1".to_string(),
         ];
         assert_eq!(extract_cli_launch_target(&blocked_args), None);
-
-        let pdf_args = vec![
-            "browserin.exe".to_string(),
-            "C:\\Users\\QA\\Documents\\Dokumen Uji.pdf".to_string(),
-        ];
-        assert_eq!(
-            extract_cli_launch_target(&pdf_args),
-            Some("file:///C:/Users/QA/Documents/Dokumen%20Uji.pdf".to_string())
-        );
-
-        let vid_args = vec![
-            "browserin.exe".to_string(),
-            "C:\\Videos\\clip.mp4".to_string(),
-        ];
-        assert_eq!(
-            extract_cli_launch_target(&vid_args),
-            Some("file:///C:/Videos/clip.mp4".to_string())
-        );
 
         // Backward compatibility for legacy preferences JSON without openDownloadedMediaInTab
         let legacy: AppPreferences = serde_json::from_str(

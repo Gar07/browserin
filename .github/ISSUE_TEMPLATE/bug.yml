@@ -1,0 +1,17 @@
+name: Bug report
+description: Report a reproducible app issue.
+title: "[Bug] "
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: Browserin version, OS, and WebView version
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce, expected behavior, and actual behavior
+      description: Use a disposable profile and remove personal data from logs or screenshots.
+    validations:
+      required: true

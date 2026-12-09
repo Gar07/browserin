@@ -211,11 +211,21 @@ mod tests {
             "https://www.google.com/search?q=rust"
         );
         assert!(normalize_address_input("   ").is_err());
-        assert_eq!(
-            normalize_address_input(r#""C:\Users\QA\Documents\manual.pdf""#).unwrap().as_str(),
-            "file:///C:/Users/QA/Documents/manual.pdf"
-        );
-        assert!(normalize_address_input(r"C:\Tools\setup.exe").is_err());
+        let (document, expected, executable) = if cfg!(windows) {
+            (
+                r#""C:\Users\QA\Documents\manual.pdf""#,
+                "file:///C:/Users/QA/Documents/manual.pdf",
+                r"C:\Tools\setup.exe",
+            )
+        } else {
+            (
+                r#""/home/qa/manual.pdf""#,
+                "file:///home/qa/manual.pdf",
+                "/home/qa/setup.exe",
+            )
+        };
+        assert_eq!(normalize_address_input(document).unwrap().as_str(), expected);
+        assert!(normalize_address_input(executable).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 roletab_core = { path = "../core" }
-serde_json = "1"
+serde_json = "1.0.157"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 webview2-com = "0.39"

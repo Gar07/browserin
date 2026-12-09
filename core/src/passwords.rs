@@ -684,6 +684,7 @@ mod tests {
         assert!(normalize_manual_password_origin("bad host").is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn dpapi_roundtrip_and_tamper_rejection() {
         let plain = b"{\"secret\":\"s3cr3t-pass!\"}";
@@ -694,6 +695,7 @@ mod tests {
         assert!(dpapi_unprotect(b"not-valid-dpapi").is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn vault_isolates_profiles_encrypts_disk_and_manages_never_origins() {
         let base = std::env::temp_dir().join(format!("roletab_vault_{}", Uuid::new_v4().simple()));
@@ -788,16 +790,22 @@ mod tests {
             should_prompt_password_save(&mgr, true, false, "p1", "https://a.test/login", "u", "p"),
             Some("https://a.test".into())
         );
-        mgr.upsert_credential("p1", "https://a.test", "u", "p", 1).unwrap();
-        assert_eq!(
-            should_prompt_password_save(&mgr, true, false, "p1", "https://a.test/login", "u", "p"),
-            None
-        );
+        let saved = mgr.upsert_credential("p1", "https://a.test", "u", "p", 1);
+        #[cfg(not(windows))]
+        assert!(saved.is_err());
+        #[cfg(windows)]
+        {
+            saved.unwrap();
+            assert_eq!(
+                should_prompt_password_save(&mgr, true, false, "p1", "https://a.test/login", "u", "p"),
+                None
+            );
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn aead_v2_rejects_tamper_and_upgrades_legacy_v1_dpapi_vault() {
+    fn aead_v2_rejects_tamper() {
         let key = VaultKeyGuard([7_u8; 32]);
         let plain = b"{\"entries\":[],\"neverOrigins\":[]}";
         let mut blob = encrypt_vault_v2(&key, plain).unwrap();
@@ -808,7 +816,11 @@ mod tests {
         let last = blob.len() - 1;
         blob[last] ^= 0x01;
         assert!(decrypt_vault_v2(&key, &blob).is_err());
+    }
 
+    #[cfg(windows)]
+    #[test]
+    fn upgrades_legacy_v1_dpapi_vault() {
         // Legacy v1 DPAPI vault file auto-upgrades to BRV2 on first load.
         let base = std::env::temp_dir().join(format!("roletab_v1_upg_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&base).unwrap();

@@ -6,6 +6,8 @@
 
 **Satu jendela browser, banyak identitas role secara bersamaan tanpa bentrok sesi.**
 
+[English](README.en.md) · [Panduan pengguna](docs/USER_GUIDE.md) · [Dukungan platform](docs/PLATFORMS.md) · [Kontribusi](CONTRIBUTING.md)
+
 <a href="https://github.com/insansimple/browserin/releases/latest"><img src="https://badgen.net/github/release/insansimple/browserin?icon=github&label=Releases&color=0f766e&scale=1.15" alt="Halaman Releases" /></a>
 &nbsp;
 <a href="https://github.com/insansimple/browserin/releases"><img src="https://badgen.net/github/assets-dl/insansimple/browserin/total?icon=github&label=Downloads&color=0369a1&scale=1.15" alt="Total Downloads" /></a>
