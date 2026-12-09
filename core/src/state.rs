@@ -81,6 +81,7 @@ pub enum DevToolId {
     DualView,
     MobileSimulator,
     DevTools,
+    WebDiagnostics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -93,7 +94,7 @@ pub struct DevToolDescriptor {
     pub has_config_space: bool,
 }
 
-pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 3] = [
+pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 4] = [
     DevToolDescriptor {
         id: DevToolId::DualView,
         title: "Dual-View",
@@ -113,6 +114,13 @@ pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 3] = [
         title: "DevTools",
         tab_label: "DevTools",
         summary: "Inspektor DOM, Console & Network tab aktif",
+        has_config_space: false,
+    },
+    DevToolDescriptor {
+        id: DevToolId::WebDiagnostics,
+        title: "Web Diagnostics",
+        tab_label: "Web Diagnostics",
+        summary: "Latency, TTFB, 4G, 3G & offline",
         has_config_space: false,
     },
 ];

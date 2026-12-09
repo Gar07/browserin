@@ -6,6 +6,7 @@ mod app_window;
 mod audio;
 mod d2d;
 mod default_browser;
+mod diagnostics;
 mod dialog;
 mod drawer;
 mod drawer_win;

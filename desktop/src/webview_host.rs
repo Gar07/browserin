@@ -56,7 +56,7 @@ use webview2_com::{
     ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
     FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
@@ -169,6 +169,12 @@ pub const WM_APP_EVENT: u32 = WM_APP + 42;
 
 #[derive(Debug)]
 pub enum AppEvent {
+    WebTiming {
+        tab_id: String,
+        request: uuid::Uuid,
+        timing: Option<crate::diagnostics::NavigationTiming>,
+    },
+    NetworkSimulationFailed(crate::diagnostics::NetworkPreset),
     WebViewCreated {
         tab_id: String,
         pid: u32,
@@ -458,6 +464,7 @@ pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static 
         (0x54, false) => Some("new_tab"),
         (0x54, true) => Some("reopen_tab"),
         (0x41, true) => Some("search_tabs"),
+        (0x59, true) => Some("web_diagnostics"),
         (0x57, false) => Some("close_tab"),
         (0x4E, false) => Some("new_window"),
         (0x4E, true) => Some("new_ephemeral_tab"),
@@ -553,9 +560,102 @@ pub struct TabWebView {
     dev_hooks_installed: Rc<Cell<bool>>,
     adblock_script_id: Rc<RefCell<Option<String>>>,
     geo_override_active: Rc<Cell<bool>>,
+    network: Rc<Cell<NetworkSimulation>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NetworkSimulation {
+    applied: crate::diagnostics::NetworkPreset,
+    pending: bool,
+    reset_after_pending: bool,
 }
 
 impl TabWebView {
+    fn new(
+        controller: ICoreWebView2Controller, core: ICoreWebView2,
+        dev_hooks: bool, geo_override_active: Rc<Cell<bool>>,
+    ) -> Self {
+        Self {
+            controller,
+            core,
+            dev_hooks_installed: Rc::new(Cell::new(dev_hooks)),
+            adblock_script_id: Rc::new(RefCell::new(None)),
+            geo_override_active,
+            network: Rc::new(Cell::new(NetworkSimulation::default())),
+        }
+    }
+
+    pub fn sample_web_timing(
+        &self, hwnd: HWND, tx: &Sender<AppEvent>, tab_id: &str, request: uuid::Uuid,
+    ) {
+        let (reply, id) = (tx.clone(), tab_id.to_owned());
+        let callback = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
+            let timing = status.ok().and_then(|_| crate::diagnostics::NavigationTiming::parse(&result));
+            post_event(hwnd, &reply, AppEvent::WebTiming { tab_id: id, request, timing });
+            Ok(())
+        }));
+        let script = windows::core::HSTRING::from(crate::diagnostics::TIMING_SCRIPT);
+        if unsafe { self.core.ExecuteScript(&script, &callback) }.is_err() {
+            post_event(hwnd, tx, AppEvent::WebTiming { tab_id: tab_id.to_owned(), request, timing: None });
+        }
+    }
+
+    pub fn network_preset(&self) -> crate::diagnostics::NetworkPreset {
+        self.network.get().applied
+    }
+
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.network, &other.network)
+    }
+
+    pub fn set_network_preset(
+        &self, preset: crate::diagnostics::NetworkPreset, hwnd: HWND, tx: &Sender<AppEvent>,
+    ) {
+        use crate::diagnostics::NetworkPreset::Normal;
+        let mut state = self.network.get();
+        if state.pending {
+            if preset == Normal {
+                state.reset_after_pending = true;
+                self.network.set(state);
+            } else {
+                post_event(hwnd, tx, AppEvent::NetworkSimulationFailed(preset));
+            }
+            return;
+        }
+        if state.applied == preset {
+            return;
+        }
+        state.pending = true;
+        self.network.set(state);
+        let controller = self.clone();
+        let reply = tx.clone();
+        let callback = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+            let mut state = controller.network.get();
+            let reset = state.reset_after_pending;
+            state.pending = false;
+            state.reset_after_pending = false;
+            if status.is_ok() {
+                state.applied = preset;
+            } else {
+                post_event(hwnd, &reply, AppEvent::NetworkSimulationFailed(preset));
+            }
+            controller.network.set(state);
+            if reset {
+                controller.set_network_preset(Normal, hwnd, &reply);
+            }
+            Ok(())
+        }));
+        let params = windows::core::HSTRING::from(preset.cdp_params());
+        let result = unsafe {
+            self.core.CallDevToolsProtocolMethod(w!("Network.emulateNetworkConditions"), &params, Some(&callback))
+        };
+        if result.is_err() {
+            state.pending = false;
+            self.network.set(state);
+            post_event(hwnd, tx, AppEvent::NetworkSimulationFailed(preset));
+        }
+    }
+
     pub fn set_bounds(&self, rect: RECT, visible: bool) {
         unsafe {
             let _ = self.controller.SetBounds(rect);
@@ -1478,13 +1578,9 @@ fn create_controller_with_env(
         let geo_flag = Rc::new(Cell::new(
             params.mobile_sim.as_ref().is_some_and(|m| m.enabled && m.geo.is_overriding()),
         ));
-        let twv = TabWebView {
-            controller: controller.clone(),
-            core: core.clone(),
-            dev_hooks_installed: Rc::new(Cell::new(params.install_dev_hooks)),
-            adblock_script_id: Rc::new(RefCell::new(None)),
-            geo_override_active: geo_flag.clone(),
-        };
+        let twv = TabWebView::new(
+            controller.clone(), core.clone(), params.install_dev_hooks, geo_flag.clone(),
+        );
         twv.set_bounds(params.bounds, params.visible);
         if let Some((mw, mh, use_ua)) = params.mobile_emulation {
             twv.set_mobile_emulation(mw, mh, use_ua);
@@ -2786,6 +2882,10 @@ fn wire_events(
 }
 
 #[cfg(test)]
+#[path = "webview_host_runtime_tests.rs"]
+mod runtime_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{map_accelerator_key, same_web_document};
 
@@ -2808,5 +2908,7 @@ mod tests {
         assert_eq!(map_accelerator_key(0x42, true, true), Some("toggle_bookmarks_drawer"));
         assert_eq!(map_accelerator_key(0x54, true, true), Some("reopen_tab"));
         assert_eq!(map_accelerator_key(0x41, true, true), Some("search_tabs"));
+        assert_eq!(map_accelerator_key(0x59, true, true), Some("web_diagnostics"));
+        assert_eq!(map_accelerator_key(0x59, true, false), None);
     }
 }

@@ -3786,7 +3786,7 @@ pub fn paint_drawer(
                     let is_active = match tool.id {
                         DevToolId::DualView => data.dev_dual_view_active,
                         DevToolId::MobileSimulator => data.dev_mobile_sim_active,
-                        DevToolId::DevTools => false,
+                        DevToolId::DevTools | DevToolId::WebDiagnostics => false,
                     };
                     if tr.y + tr.h >= top_clip.y && tr.y <= top_clip_bottom {
                         let hovered = top_hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
@@ -3799,6 +3799,7 @@ pub fn paint_drawer(
                             DevToolId::DualView => IconKind::ResponsiveSplit,
                             DevToolId::MobileSimulator => IconKind::Smartphone,
                             DevToolId::DevTools => IconKind::Code,
+                            DevToolId::WebDiagnostics => IconKind::Toolbox,
                         };
                         let ico_col = if is_active { pal.accent } else { pal.text_main };
                         draw_icon(
@@ -3939,6 +3940,7 @@ pub fn paint_drawer(
                         DevToolId::DualView => "Dual-View",
                         DevToolId::MobileSimulator => "Mobile Sim",
                         DevToolId::DevTools => "DevTools",
+                        DevToolId::WebDiagnostics => "Web Diagnostics",
                     };
                     draw_text(
                         rt,

@@ -109,6 +109,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const WM_BROWSER_LOCK_CHANGED: u32 = WM_APP_EVENT + 20;
+const WM_BROWSER_MODE_CHANGED: u32 = WM_APP_EVENT + 21;
 const TIMER_SAVE_SESSION: usize = 71;
 const TIMER_CHECK_UPDATE: usize = 72;
 const TIMER_PROFILE_ACTIVITY: usize = 74;
@@ -1175,6 +1176,7 @@ pub struct BrowserWindow {
     download_query: String,
     dev_query: String,
     dev_active_config_tab: DevToolId,
+    pending_web_timing: Option<uuid::Uuid>,
     update_result: Option<UpdateCheckResult>,
     update_status: String,
     monitor_dns_profile_id: Option<String>,
@@ -1257,6 +1259,10 @@ enum PendingModal {
     InfoNotice {
         title: String,
         message: String,
+    },
+    WebDiagnostics {
+        tab_id: String,
+        timing: Option<crate::diagnostics::NavigationTiming>,
     },
     ConfirmSyncClick(String),
     ConfirmDefaultBrowserUnregister,
@@ -1485,6 +1491,7 @@ pub fn create_browser_window(
         download_query: String::new(),
         dev_query: String::new(),
         dev_active_config_tab: DevToolId::DualView,
+        pending_web_timing: None,
         update_result: None,
         update_status: "Siap memeriksa rilis terbaru".into(),
         monitor_dns_profile_id: None,
@@ -2261,17 +2268,26 @@ impl BrowserWindow {
     }
 
     fn set_app_mode(&mut self, next_mode: AppMode) {
-        let prev_mode = {
+        {
             let mut p = self.core.preferences.lock().unwrap();
-            let old = p.app_mode;
-            if old == next_mode {
+            if p.app_mode == next_mode {
                 return;
             }
             p.app_mode = next_mode;
             let _ = save_preferences(&self.core.prefs_path, &p);
-            old
-        };
-        if prev_mode == AppMode::Developer && next_mode == AppMode::Casual {
+        }
+        self.apply_app_mode(next_mode);
+        for window in open_windows().into_iter().filter(|w| w.hwnd != self.hwnd) {
+            unsafe {
+                let developer = usize::from(next_mode == AppMode::Developer);
+                let _ = PostMessageW(Some(window.hwnd), WM_BROWSER_MODE_CHANGED, WPARAM(developer), LPARAM(0));
+            }
+        }
+    }
+
+    fn apply_app_mode(&mut self, next_mode: AppMode) {
+        if next_mode == AppMode::Casual {
+            self.pending_web_timing = None;
             let mut restored_desktops = Vec::new();
             let mut close_mobile_keys = Vec::new();
             let mut clear_sim_ids = Vec::new();
@@ -2295,6 +2311,9 @@ impl BrowserWindow {
                     if let Some(mc) = ctrls.remove(&mkey) {
                         mc.close();
                     }
+                }
+                for view in ctrls.values() {
+                    view.set_network_preset(crate::diagnostics::NetworkPreset::Normal, self.hwnd, &self.tx);
                 }
                 for (did, z) in restored_desktops {
                     if let Some(dc) = ctrls.get(&did) {
@@ -2323,6 +2342,30 @@ impl BrowserWindow {
         self.layout_children();
         self.sync_drawer(false);
         self.repaint();
+    }
+
+    fn open_web_diagnostics(&mut self) {
+        if !self.is_dev_mode() || self.core.lock.is_locked() {
+            return;
+        }
+        let Some(tab) = self.active_tab() else { return; };
+        let tab_id = tab.entry.id.clone();
+        if !self.controllers.borrow().contains_key(&tab_id) {
+            return;
+        }
+        let url = url::Url::parse(&tab.entry.url).ok();
+        let can_sample = !tab.entry.is_loading
+            && !tab.entry.has_cert_warning
+            && tab.entry.crash_kind.is_none()
+            && url.is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+        self.pending_web_timing = None;
+        if !can_sample {
+            self.pending_modal = Some(PendingModal::WebDiagnostics { tab_id, timing: None });
+        } else if let Some(view) = self.controllers.borrow().get(&tab_id) {
+            let request = uuid::Uuid::new_v4();
+            self.pending_web_timing = Some(request);
+            view.sample_web_timing(self.hwnd, &self.tx, &tab_id, request);
+        }
     }
 
     fn active_mobile_sim_layout(&self, t: &LocalTab) -> Option<MobileStageLayout> {
@@ -2465,6 +2508,7 @@ impl BrowserWindow {
     }
 
     fn activate_tab_by_id(&mut self, tab_id: &str) {
+        self.pending_web_timing = None;
         if self.tab_search {
             self.end_tab_search();
         }
@@ -6749,6 +6793,7 @@ impl BrowserWindow {
                     DevToolId::DevTools => {
                         self.handle_action(HitAction::DevTools);
                     }
+                    DevToolId::WebDiagnostics => self.open_web_diagnostics(),
                 }
             }
             DrawerAction::DevSelectConfigTab(tid) => {
@@ -6902,6 +6947,7 @@ impl BrowserWindow {
                 }
             }
             "search_tabs" => self.start_tab_search(),
+            "web_diagnostics" => self.open_web_diagnostics(),
             "close_tab" => {
                 if let Some(id) = self.active_tab_id.clone() {
                     self.close_tab_by_id(&id);
@@ -7000,6 +7046,9 @@ impl BrowserWindow {
                 AppEvent::NavStarting { tab_id } => {
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     if pane == PaneRole::Desktop {
+                        if self.active_tab_id.as_deref() == Some(base_id) {
+                            self.pending_web_timing = None;
+                        }
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
                             t.entry.is_loading = true;
                             t.entry.has_cert_warning = false;
@@ -7011,6 +7060,9 @@ impl BrowserWindow {
                 AppEvent::SourceChanged { tab_id, url, can_back, can_fwd } => {
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     let base_id = base_id.to_string();
+                    if pane == PaneRole::Desktop && self.active_tab_id.as_deref() == Some(base_id.as_str()) {
+                        self.pending_web_timing = None;
+                    }
                     let now_ms = unix_now_ms();
                     let mut sync_target: Option<(PaneRole, String)> = None;
                     if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
@@ -7052,6 +7104,32 @@ impl BrowserWindow {
                         }
                     }
                     self.repaint();
+                }
+                AppEvent::WebTiming { tab_id, request, timing } => {
+                    if self.pending_web_timing == Some(request) {
+                        self.pending_web_timing = None;
+                        if self.active_tab_id.as_deref() == Some(tab_id.as_str())
+                            && self.is_dev_mode()
+                            && !self.core.lock.is_locked()
+                            && self.pending_modal.is_none()
+                        {
+                            self.pending_modal = Some(PendingModal::WebDiagnostics { tab_id, timing });
+                        }
+                    }
+                }
+                AppEvent::NetworkSimulationFailed(preset) => {
+                    if !self.core.lock.is_locked() && self.pending_modal.is_none() {
+                        let lang = &self.core.preferences.lock().unwrap().language;
+                        let message = if preset == crate::diagnostics::NetworkPreset::Normal {
+                            lang.text("Reset jaringan gagal. Tutup tab ini untuk mengakhiri simulasi.", "Network reset failed. Close the tab to end simulation.")
+                        } else {
+                            lang.text("Simulasi jaringan belum diterapkan. Coba lagi setelah perintah sebelumnya selesai.", "Network simulation was not applied. Retry after any pending command finishes.")
+                        };
+                        self.pending_modal = Some(PendingModal::InfoNotice {
+                            title: lang.text("Simulasi jaringan", "Network simulation").into(),
+                            message: message.into(),
+                        });
+                    }
                 }
                 AppEvent::NavCompleted { tab_id, url, can_back, can_fwd, pid, success, cert_warning } => {
                     let (base_id, pane) = split_ctrl_key(&tab_id);
@@ -9597,6 +9675,39 @@ fn exec_pending_modal(bundle: &WindowBundle) {
         PendingModal::InfoNotice { title, message } => {
             let _ = show_confirm_modal(hwnd, factories, palette, &title, &message, "Tutup");
         }
+        PendingModal::WebDiagnostics { tab_id, timing } => {
+            let view = {
+                let bw = bundle.state.borrow();
+                if !bw.is_dev_mode() || bw.core.lock.is_locked()
+                    || bw.active_tab_id.as_deref() != Some(tab_id.as_str())
+                {
+                    return;
+                }
+                let view = bw.controllers.borrow().get(&tab_id).cloned();
+                view
+            };
+            if let Some(view) = view {
+                let language = core.preferences.lock().unwrap().language.clone();
+                match crate::diagnostics::show(hwnd, &language, timing.as_ref(), view.network_preset()) {
+                    Ok(Some(preset)) => {
+                        let bw = bundle.state.borrow();
+                        if bw.is_dev_mode()
+                            && !bw.core.lock.is_locked()
+                            && bw.active_tab_id.as_deref() == Some(tab_id.as_str())
+                            && bw.controllers.borrow().get(&tab_id).is_some_and(|current| current.same_instance(&view))
+                        {
+                            view.set_network_preset(preset, hwnd, &bw.tx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        let title = language.text("Diagnostik web", "Web diagnostics");
+                        let message = language.text("Dialog diagnostik gagal dibuka.", "The diagnostics dialog could not open.");
+                        let _ = show_confirm_modal(hwnd, factories, palette, title, message, "OK");
+                    }
+                }
+            }
+        }
         PendingModal::ConfirmSyncClick(tid) => {
             let warning_msg = concat!(
                 "Aktifkan Sync Click hanya saat menguji UI aman (tab, modal, drawer).\n\n",
@@ -10009,6 +10120,13 @@ unsafe extern "system" fn main_wnd_proc(
                 } else {
                     bw.unhide_unlocked_window();
                 }
+            }
+            LRESULT(0)
+        }
+        WM_BROWSER_MODE_CHANGED => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                let mode = if wparam.0 == 0 { AppMode::Casual } else { AppMode::Developer };
+                bw.apply_app_mode(mode);
             }
             LRESULT(0)
         }
