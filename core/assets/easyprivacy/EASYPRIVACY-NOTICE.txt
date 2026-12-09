@@ -1,0 +1,12 @@
+EasyPrivacy rules by The EasyList authors (https://easylist.to/).
+Distributed under Creative Commons Attribution-ShareAlike 3.0 Unported.
+License terms: https://creativecommons.org/licenses/by-sa/3.0/legalcode
+Upstream licensing: https://easylist.to/pages/licence.html
+Source: https://github.com/easylist/easylist/tree/2edc40e0c00b984cfef4424ebf2a4f2361f70f32/easyprivacy
+
+Browserin bundles these exact upstream files. The rules are unmodified.
+
+SHA-256                                                           File
+d7f032d2f0bc0b505c69a4559214113050769a037e3796ab8ac5a42fc6f8bee8  easyprivacy_trackingservers_thirdparty.txt
+a33be7837ff4a583a6df8f4393df232316f54087345973d5608e9c5adf06468c  easyprivacy_allowlist.txt
+c8132b02326b546e45ba0d6d1f81d39f47a0dd35467829478a8bd6d68fad53a8  easyprivacy_allowlist_international.txt

@@ -54,6 +54,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\target\release\browserin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\core\assets\easyprivacy\EASYPRIVACY-NOTICE.txt"; DestDir: "{app}"
 
 [Icons]
 Name: "{group}\{#BrowserinName}"; Filename: "{app}\browserin.exe"

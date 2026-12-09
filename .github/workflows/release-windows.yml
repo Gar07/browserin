@@ -57,7 +57,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath target/release/browserin.exe -Destination dist/Browserin-win-x64.exe
-          Compress-Archive -LiteralPath dist/Browserin-win-x64.exe -DestinationPath dist/Browserin-win-x64.zip -Force
+          Compress-Archive -LiteralPath dist/Browserin-win-x64.exe,core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt -DestinationPath dist/Browserin-win-x64.zip -CompressionLevel Optimal -Force
+          $bytes = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).Length
+          if ($bytes -gt 10000000) { Write-Warning "Raw executable exceeds the 10 MB target ($bytes bytes)." }
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) {
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
