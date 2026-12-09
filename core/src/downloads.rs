@@ -1889,9 +1889,9 @@ mod tests {
 
                             if is_head {
                                 let hdr = if is_fallback {
-                                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", d.len())
+                                    format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", d.len())
                                 } else {
-                                    format!("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"bundle.bin\"\r\n\r\n", d.len())
+                                    format!("HTTP/1.1 200 OK\r\nConnection: close\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"bundle.bin\"\r\n\r\n", d.len())
                                 };
                                 let _ = stream.write_all(hdr.as_bytes());
                                 return;
@@ -1904,7 +1904,7 @@ mod tests {
                                     let en = parts.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(d.len() - 1).min(d.len() - 1);
                                     let slice = &d[st..=en];
                                     let hdr = format!(
-                                        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {st}-{en}/{}\r\nContent-Length: {}\r\n\r\n",
+                                        "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {st}-{en}/{}\r\nContent-Length: {}\r\n\r\n",
                                         d.len(),
                                         slice.len()
                                     );
@@ -1920,7 +1920,7 @@ mod tests {
                                 }
                             }
 
-                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", d.len());
+                            let hdr = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", d.len());
                             let _ = stream.write_all(hdr.as_bytes());
                             let _ = stream.write_all(&d);
                         });
@@ -2023,7 +2023,7 @@ mod tests {
         }
         let list2 = mgr.list();
         assert_eq!(list2.len(), 2);
-        assert_eq!(list2[0].status, DownloadStatus::Completed);
+        assert_eq!(list2[0].status, DownloadStatus::Completed, "{:?}", list2[0].error);
         assert_eq!(fs::read(&list2[0].path).unwrap(), payload);
 
         // Ephemeral item MUST NOT appear in reloaded downloads.json

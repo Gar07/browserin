@@ -1056,9 +1056,8 @@ mod tests {
     #[test]
     fn write_profile_local_state_dns_preserves_existing_keys_and_updates_doh() {
         let base = std::env::temp_dir().join(format!("roletab_dns_{}", Uuid::new_v4().simple()));
-        let eb_dir = base.join("EBWebView");
-        std::fs::create_dir_all(&eb_dir).unwrap();
-        let ls_path = eb_dir.join("Local State");
+        let ls_path = webview_local_state_path(&base);
+        std::fs::create_dir_all(ls_path.parent().unwrap()).unwrap();
         std::fs::write(&ls_path, r#"{"network_time":{"abc":123}}"#).unwrap();
 
         write_profile_local_state_dns(&base, Some("https://cloudflare-dns.com/dns-query")).unwrap();

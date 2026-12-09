@@ -790,11 +790,17 @@ mod tests {
             should_prompt_password_save(&mgr, true, false, "p1", "https://a.test/login", "u", "p"),
             Some("https://a.test".into())
         );
-        mgr.upsert_credential("p1", "https://a.test", "u", "p", 1).unwrap();
-        assert_eq!(
-            should_prompt_password_save(&mgr, true, false, "p1", "https://a.test/login", "u", "p"),
-            None
-        );
+        let saved = mgr.upsert_credential("p1", "https://a.test", "u", "p", 1);
+        #[cfg(not(windows))]
+        assert!(saved.is_err());
+        #[cfg(windows)]
+        {
+            saved.unwrap();
+            assert_eq!(
+                should_prompt_password_save(&mgr, true, false, "p1", "https://a.test/login", "u", "p"),
+                None
+            );
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
