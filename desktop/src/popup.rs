@@ -429,7 +429,7 @@ impl PopupInner {
                     } else if hover == Some(idx) {
                         fill_rounded(&rt, r, 6.0, pal.hover_overlay);
                     }
-                    let (icon, icon_col) = if item.kind == "search" {
+                    let (icon, icon_col) = if item.kind == "search" || item.kind == "tab" {
                         (IconKind::Search, pal.text_muted)
                     } else if item.kind == "bookmark" {
                         (IconKind::StarFilled, pal.accent)
@@ -452,7 +452,7 @@ impl PopupInner {
                         item.title.clone()
                     };
                     let secondary = if item.kind == "search" {
-                        "Google / URL".to_string()
+                        String::new()
                     } else {
                         item.url.clone()
                     };

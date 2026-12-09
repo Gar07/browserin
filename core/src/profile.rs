@@ -353,11 +353,8 @@ pub fn load_profiles_store(path: &Path) -> Vec<ProfileRecord> {
 
 /// Persists `profiles.json` atomically-cleanly to disk.
 pub fn save_profiles_store(path: &Path, records: &[ProfileRecord]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(records).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(records).map_err(|e| e.to_string())?;
+    crate::storage::write_atomic(path, &json).map_err(|e| e.to_string())
 }
 
 /// Synchronizes `profiles.json` with real directories in `profiles_dir` (auto-importing any
@@ -602,7 +599,8 @@ pub fn find_profile_record(
     let records = sync_profiles_store(profiles_dir, profiles_store_path, legacy_names_path, None);
     records
         .iter()
-        .find(|r| r.id == id_or_name || r.name.eq_ignore_ascii_case(id_or_name))
+        .find(|r| r.id == id_or_name)
+        .or_else(|| records.iter().find(|r| r.name.eq_ignore_ascii_case(id_or_name)))
         .cloned()
 }
 

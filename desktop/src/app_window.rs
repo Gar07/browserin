@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,11 +29,13 @@ use roletab_core::mobile_sim::{
     compute_stage_layout, ColorSchemeMode, DevicePresetId, GeoPresetId, GeoRandomRadius,
     MobileOrientation, MobileSimConfig, MobileStageLayout, StageRect, UaPlatformMode, ZoomMode,
 };
-use roletab_core::omnibox::{build_suggestions_with_bookmarks, normalize_address_input, Suggestion};
+use roletab_core::omnibox::{
+    build_suggestions_with_bookmarks, normalize_address_input_with_provider, SearchProvider, Suggestion,
+};
 use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
 use roletab_core::profile::{
     build_profile_proxy_url, clear_closed_profile_disk_data, clear_profile_cache_dirs,
-    create_profile_record, delete_dir_with_retry, dir_size_bytes, find_profile_record,
+    create_profile_record, delete_dir_with_retry, dir_size_bytes, find_profile_record, load_profiles_store,
     profile_cache_size_bytes, profile_data_dir, remove_profile_record,
     resolve_profile_dns_template, set_default_profile_record, should_auto_clear_profile_cache,
     sync_profiles_store, touch_profile_last_used, update_profile_dns_record,
@@ -41,6 +43,7 @@ use roletab_core::profile::{
     EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
 };
 use roletab_core::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
+use roletab_core::session::{save_session, SessionTab, SessionWindow};
 use roletab_core::responsive::{
     compute_split_layout, DesktopTargetPreset, MobilePreset, PaneRole, ResponsiveSplitConfig,
     SplitLayout, SplitRect, UrlSyncGuard,
@@ -76,7 +79,9 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::Controls::{EM_SETSEL, MARGINS};
+use windows::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, MARGINS};
+use windows::Win32::UI::Accessibility::{IAccPropServices, CLSID_AccPropServices, PROPID_ACC_NAME};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
@@ -86,7 +91,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecute
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
-    IsIconic, IsZoomed, KillTimer, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    IsIconic, IsZoomed, KillTimer, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
     SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
     EN_CHANGE, ES_AUTOHSCROLL, ES_CENTER, ES_PASSWORD, GWLP_USERDATA, GWL_STYLE, HICON, HTCAPTION,
     HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO,
@@ -94,14 +99,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    CHILDID_SELF, OBJID_CLIENT, WM_SYSCOLORCHANGE, WM_SETFOCUS, WM_SETFONT, WM_SETTINGCHANGE,
+    WM_SIZE, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
     WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+const WM_BROWSER_LOCK_CHANGED: u32 = WM_APP_EVENT + 20;
+const TIMER_SAVE_SESSION: usize = 71;
+const TIMER_CHECK_UPDATE: usize = 72;
+const WM_QUERY_BROWSER_END_SESSION: u32 = 0x0011;
 static APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
 use crate::audio::apply_universal_audio;
@@ -132,9 +142,7 @@ use crate::drawer::{
 use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
 use crate::theme::{contrast_fg, d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
-use crate::updater_win::{
-    check_github_release_async, download_update_async, launch_downloaded_update,
-};
+use crate::updater_win::check_github_release_async;
 use crate::webview_host::{
     attach_webview_download_op, create_tab_webview, mobile_ctrl_key, post_event,
     read_process_memory_mb, spawn_fetch_torrent_with_cookies, split_ctrl_key, AppEvent,
@@ -199,6 +207,7 @@ enum PendingWinCmd {
     Minimize,
     ToggleMaximize,
     Close,
+    NewWindow,
 }
 
 #[derive(Clone, Copy)]
@@ -1042,6 +1051,66 @@ pub struct WindowBundle {
     pub state: Rc<RefCell<BrowserWindow>>,
 }
 
+thread_local! {
+    static BROWSER_WINDOWS: RefCell<Vec<Weak<WindowBundle>>> = const { RefCell::new(Vec::new()) };
+    static ENDING_SESSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn open_windows() -> Vec<Rc<WindowBundle>> {
+    BROWSER_WINDOWS.with(|all| all.borrow().iter().filter_map(Weak::upgrade).collect())
+}
+
+pub fn dispatch_external_url(url: String) {
+    let windows = open_windows();
+    let foreground = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if let Some(window) = windows.iter().find(|w| w.hwnd == foreground).or(windows.last()) {
+        unsafe {
+            let _ = ShowWindow(window.hwnd, SW_RESTORE);
+        }
+        if !url.is_empty() {
+            if let Ok(bw) = window.state.try_borrow() {
+                post_event(window.hwnd, &bw.tx, AppEvent::ExternalLaunchTarget(url));
+            }
+        }
+    }
+}
+
+fn notify_lock_changed(origin: HWND) {
+    for window in open_windows().into_iter().filter(|w| w.hwnd != origin) {
+        unsafe {
+            let _ = PostMessageW(Some(window.hwnd), WM_BROWSER_LOCK_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn persist_open_windows(exclude: Option<HWND>) {
+    let windows = open_windows();
+    let mut sessions = Vec::new();
+    let mut path = None;
+    for window in windows.iter().filter(|w| Some(w.hwnd) != exclude) {
+        let Ok(bw) = window.state.try_borrow() else {
+            // A nested modal can own this window temporarily.
+            unsafe { let _ = SetTimer(Some(window.hwnd), TIMER_SAVE_SESSION, 500, None); }
+            return;
+        };
+        if !bw.core.preferences.lock().unwrap().restore_session {
+            return;
+        }
+        path = Some(bw.core.prefs_path.with_file_name("session.json"));
+        let session = bw.pending_startup_session.clone().unwrap_or_else(|| {
+            SessionWindow::snapshot(bw.tabs.iter().map(|t| &t.entry), bw.active_tab_id.as_deref())
+        });
+        if !session.tabs.is_empty() {
+            sessions.push(session);
+        }
+    }
+    if let Some(path) = path {
+        if let Err(error) = save_session(&path, sessions) {
+            eprintln!("Unable to save browsing session: {error}");
+        }
+    }
+}
+
 pub struct BrowserWindow {
     hwnd: HWND,
     core: Arc<CoreContext>,
@@ -1057,6 +1126,7 @@ pub struct BrowserWindow {
     lock_edit: HWND,
     lock_error: Option<String>,
     pending_startup_tab: Option<(String, bool, Option<String>)>,
+    pending_startup_session: Option<SessionWindow>,
     pub tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
     env_cache: Rc<EnvCache>,
@@ -1067,6 +1137,7 @@ pub struct BrowserWindow {
 
     tabs: Vec<LocalTab>,
     active_tab_id: Option<String>,
+    closed_tabs: Vec<SessionTab>,
     downloads: Vec<DownloadEntry>,
     torrents: Vec<TorrentTaskEntry>,
     download_filter: DownloadFilter,
@@ -1085,6 +1156,8 @@ pub struct BrowserWindow {
     url_dirty: bool,
     suppress_edit: bool,
     typed_query: String,
+    tab_search: bool,
+    tab_search_targets: Vec<String>,
     suggestions: Vec<Suggestion>,
     suggest_sel: i32,
 
@@ -1102,7 +1175,6 @@ pub struct BrowserWindow {
     dev_active_config_tab: DevToolId,
     update_result: Option<UpdateCheckResult>,
     update_status: String,
-    update_percent: Option<u8>,
     monitor_dns_profile_id: Option<String>,
     revealed_password_id: Option<String>,
     pending_dns_profiles: HashSet<String>,
@@ -1225,6 +1297,7 @@ pub fn create_browser_window(
     init_profile_key: String,
     init_ephemeral: bool,
     init_url: Option<String>,
+    restored: Option<SessionWindow>,
 ) -> Rc<WindowBundle> {
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
     REG_MAIN.get_or_init(|| unsafe {
@@ -1267,11 +1340,12 @@ pub fn create_browser_window(
     let palette = palette_for(&prefs.theme, prefs.accent_color.as_deref());
     let (tx, rx) = mpsc::channel();
 
+    let app_name = HSTRING::from(crate::APP_NAME);
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
             w!("BrowserinMainWindow"),
-            w!("Browserin"),
+            &app_name,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
             100,
             60,
@@ -1364,6 +1438,7 @@ pub fn create_browser_window(
         lock_edit,
         lock_error: None,
         pending_startup_tab: None,
+        pending_startup_session: restored,
         tx,
         rx,
         env_cache: Rc::new(EnvCache::new()),
@@ -1373,6 +1448,7 @@ pub fn create_browser_window(
         menu_ctx: None,
         tabs: Vec::new(),
         active_tab_id: None,
+        closed_tabs: Vec::new(),
         downloads: initial_downloads,
         torrents: initial_torrents,
         download_filter: DownloadFilter::All,
@@ -1390,6 +1466,8 @@ pub fn create_browser_window(
         url_dirty: false,
         suppress_edit: false,
         typed_query: String::new(),
+        tab_search: false,
+        tab_search_targets: Vec::new(),
         suggestions: Vec::new(),
         suggest_sel: -1,
         find_open: false,
@@ -1406,7 +1484,6 @@ pub fn create_browser_window(
         dev_active_config_tab: DevToolId::DualView,
         update_result: None,
         update_status: "Siap memeriksa rilis terbaru".into(),
-        update_percent: None,
         monitor_dns_profile_id: None,
         revealed_password_id: None,
         pending_dns_profiles: HashSet::new(),
@@ -1429,6 +1506,7 @@ pub fn create_browser_window(
         edit_colors: std::cell::Cell::new((palette.omnibox_bg_ref, palette.text_main_ref, edit_brush)),
         state: win.clone(),
     });
+    BROWSER_WINDOWS.with(|all| all.borrow_mut().push(Rc::downgrade(&bundle)));
     let raw_ptr = Rc::into_raw(bundle.clone()) as isize;
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr);
@@ -1453,17 +1531,18 @@ pub fn create_browser_window(
 
     {
         let mut bw = win.borrow_mut();
+        bw.refresh_control_names();
         let notifier = bw.download_notifier();
         bw.core.torrents.set_notify(notifier);
         bw.enforce_cache_limit_now(true);
-        if bw.core.lock.is_locked() {
-            bw.pending_startup_tab = Some((init_profile_key, init_ephemeral, init_url));
-        } else {
-            bw.open_tab(init_profile_key, init_ephemeral, init_url.as_deref());
+        bw.pending_startup_tab = Some((init_profile_key, init_ephemeral, init_url));
+        if !bw.core.lock.is_locked() {
+            bw.open_startup_tabs();
         }
         bw.layout_children();
-        let tx_u = bw.tx.clone();
-        check_github_release_async(env!("CARGO_PKG_VERSION").to_string(), hwnd, tx_u);
+        if open_windows().len() == 1 {
+            unsafe { let _ = SetTimer(Some(hwnd), TIMER_CHECK_UPDATE, 4000, None); }
+        }
     }
 
     bundle
@@ -1497,7 +1576,76 @@ fn get_edit_text(ed: HWND) -> String {
 }
 
 impl BrowserWindow {
+    fn refresh_control_names(&self) {
+        let language = self.core.preferences.lock().unwrap().language.clone();
+        let address_name = if self.tab_search {
+            language.text("Cari tab terbuka", "Search open tabs")
+        } else {
+            language.text("Alamat dan pencarian", "Address and search")
+        };
+        unsafe {
+            if let Ok(properties) = CoCreateInstance::<_, IAccPropServices>(
+                &CLSID_AccPropServices,
+                None,
+                CLSCTX_INPROC_SERVER,
+            ) {
+                for (control, name) in [
+                    (self.url_edit, address_name),
+                    (self.find_edit, language.text("Cari di halaman", "Find in page")),
+                    (self.lock_edit, language.text("Kata sandi untuk membuka Browserin", "Browserin unlock password")),
+                ] {
+                    let name = HSTRING::from(name);
+                    let _ = properties.SetHwndPropStr(control, OBJID_CLIENT.0 as u32, CHILDID_SELF, PROPID_ACC_NAME, &name);
+                }
+            }
+        }
+    }
+
     pub fn open_tab(&mut self, profile_key: String, is_ephemeral: bool, target_url: Option<&str>) {
+        self.insert_tab(profile_key, is_ephemeral, target_url, true);
+    }
+
+    fn existing_profile(&self, id: &str) -> bool {
+        load_profiles_store(&self.core.profiles_store_path)
+            .iter()
+            .any(|profile| profile.id == id)
+    }
+
+    fn schedule_session_save(&self) {
+        if self.core.preferences.lock().unwrap().restore_session && !ENDING_SESSION.with(|end| end.get()) {
+            unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_SAVE_SESSION, 500, None); }
+        }
+    }
+
+    fn open_startup_tabs(&mut self) {
+        let Some((profile, ephemeral, url)) = self.pending_startup_tab.take() else {
+            return;
+        };
+        let mut session = self.pending_startup_session.take().unwrap_or_default();
+        let profiles = load_profiles_store(&self.core.profiles_store_path);
+        session.retain_profiles(|id| profiles.iter().any(|profile| profile.id == id));
+        if session.tabs.is_empty() {
+            self.open_tab(profile, ephemeral, url.as_deref());
+            return;
+        }
+        let active = session.active;
+        for tab in session.tabs {
+            self.insert_tab(tab.profile_id, false, Some(&tab.url), false);
+        }
+        let active_id = self.tabs[active].entry.id.clone();
+        self.activate_tab_by_id(&active_id);
+        if let Some(url) = url {
+            self.open_external_launch_target(&url);
+        }
+    }
+
+    fn insert_tab(
+        &mut self,
+        profile_key: String,
+        is_ephemeral: bool,
+        target_url: Option<&str>,
+        activate: bool,
+    ) {
         let tab_id = format!("tab-{}", uuid::Uuid::new_v4().simple());
         let (prof_id, display_name, color, data_dir, proxy_url, default_url) = if is_ephemeral {
             let dir = self.core.ephemeral_dir.join(&tab_id);
@@ -1541,12 +1689,15 @@ impl BrowserWindow {
                 .ok()
                 .flatten()
                 .map(|u| u.to_string());
-            touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
+            if activate {
+                touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
+            }
             (rec.id, rec.name, rec.color, dir.display().to_string(), proxy, rec.default_url)
         };
 
+        let provider = self.core.preferences.lock().unwrap().search_provider;
         let url = target_url
-            .and_then(|u| normalize_address_input(u).ok())
+            .and_then(|u| normalize_address_input_with_provider(u, provider).ok())
             .map(|u| u.to_string())
             .or(default_url)
             .unwrap_or_else(|| "about:blank".to_string());
@@ -1564,7 +1715,7 @@ impl BrowserWindow {
             profile_key: display_name.clone(),
             profile_color: color.clone(),
             is_ephemeral,
-            is_sleeping: false,
+            is_sleeping: !activate,
             is_pinned: false,
             is_playing_audio: false,
             browser_pid: None,
@@ -1593,6 +1744,9 @@ impl BrowserWindow {
             last_mobile_sim_sig: None,
             adblock_blocked: 0,
         });
+        if !activate {
+            return;
+        }
         if !is_ephemeral && self.monitor_dns_profile_id.is_none() {
             self.monitor_dns_profile_id = Some(prof_id.clone());
         }
@@ -2297,6 +2451,9 @@ impl BrowserWindow {
     }
 
     fn activate_tab_by_id(&mut self, tab_id: &str) {
+        if self.tab_search {
+            self.end_tab_search();
+        }
         if self
             .html_fullscreen_ctrl
             .as_deref()
@@ -2331,12 +2488,17 @@ impl BrowserWindow {
                         }
                     }
                 } else {
+                    if !t.entry.is_ephemeral && !self.env_cache.is_live(&t.data_dir) {
+                        let profile = t.entry.profile_id.clone();
+                        self.write_profile_dns_to_disk(&profile);
+                    }
                     self.spawn_webview_for(tab_id);
                 }
             }
         }
         if let Some(pid) = wake_pending_dns {
             self.flush_pending_dns_and_spawn(&pid, tab_id);
+            self.schedule_session_save();
             return;
         }
         self.sync_url_edit();
@@ -2348,6 +2510,7 @@ impl BrowserWindow {
             self.sync_drawer(false);
         }
         self.repaint();
+        self.schedule_session_save();
     }
 
     fn close_tab_by_id(&mut self, tab_id: &str) {
@@ -2360,6 +2523,12 @@ impl BrowserWindow {
             .is_some_and(|fs| split_ctrl_key(fs).0 == tab_id)
         {
             self.clear_html_fullscreen(false);
+        }
+        if let Some(closed) = SessionTab::from_tab(&self.tabs[idx].entry) {
+            self.closed_tabs.push(closed);
+            if self.closed_tabs.len() > 20 {
+                self.closed_tabs.remove(0);
+            }
         }
         let is_eph = self.tabs[idx].entry.is_ephemeral;
         let data_dir = self.tabs[idx].data_dir.clone();
@@ -2403,6 +2572,7 @@ impl BrowserWindow {
             self.activate_tab_by_id(&next_id);
         } else {
             self.repaint();
+            self.schedule_session_save();
         }
     }
 
@@ -2428,7 +2598,8 @@ impl BrowserWindow {
     }
 
     fn navigate_active(&mut self, raw: &str) {
-        let Ok(url) = normalize_address_input(raw) else {
+        let provider = self.core.preferences.lock().unwrap().search_provider;
+        let Ok(url) = normalize_address_input_with_provider(raw, provider) else {
             return;
         };
         let url_str = url.to_string();
@@ -2491,7 +2662,7 @@ impl BrowserWindow {
     }
 
     fn sync_url_edit(&mut self) {
-        if self.url_dirty {
+        if self.url_dirty || self.tab_search {
             return;
         }
         let text = match self.active_tab() {
@@ -2659,8 +2830,16 @@ impl BrowserWindow {
     }
 
     fn lock_browser_now(&mut self) {
-        if !self.core.lock.lock() {
+        if !self.core.lock.is_locked() && !self.core.lock.lock() {
             return;
+        }
+        self.show_lock_screen();
+        notify_lock_changed(self.hwnd);
+    }
+
+    fn show_lock_screen(&mut self) {
+        if self.tab_search {
+            self.end_tab_search();
         }
         self.exit_fullscreen(true);
         self.core.passwords.clear_memory_cache();
@@ -2689,21 +2868,8 @@ impl BrowserWindow {
         }
         match self.core.lock.verify_and_unlock(&pw, unix_now_secs()) {
             Ok(()) => {
-                self.lock_error = None;
-                unsafe {
-                    let _ = ShowWindow(self.lock_edit, SW_HIDE);
-                    let _ = ShowWindow(self.url_edit, SW_SHOW);
-                }
-                if let Some((pk, eph, u)) = self.pending_startup_tab.take() {
-                    self.open_tab(pk, eph, u.as_deref());
-                }
-                let queued_ext: Vec<String> = self.pending_external_urls.drain(..).collect();
-                for u in queued_ext {
-                    self.open_external_launch_target(&u);
-                }
-                self.sync_url_edit();
-                self.layout_children();
-                self.sync_universal_audio();
+                self.unhide_unlocked_window();
+                notify_lock_changed(self.hwnd);
                 if let Some(id) = self.active_tab_id.clone() {
                     if let Some(ctrl) = self.controllers.borrow().get(&id).cloned() {
                         ctrl.focus();
@@ -2723,6 +2889,23 @@ impl BrowserWindow {
                 self.repaint();
             }
         }
+    }
+
+    fn unhide_unlocked_window(&mut self) {
+        self.lock_error = None;
+        unsafe {
+            let _ = ShowWindow(self.lock_edit, SW_HIDE);
+            let _ = ShowWindow(self.url_edit, SW_SHOW);
+        }
+        self.open_startup_tabs();
+        let queued: Vec<String> = self.pending_external_urls.drain(..).collect();
+        for url in queued {
+            self.open_external_launch_target(&url);
+        }
+        self.sync_url_edit();
+        self.layout_children();
+        self.sync_universal_audio();
+        self.repaint();
     }
 
     fn layout_children(&mut self) {
@@ -3096,7 +3279,6 @@ impl BrowserWindow {
             default_browser_notice: self.default_browser_notice.clone(),
             update_result: self.update_result.clone(),
             update_status: self.update_status.clone(),
-            update_percent: self.update_percent,
             webview2_version: self.webview2_version.clone(),
             dev_query: self.dev_query.clone(),
             dev_dual_view_active: self.active_tab().is_some_and(|t| t.split.enabled),
@@ -3539,21 +3721,22 @@ impl BrowserWindow {
         fill_rounded(&rt, self.omnibox_rect, 8.0, pal.omnibox_bg);
         let edit_focused = unsafe { GetFocus() == self.url_edit };
         let omni_border = if edit_focused { pal.accent } else { pal.border };
-        draw_rounded(&rt, self.omnibox_rect, 8.0, 1.0, omni_border);
+        draw_rounded(&rt, self.omnibox_rect, 8.0, if edit_focused { 2.0 } else { 1.0 }, omni_border);
 
-        let (proto_ico, proto_col) = match self.active_tab() {
-            Some(t) if t.entry.has_cert_warning => (IconKind::Warning, pal.danger),
-            Some(t) if t.entry.url.starts_with("https://") => (IconKind::Lock, pal.ok),
-            _ => (IconKind::Compass, pal.text_muted),
+        let (proto_ico, proto_col, connection) = match self.active_tab() {
+            Some(t) if t.entry.has_cert_warning => (IconKind::Warning, pal.danger, ("Sertifikat bermasalah", "Certificate warning")),
+            Some(t) if t.entry.url.starts_with("https://") && !t.entry.is_loading => (IconKind::Lock, pal.ok, ("Koneksi HTTPS", "HTTPS connection")),
+            Some(t) if t.entry.url.starts_with("http://") => (IconKind::Info, pal.warn, ("Koneksi HTTP tanpa enkripsi", "Unencrypted HTTP connection")),
+            _ => (IconKind::Compass, pal.text_muted, ("Informasi koneksi", "Connection information")),
         };
-        draw_icon(
-            f,
-            &rt,
-            proto_ico,
-            LogicalRect::new(self.omnibox_rect.x + 6.0, self.omnibox_rect.y, 20.0, self.omnibox_rect.h),
-            13.5,
-            proto_col,
-        );
+        let connection_rect = LogicalRect::new(self.omnibox_rect.x + 6.0, self.omnibox_rect.y, 20.0, self.omnibox_rect.h);
+        draw_icon(f, &rt, proto_ico, connection_rect, 13.5, proto_col);
+        tooltips.push(TooltipZone {
+            rect: connection_rect,
+            key: "connection_status",
+            text: self.core.preferences.lock().unwrap().language.text(connection.0, connection.1).into(),
+            warning_title: None,
+        });
 
         let go_r = LogicalRect::new(self.omnibox_rect.x + self.omnibox_rect.w - 26.0, self.omnibox_rect.y + 2.0, 24.0, 24.0);
         if hover.is_some_and(|(hx, hy)| go_r.contains(hx, hy)) {
@@ -3731,10 +3914,7 @@ impl BrowserWindow {
             fill_rounded(&rt, ur, 8.0, pal.surface_bg);
             draw_rounded(&rt, ur, 8.0, 1.0, pal.ok);
             draw_icon(f, &rt, IconKind::Update, LogicalRect::new(ur.x + 6.0, ur.y, 14.0, 24.0), 12.0, pal.ok);
-            let u_txt = self
-                .update_percent
-                .map(|p| format!("{p}%"))
-                .unwrap_or_else(|| format!("v{}", up.latest_version.as_deref().unwrap_or("")));
+            let u_txt = format!("v{}", up.latest_version.as_deref().unwrap_or(""));
             draw_text(&rt, &f.ui_11, &u_txt, LogicalRect::new(ur.x + 22.0, ur.y, ur.w - 26.0, 24.0), pal.ok, TextAlign::Left);
             hits.push(HitZone { rect: ur, action: HitAction::UpdatePill, in_caption_bar: false });
             tooltips.push(TooltipZone {
@@ -4131,7 +4311,81 @@ impl BrowserWindow {
         );
     }
 
+    fn start_tab_search(&mut self) {
+        if self.is_fullscreen() {
+            self.exit_fullscreen(true);
+        }
+        let language = self.core.preferences.lock().unwrap().language.clone();
+        self.menu_ctx = None;
+        self.tab_search = true;
+        self.typed_query.clear();
+        self.suppress_edit = true;
+        unsafe {
+            let _ = SetFocus(Some(self.url_edit));
+            let _ = SetWindowTextW(self.url_edit, w!(""));
+            let cue = HSTRING::from(language.text("Cari tab terbuka", "Search open tabs"));
+            SendMessageW(self.url_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        }
+        self.suppress_edit = false;
+        self.refresh_control_names();
+        self.refresh_suggestions();
+    }
+
+    fn end_tab_search(&mut self) {
+        self.tab_search = false;
+        self.tab_search_targets.clear();
+        self.typed_query.clear();
+        self.suggestions.clear();
+        self.suggest_sel = -1;
+        self.url_dirty = false;
+        self.popup.hide();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_SUGGEST);
+            SendMessageW(self.url_edit, EM_SETCUEBANNER, Some(WPARAM(0)), Some(LPARAM(w!("").as_ptr() as isize)));
+        }
+        self.refresh_control_names();
+        self.sync_url_edit();
+    }
+
+    fn pick_suggestion(&mut self, index: usize) {
+        if self.tab_search {
+            if let Some(id) = self.tab_search_targets.get(index).cloned() {
+                self.end_tab_search();
+                if self.tabs.iter().any(|tab| tab.entry.id == id) {
+                    self.activate_tab_by_id(&id);
+                }
+            }
+        } else if let Some(item) = self.suggestions.get(index).cloned() {
+            if item.kind == "bookmark" {
+                self.open_bookmark_url_with_binding(&item.url, item.target_profile_id.as_deref(), false);
+            } else {
+                self.navigate_active(&item.url);
+            }
+        }
+    }
+
     fn refresh_suggestions(&mut self) {
+        if self.tab_search {
+            let query = self.typed_query.trim().to_lowercase();
+            self.suggestions.clear();
+            self.tab_search_targets.clear();
+            for tab in self.tabs.iter().map(|t| &t.entry).filter(|tab| {
+                [&tab.title, &tab.url, &tab.profile_key]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&query))
+            }).take(9) {
+                self.tab_search_targets.push(tab.id.clone());
+                self.suggestions.push(Suggestion {
+                    kind: "tab".to_string(),
+                    url: tab.url.clone(),
+                    title: format!("{} · {}", tab.title, tab.profile_key),
+                    favicon_url: None,
+                    target_profile_id: None,
+                });
+            }
+            self.show_current_suggestions(0);
+            return;
+        }
         let Some(t) = self.active_tab() else {
             return;
         };
@@ -4153,7 +4407,11 @@ impl BrowserWindow {
             self.core.history.search(&t.entry.profile_id, &self.typed_query, 7, unix_now_ms())
         };
         self.suggestions = build_suggestions_with_bookmarks(&self.typed_query, bm, hist);
-        self.suggest_sel = -1;
+        self.show_current_suggestions(-1);
+    }
+
+    fn show_current_suggestions(&mut self, selected: i32) {
+        self.suggest_sel = selected;
         if self.suggestions.is_empty() {
             self.popup.hide();
             return;
@@ -4167,7 +4425,7 @@ impl BrowserWindow {
             let _ = ClientToScreen(self.hwnd, &mut pt);
         }
         self.popup
-            .show_suggestions(pt.x, pt.y, self.omnibox_rect.w, self.suggestions.clone(), -1);
+            .show_suggestions(pt.x, pt.y, self.omnibox_rect.w, self.suggestions.clone(), selected);
     }
 
     fn show_role_picker_menu(&mut self) {
@@ -4683,6 +4941,19 @@ impl BrowserWindow {
             is_separator: false,
         };
         let rows: Vec<MenuRow> = match &kind {
+            DropdownKind::Language => vec![
+                opt("lang:id", "Bahasa Indonesia", prefs.language == roletab_core::state::Language::Id),
+                opt("lang:en", "English", prefs.language == roletab_core::state::Language::En),
+            ],
+            DropdownKind::SearchProvider => [
+                ("search:google", SearchProvider::Google),
+                ("search:duckduckgo", SearchProvider::DuckDuckGo),
+                ("search:brave", SearchProvider::Brave),
+            ].into_iter().map(|(id, provider)| opt(id, provider.label(), prefs.search_provider == provider)).collect(),
+            DropdownKind::RestoreSession => vec![
+                opt("restore:on", prefs.language.text("Aktif", "On"), prefs.restore_session),
+                opt("restore:off", prefs.language.text("Mati", "Off"), !prefs.restore_session),
+            ],
             DropdownKind::AppMode => vec![
                 opt("mode:casual", "Kasual", prefs.app_mode == AppMode::Casual),
                 opt("mode:developer", "Developer", prefs.app_mode == AppMode::Developer),
@@ -5133,6 +5404,32 @@ impl BrowserWindow {
 
     fn handle_drawer_dropdown_pick(&mut self, kind: DropdownKind, id: &str) {
         match kind {
+            DropdownKind::Language | DropdownKind::SearchProvider | DropdownKind::RestoreSession => {
+                {
+                    let mut p = self.core.preferences.lock().unwrap();
+                    match id {
+                        "lang:id" => p.language = roletab_core::state::Language::Id,
+                        "lang:en" => p.language = roletab_core::state::Language::En,
+                        "search:google" => p.search_provider = SearchProvider::Google,
+                        "search:duckduckgo" => p.search_provider = SearchProvider::DuckDuckGo,
+                        "search:brave" => p.search_provider = SearchProvider::Brave,
+                        "restore:on" => p.restore_session = true,
+                        "restore:off" => p.restore_session = false,
+                        _ => return,
+                    }
+                    let _ = save_preferences(&self.core.prefs_path, &p);
+                }
+                match id {
+                    "lang:id" | "lang:en" => self.refresh_control_names(),
+                    "restore:on" => self.schedule_session_save(),
+                    "restore:off" => {
+                        let _ = std::fs::remove_file(self.core.prefs_path.with_file_name("session.json"));
+                    }
+                    _ => {}
+                }
+                self.sync_drawer(false);
+                self.repaint();
+            }
             DropdownKind::AppMode => match id {
                 "mode:casual" => self.set_app_mode(AppMode::Casual),
                 "mode:developer" => self.set_app_mode(AppMode::Developer),
@@ -6461,19 +6758,13 @@ impl BrowserWindow {
             }
             DrawerAction::CheckUpdate => {
                 self.update_status = "Memeriksa pembaruan...".into();
-                self.update_percent = None;
-                check_github_release_async(env!("CARGO_PKG_VERSION").into(), self.hwnd, self.tx.clone());
+                check_github_release_async(self.hwnd, self.tx.clone());
                 self.sync_drawer(false);
             }
-            DrawerAction::InstallUpdate => {
-                if let Some(up) = &self.update_result {
-                    if let Some(url) = &up.download_url {
-                        let name = up.asset_name.clone().unwrap_or_else(|| "Browserin-update.zip".into());
-                        self.update_status = "Mengunduh pembaruan...".into();
-                        self.update_percent = Some(0);
-                        download_update_async(url.clone(), name, self.hwnd, self.tx.clone());
-                        self.sync_drawer(false);
-                    }
+            DrawerAction::OpenUpdateRelease => {
+                if let Some(url) = self.update_result.as_ref().and_then(|r| r.release_url.as_deref()) {
+                    let target = HSTRING::from(url);
+                    unsafe { let _ = ShellExecuteW(Some(self.hwnd), w!("open"), &target, None, None, SW_SHOWNORMAL); }
                 }
             }
         }
@@ -6587,6 +6878,16 @@ impl BrowserWindow {
         match action {
             "lock_browser" => self.lock_browser_now(),
             "new_tab" => self.handle_action(HitAction::NewTab),
+            "new_window" => self.pending_win_cmd = Some(PendingWinCmd::NewWindow),
+            "reopen_tab" => {
+                while let Some(tab) = self.closed_tabs.pop() {
+                    if self.existing_profile(&tab.profile_id) {
+                        self.open_tab(tab.profile_id, false, Some(&tab.url));
+                        break;
+                    }
+                }
+            }
+            "search_tabs" => self.start_tab_search(),
             "close_tab" => {
                 if let Some(id) = self.active_tab_id.clone() {
                     self.close_tab_by_id(&id);
@@ -6594,6 +6895,9 @@ impl BrowserWindow {
             }
             "new_ephemeral_tab" => self.open_tab("ephemeral".into(), true, None),
             "focus_address_bar" => {
+                if self.tab_search {
+                    self.end_tab_search();
+                }
                 if self.is_fullscreen() {
                     self.exit_fullscreen(true);
                 }
@@ -6722,6 +7026,7 @@ impl BrowserWindow {
                     if self.active_tab_id.as_deref() == Some(base_id.as_str()) {
                         self.sync_url_edit();
                     }
+                    self.schedule_session_save();
                     self.repaint();
                 }
                 AppEvent::HistoryChanged { tab_id, can_back, can_fwd } => {
@@ -6930,8 +7235,13 @@ impl BrowserWindow {
                     }
                     let save_enabled = self.core.preferences.lock().unwrap().save_passwords;
                     let Some(tab) = self.tabs.iter().find(|t| t.entry.id == tab_id) else {
-                        return;
+                        continue;
                     };
+                    if self.active_tab_id.as_deref() != Some(tab_id.as_str())
+                        || normalize_password_origin(&tab.entry.url).as_deref() != Some(origin.as_str())
+                    {
+                        continue;
+                    }
                     let pid = tab.entry.profile_id.clone();
                     let pname = tab.entry.profile_key.clone();
                     let pcol = tab.entry.profile_color.clone();
@@ -7174,17 +7484,7 @@ impl BrowserWindow {
                 }
                 AppEvent::Accelerator { action } => self.handle_shortcut(&action),
                 AppEvent::SuggestPicked { index } => {
-                    if let Some(item) = self.suggestions.get(index).cloned() {
-                        if item.kind == "bookmark" {
-                            self.open_bookmark_url_with_binding(
-                                &item.url,
-                                item.target_profile_id.as_deref(),
-                                false,
-                            );
-                        } else {
-                            self.navigate_active(&item.url);
-                        }
-                    }
+                    self.pick_suggestion(index);
                 }
                 AppEvent::MenuPicked { id } => {
                     self.popup.hide();
@@ -7664,7 +7964,7 @@ impl BrowserWindow {
                     self.update_status = if let Some(err) = &res.error {
                         format!("Gagal cek: {err}")
                     } else if res.available {
-                        format!("Tersedia v{}", res.latest_version.as_deref().unwrap_or(""))
+                        format!("Tersedia v{} · lihat SHA-256 pada rilis", res.latest_version.as_deref().unwrap_or(""))
                     } else {
                         format!("Sudah versi terbaru ({})", res.current_version)
                     };
@@ -7672,24 +7972,8 @@ impl BrowserWindow {
                     self.layout_children();
                     self.repaint();
                 }
-                AppEvent::UpdateDownloadProgress { percent, bytes, total } => {
-                    let _ = total;
-                    self.update_percent = percent;
-                    self.update_status = percent
-                        .map(|p| format!("Mengunduh... {p}%"))
-                        .unwrap_or_else(|| format!("Mengunduh {} KB", bytes / 1024));
-                    self.sync_drawer(false);
-                    self.repaint();
-                }
-                AppEvent::UpdateReadyToInstall(path) => {
-                    self.update_percent = Some(100);
-                    self.update_status = "Menjalankan paket pembaruan...".into();
-                    self.sync_drawer(false);
-                    self.repaint();
-                    launch_downloaded_update(&path);
-                }
                 AppEvent::UpdateError(err) => {
-                    self.update_percent = None;
+                    self.update_result = None;
                     self.update_status = format!("Error: {err}");
                     self.sync_drawer(false);
                     self.repaint();
@@ -7952,6 +8236,9 @@ unsafe extern "system" fn edit_subclass_proc(
             }
             (1, WM_KILLFOCUS) => {
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    if bw.tab_search {
+                        bw.end_tab_search();
+                    }
                     bw.url_dirty = false;
                     bw.popup.hide();
                     bw.repaint();
@@ -7967,27 +8254,36 @@ unsafe extern "system" fn edit_subclass_proc(
                     return LRESULT(0);
                 }
             }
+            (1 | 2, WM_KEYDOWN) if {
+                let vk = wparam.0 as u32;
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                ctrl && ((shift && matches!(vk, 0x41 | 0x54)) || (!shift && vk == 0x4E))
+            } => {
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    if let Some(action) = crate::webview_host::map_accelerator_key(wparam.0 as u32, true, shift) {
+                        bw.handle_shortcut(action);
+                    }
+                }
+                exec_pending_win_cmd(bundle);
+                return LRESULT(0);
+            }
             (1, WM_KEYDOWN) => {
                 let vk = wparam.0 as u32;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 if vk == 0x0D {
                     if let Ok(mut bw) = bundle.state.try_borrow_mut() {
-                        let picked_bm = if bw.popup.is_visible() && bw.suggest_sel >= 0 {
-                            bw.suggestions.get(bw.suggest_sel as usize).cloned()
-                        } else {
-                            None
-                        };
-                        if let Some(s) = picked_bm {
-                            if s.kind == "bookmark" {
-                                bw.open_bookmark_url_with_binding(
-                                    &s.url,
-                                    s.target_profile_id.as_deref(),
-                                    false,
-                                );
-                            } else {
-                                bw.navigate_active(&s.url);
+                        if bw.tab_search {
+                            bw.typed_query = get_edit_text(hwnd);
+                            if !bw.popup.is_visible() || bw.suggest_sel < 0 {
+                                bw.refresh_suggestions();
                             }
-                        } else {
+                        }
+                        if bw.popup.is_visible() && bw.suggest_sel >= 0 {
+                            let selected = bw.suggest_sel as usize;
+                            bw.pick_suggestion(selected);
+                        } else if !bw.tab_search {
                             let target = get_edit_text(hwnd);
                             bw.navigate_active(&target);
                         }
@@ -7995,7 +8291,9 @@ unsafe extern "system" fn edit_subclass_proc(
                     return LRESULT(0);
                 } else if vk == 0x1B {
                     if let Ok(mut bw) = bundle.state.try_borrow_mut() {
-                        if bw.popup.is_visible() {
+                        if bw.tab_search {
+                            bw.end_tab_search();
+                        } else if bw.popup.is_visible() {
                             bw.popup.hide();
                             bw.suppress_edit = true;
                             let w = HSTRING::from(bw.typed_query.as_str());
@@ -8027,16 +8325,18 @@ unsafe extern "system" fn edit_subclass_proc(
                             } else {
                                 bw.suggest_sel - 1
                             };
-                            let preview = if bw.suggest_sel >= 0 {
-                                bw.suggestions[bw.suggest_sel as usize].url.clone()
-                            } else {
-                                bw.typed_query.clone()
-                            };
-                            bw.suppress_edit = true;
-                            let w = HSTRING::from(preview.as_str());
-                            let _ = SetWindowTextW(hwnd, &w);
-                            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(preview.len())), Some(LPARAM(preview.len() as isize)));
-                            bw.suppress_edit = false;
+                            if !bw.tab_search {
+                                let preview = if bw.suggest_sel >= 0 {
+                                    bw.suggestions[bw.suggest_sel as usize].url.clone()
+                                } else {
+                                    bw.typed_query.clone()
+                                };
+                                bw.suppress_edit = true;
+                                let w = HSTRING::from(preview.as_str());
+                                let _ = SetWindowTextW(hwnd, &w);
+                                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(w.len())), Some(LPARAM(w.len() as isize)));
+                                bw.suppress_edit = false;
+                            }
                             let dpi = GetDpiForWindow(parent).max(96);
                             let mut pt = POINT {
                                 x: dip_to_px(bw.omnibox_rect.x, dpi),
@@ -9444,6 +9744,16 @@ fn exec_pending_win_cmd(bundle: &WindowBundle) {
                 let _ = ShowWindow(bundle.hwnd, sw);
             }
             PendingWinCmd::Close => { let _ = DestroyWindow(bundle.hwnd); }
+            PendingWinCmd::NewWindow => {
+                let (core, runtime, factories, profile, ephemeral) = {
+                    let bw = bundle.state.borrow();
+                    let (profile, ephemeral) = bw.active_tab()
+                        .map(|tab| (tab.entry.profile_id.clone(), tab.entry.is_ephemeral))
+                        .unwrap_or_else(|| ("ephemeral".into(), true));
+                    (bw.core.clone(), bw.webview2_version.clone(), bw.factories.clone(), profile, ephemeral)
+                };
+                let _ = create_browser_window(core, runtime, factories, profile, ephemeral, None, None);
+            }
         }
     }
 }
@@ -9567,6 +9877,20 @@ unsafe extern "system" fn main_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SYSCOLORCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                let palette = {
+                    let p = bw.core.preferences.lock().unwrap();
+                    palette_for(&p.theme, p.accent_color.as_deref())
+                };
+                bw.palette = palette;
+                bw.apply_theme_to_controls();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+            BrowserWindow::sync_bundle_edit_colors(bundle);
+            LRESULT(0)
+        }
         WM_GETMINMAXINFO => {
             let dpi = GetDpiForWindow(hwnd).max(96);
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
@@ -9622,6 +9946,7 @@ unsafe extern "system" fn main_wnd_proc(
                     if ctrl == bw.url_edit && !bw.suppress_edit {
                         bw.url_dirty = true;
                         bw.typed_query = get_edit_text(bw.url_edit);
+                        bw.suggest_sel = -1;
                         let _ = SetTimer(Some(hwnd), TIMER_SUGGEST, 80, None);
                     }
                 }
@@ -9630,7 +9955,17 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_TIMER => {
             let tid = wparam.0;
-            if tid == TIMER_SUGGEST {
+            if tid == TIMER_SAVE_SESSION {
+                let _ = KillTimer(Some(hwnd), TIMER_SAVE_SESSION);
+                if !ENDING_SESSION.with(|end| end.get()) {
+                    persist_open_windows(None);
+                }
+            } else if tid == TIMER_CHECK_UPDATE {
+                let _ = KillTimer(Some(hwnd), TIMER_CHECK_UPDATE);
+                if let Ok(bw) = bundle.state.try_borrow() {
+                    check_github_release_async(hwnd, bw.tx.clone());
+                }
+            } else if tid == TIMER_SUGGEST {
                 let _ = KillTimer(Some(hwnd), TIMER_SUGGEST);
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
                     bw.refresh_suggestions();
@@ -9644,6 +9979,16 @@ unsafe extern "system" fn main_wnd_proc(
             } else if tid == TIMER_SLEEP_TICK {
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
                     bw.run_sleep_tick();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_BROWSER_LOCK_CHANGED => {
+            if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                if bw.core.lock.is_locked() {
+                    bw.show_lock_screen();
+                } else {
+                    bw.unhide_unlocked_window();
                 }
             }
             LRESULT(0)
@@ -9680,6 +10025,7 @@ unsafe extern "system" fn main_wnd_proc(
                                 let item = bw.tabs.remove(drag_i);
                                 bw.tabs.insert(target_i, item);
                                 bw.dragging_tab_idx = Some(target_i);
+                                bw.schedule_session_save();
                             }
                         }
                     }
@@ -9819,26 +10165,59 @@ unsafe extern "system" fn main_wnd_proc(
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_QUERY_BROWSER_END_SESSION => {
+            persist_open_windows(None);
+            ENDING_SESSION.with(|end| end.set(true));
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            if wparam.0 == 0 {
+                ENDING_SESSION.with(|end| end.set(false));
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             let _ = KillTimer(Some(hwnd), TIMER_SLEEP_TICK);
+            let _ = KillTimer(Some(hwnd), TIMER_SAVE_SESSION);
+            let last_window = open_windows().iter().all(|window| window.hwnd == hwnd);
+            if !ENDING_SESSION.with(|end| end.get()) {
+                persist_open_windows((!last_window).then_some(hwnd));
+            }
+            BROWSER_WINDOWS.with(|all| {
+                all.borrow_mut().retain(|weak| weak.upgrade().is_some_and(|w| w.hwnd != hwnd));
+            });
             {
                 let bw = bundle.state.borrow();
                 bw.core.history.flush_dirty();
-                bw.core.passwords.clear_memory_cache();
-                bw.core
-                    .torrents
-                    .shutdown_graceful(std::time::Duration::from_millis(450));
+                if last_window {
+                    bw.core.passwords.clear_memory_cache();
+                    bw.core.torrents.shutdown_graceful(std::time::Duration::from_millis(450));
+                }
                 for c in bw.controllers.borrow().values() {
                     c.close();
                 }
                 bw.controllers.borrow_mut().clear();
                 bw.env_cache.clear_all();
+                for path in bw.tabs.iter().filter(|tab| tab.entry.is_ephemeral)
+                    .map(|tab| PathBuf::from(&tab.data_dir))
+                {
+                    std::thread::spawn(move || {
+                        let _ = delete_dir_with_retry(&path, 5, std::time::Duration::from_millis(80));
+                    });
+                }
                 let _ = DeleteObject(bw.edit_brush.get().into());
                 let _ = DeleteObject(bw.edit_font.get().into());
             }
+            if let Some(window) = open_windows().last() {
+                if let Ok(bw) = window.state.try_borrow() {
+                    bw.core.torrents.set_notify(bw.download_notifier());
+                }
+            }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Rc::from_raw(ptr));
-            PostQuitMessage(0);
+            if last_window {
+                PostQuitMessage(0);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

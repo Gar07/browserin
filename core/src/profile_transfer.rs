@@ -9,13 +9,16 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::profile::{
-    load_profiles_store, normalize_profile_color, profile_data_dir, save_profiles_store,
+    load_profiles_store, normalize_profile_color, profile_data_dir, sanitize_profile_key, save_profiles_store,
     sync_profiles_store, validate_profile_name, DnsMode, ProfileRecord, ProxyMode,
 };
 
 const MANIFEST_ENTRY_NAME: &str = "browserin-profile.json";
 const LEGACY_MANIFEST_ENTRY_NAME: &str = "roletab-profile.json";
 const DATA_PREFIX: &str = "data/";
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const MAX_PROFILE_ENTRIES: usize = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +51,9 @@ fn append_dir_to_zip(
 ) -> Result<(), String> {
     let entries = fs::read_dir(cur_dir).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
+        if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let rel = path.strip_prefix(root_dir).map_err(|e| e.to_string())?;
         let rel_slash = rel.to_string_lossy().replace('\\', "/");
@@ -137,12 +143,21 @@ pub fn import_profile_zip_to_dir(
 ) -> Result<ProfileRecord, String> {
     let file = File::open(src_zip).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("Arsip ZIP tidak valid: {e}"))?;
+    if archive.len() > MAX_PROFILE_ENTRIES {
+        return Err("Arsip profil berisi terlalu banyak entri".into());
+    }
 
     let mut manifest_opt: Option<ExportedProfileManifest> = None;
     for candidate_name in [MANIFEST_ENTRY_NAME, LEGACY_MANIFEST_ENTRY_NAME] {
-        if let Ok(mut mf) = archive.by_name(candidate_name) {
+        if let Ok(mf) = archive.by_name(candidate_name) {
+            if mf.is_symlink() || mf.size() > MAX_MANIFEST_BYTES {
+                return Err("Manifest profil tidak valid".into());
+            }
             let mut raw = String::new();
-            let _ = mf.read_to_string(&mut raw);
+            mf.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut raw).map_err(|e| e.to_string())?;
+            if raw.len() as u64 > MAX_MANIFEST_BYTES {
+                return Err("Manifest profil terlalu besar".into());
+            }
             manifest_opt = serde_json::from_str(&raw).ok();
             if manifest_opt.is_some() {
                 break;
@@ -178,6 +193,7 @@ pub fn import_profile_zip_to_dir(
     };
 
     let target_id = if raw_id.trim().is_empty()
+        || sanitize_profile_key(&raw_id) != raw_id
         || records.iter().any(|r| r.id == raw_id)
         || profile_data_dir(profiles_dir, &raw_id).exists()
     {
@@ -189,30 +205,18 @@ pub fn import_profile_zip_to_dir(
     let final_name = pick_unique_import_name(&raw_name, &records);
     let final_color = normalize_profile_color(raw_color.as_deref(), &final_name);
     let target_dir = profile_data_dir(profiles_dir, &target_id);
-    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-
-    for idx in 0..archive.len() {
-        let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
-        if entry.is_dir() {
-            continue;
+    fs::create_dir_all(profiles_dir).map_err(|e| e.to_string())?;
+    let staging = profiles_dir.with_file_name(format!(".browserin-import-{}", Uuid::new_v4()));
+    fs::create_dir(&staging).map_err(|e| e.to_string())?;
+    let extracted = extract_profile_data(&mut archive, &staging).and_then(|()| {
+        if target_dir.exists() {
+            return Err("Lokasi profil sudah ada".into());
         }
-        let Some(enclosed) = entry.enclosed_name() else {
-            return Err("Entri ZIP mengandung path traversal tidak aman".to_string());
-        };
-        let enclosed_str = enclosed.to_string_lossy().replace('\\', "/");
-        if enclosed_str == MANIFEST_ENTRY_NAME || enclosed_str == LEGACY_MANIFEST_ENTRY_NAME {
-            continue;
-        }
-        let rel = enclosed_str.strip_prefix(DATA_PREFIX).unwrap_or(&enclosed_str);
-        if rel.is_empty() {
-            continue;
-        }
-        let out_path = target_dir.join(rel);
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut out_file = File::create(&out_path).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+        fs::rename(&staging, &target_dir).map_err(|e| e.to_string())
+    });
+    if let Err(error) = extracted {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
     }
 
     let now = unix_now_secs();
@@ -236,8 +240,46 @@ pub fn import_profile_zip_to_dir(
     }
     latest.push(imported.clone());
     latest.sort_by_key(|r| r.name.to_ascii_lowercase());
-    save_profiles_store(profiles_store_path, &latest)?;
+    if let Err(error) = save_profiles_store(profiles_store_path, &latest) {
+        let _ = fs::remove_dir_all(&target_dir);
+        return Err(error);
+    }
     Ok(imported)
+}
+
+fn extract_profile_data(archive: &mut ZipArchive<File>, staging: &Path) -> Result<(), String> {
+    let mut total = 0_u64;
+    for idx in 0..archive.len() {
+        let entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?.replace('\\', "/");
+        if entry.is_symlink() || entry.enclosed_name().is_none() {
+            return Err("Arsip profil berisi path atau tipe entri yang tidak aman".into());
+        }
+        if entry.is_dir() || name == MANIFEST_ENTRY_NAME || name == LEGACY_MANIFEST_ENTRY_NAME {
+            continue;
+        }
+        let relative = name.strip_prefix(DATA_PREFIX).unwrap_or(&name);
+        if relative.split('/').any(|segment| {
+            segment.is_empty() || segment.ends_with([' ', '.']) || segment.contains(':')
+        }) {
+            return Err("Arsip profil berisi nama berkas yang tidak valid".into());
+        }
+        let size = entry.size();
+        total = total.saturating_add(size);
+        if total > MAX_PROFILE_BYTES {
+            return Err("Isi arsip profil melampaui batas ukuran".into());
+        }
+        let out_path = staging.join(relative);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out = File::create_new(&out_path).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut entry.take(size + 1), &mut out).map_err(|e| e.to_string())?;
+        if copied != size {
+            return Err("Ukuran entri arsip profil tidak sesuai".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -297,12 +339,18 @@ mod tests {
             let file = File::create(&bad_zip).unwrap();
             let mut w = ZipWriter::new(file);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            w.start_file("data/preferences", opts).unwrap();
+            w.write_all(b"test profile").unwrap();
             w.start_file("../../escaped.txt", opts).unwrap();
             w.write_all(b"evil").unwrap();
             w.finish().unwrap();
         }
 
         assert!(import_profile_zip_to_dir(&profiles_dir, &store_path, &names_path, &bad_zip).is_err());
+        assert_eq!(std::fs::read_dir(&profiles_dir).unwrap().count(), 0);
+        assert!(std::fs::read_dir(&base).unwrap().flatten().all(|entry| {
+            !entry.file_name().to_string_lossy().starts_with(".browserin-import-")
+        }));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
