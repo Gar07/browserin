@@ -1,9 +1,8 @@
-name: Release Windows
+name: Package Browserin
 
 on:
   push:
-    branches: ['release/**']
-    tags: ['v*']
+    branches: [main, 'release/**']
   workflow_dispatch:
     inputs:
       candidate:
@@ -30,12 +29,7 @@ jobs:
           $versionLine = $manifest | Select-String '^version\s*=\s*"([^"]+)"$' | Select-Object -First 1
           $baseVersion = $versionLine.Matches[0].Groups[1].Value
           $version = $baseVersion
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -cnotmatch ('^v' + [regex]::Escape($baseVersion) + '(-rc\.[1-9][0-9]*)?$')) {
-              throw "Tag must match the Cargo package version or a release candidate."
-            }
-            $version = $env:GITHUB_REF_NAME.Substring(1)
-          } elseif ($env:BROWSERIN_CANDIDATE) {
+          if ($env:BROWSERIN_CANDIDATE) {
             if ($env:BROWSERIN_CANDIDATE -cnotmatch '^[1-9][0-9]*$') { throw 'Candidate must be a positive number' }
             $version = "$baseVersion-rc.$env:BROWSERIN_CANDIDATE"
           } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
@@ -57,7 +51,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath target/release/browserin.exe -Destination dist/Browserin-win-x64.exe
-          Compress-Archive -LiteralPath dist/Browserin-win-x64.exe,core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt -DestinationPath dist/Browserin-win-x64.zip -CompressionLevel Optimal -Force
+          Compress-Archive -LiteralPath dist/Browserin-win-x64.exe,LICENSE,THIRD_PARTY_NOTICES.md,core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt -DestinationPath dist/Browserin-win-x64.zip -CompressionLevel Optimal -Force
           $bytes = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).Length
           if ($bytes -gt 10000000) { Write-Warning "Raw executable exceeds the 10 MB target ($bytes bytes)." }
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
@@ -103,28 +97,61 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  draft-release:
-    if: github.ref_type == 'tag'
-    needs: package
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+  webkit:
+    if: github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: Browserin-linux-x64.deb
+          - os: macos-15
+            asset: Browserin-macos-arm64.dmg
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install stable --profile minimal
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev xvfb xauth
+      - name: Test and build the native browser
+        run: |
+          cargo +stable test --locked -p browserin-webkit -p roletab_core
+          cargo +stable build --release --locked -p browserin-webkit
+      - name: Package the native browser
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ports/desktop/Cargo.toml)
+          test "$version" = "$(sed -n 's/^version = "\([^"]*\)"/\1/p' desktop/Cargo.toml)"
+          if [ -n "$CANDIDATE" ]; then
+            version="$version-rc.$CANDIDATE"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            version="$version-rc.1"
+          fi
+          bash packaging/unix/package.sh "$version"
+      - if: runner.os == 'Linux'
+        name: Install, launch, and remove the Debian package
+        run: |
+          sudo apt-get install -y ./dist/Browserin-linux-x64.deb
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py /usr/bin/browserin
+          sudo dpkg -r browserin
+          test ! -x /usr/bin/browserin
+      - if: runner.os == 'macOS'
+        name: Mount, install, and launch the macOS app
+        run: |
+          mount=$(mktemp -d)
+          install_dir=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/Browserin-macos-arm64.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          ditto "$mount/Browserin.app" "$install_dir/Browserin.app"
+          codesign --verify --strict "$install_dir/Browserin.app"
+          python3 packaging/unix/smoke.py "$install_dir/Browserin.app/Contents/MacOS/Browserin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Browserin-win-x64-artifacts
-          path: dist
-      - name: Verify checksums
-        working-directory: dist
-        run: sha256sum --check SHA256SUMS.txt
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-rc.') }}
-          generate_release_notes: true
-          files: |
-            dist/Browserin-win-x64-setup.exe
-            dist/Browserin-win-x64.exe
-            dist/Browserin-win-x64.zip
-            dist/SHA256SUMS.txt
-          fail_on_unmatched_files: true
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error

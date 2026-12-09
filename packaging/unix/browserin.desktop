@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Browserin
+Comment=Browse with separate profiles
+Comment[id]=Jelajahi web dengan profil terpisah
+Exec=browserin %u
+Icon=browserin
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true

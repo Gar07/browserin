@@ -1,0 +1,704 @@
+use std::cell::RefCell;
+use std::error::Error;
+use std::fs::{self, File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use roletab_core::bookmarks::BookmarkManager;
+use roletab_core::history::HistoryManager;
+use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
+use roletab_core::profile::{
+    create_profile_record, load_profiles_store, profile_data_dir, ProfileRecord,
+};
+use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
+use roletab_core::state::{load_preferences, save_preferences, AppPreferences, Language};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Window, WindowBuilder};
+use url::Url;
+use uuid::Uuid;
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
+
+mod downloads;
+mod platform;
+
+const CHROME_URL: &str = "browserin://app/";
+const CHROME_HTML: &str = include_str!("chrome.html");
+const CHROME_HEIGHT: u32 = 88;
+const MAX_TABS: usize = 64;
+
+fn web_url(raw: &str) -> Option<Url> {
+    if raw.len() > 16_384 {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Command {
+    Ready,
+    Navigate { text: String },
+    New { profile: Option<String> },
+    Select { id: u64 },
+    Close { id: u64 },
+    Reopen,
+    Back,
+    Forward,
+    Reload,
+    Library { open: bool },
+    CreateProfile { name: String },
+    Bookmark,
+    StopLibrary,
+    DeveloperTools,
+    Viewport,
+    Language { language: Language },
+    Search { provider: SearchProvider },
+    Restore { enabled: bool },
+}
+
+enum BrowserEvent {
+    Command(Command),
+    Page(u64, String, PageLoadEvent),
+    Title(u64, String),
+    Download(Result<PathBuf, String>),
+}
+
+#[derive(Clone)]
+struct Page {
+    profile: Option<String>,
+    url: String,
+}
+
+struct Tab {
+    view: Option<WebView>,
+    id: u64,
+    page: Page,
+    title: String,
+    loading: bool,
+}
+
+struct Browser {
+    tabs: Vec<Tab>,
+    chrome: WebView,
+    platform: platform::Surface,
+    window: Window,
+    proxy: EventLoopProxy<BrowserEvent>,
+    data: PathBuf,
+    profiles: Vec<ProfileRecord>,
+    prefs: AppPreferences,
+    bookmarks: BookmarkManager,
+    history: HistoryManager,
+    downloads: Rc<RefCell<downloads::Downloads>>,
+    closed: Vec<Page>,
+    active: usize,
+    next_id: u64,
+    library: bool,
+    narrow: bool,
+    notice: String,
+    save_at: Option<Instant>,
+    session_dirty: bool,
+    _instance: File,
+}
+
+pub fn run() -> Result<(), Box<dyn Error>> {
+    platform::check_runtime()?;
+    let data = dirs::data_local_dir()
+        .ok_or("Application data location unavailable")?
+        .join("com.browserin.browser");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&data)?;
+    let instance = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(data.join("instance.lock"))?;
+    if unsafe { libc::flock(instance.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("Browserin is already running or the profile lock is unavailable".into());
+    }
+    let profiles_path = data.join("profiles.json");
+    let mut profiles = load_profiles_store(&profiles_path);
+    fs::create_dir_all(data.join("profiles"))?;
+    if profiles.is_empty() {
+        profiles.push(create_profile_record(
+            &data.join("profiles"),
+            &profiles_path,
+            &data.join("profile_names.json"),
+            "Default",
+            None,
+            None,
+        )?);
+    }
+    let prefs = load_preferences(&data.join("preferences.json"));
+    let event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_title("Browserin")
+        .with_inner_size(LogicalSize::new(1120.0, 740.0))
+        .with_min_inner_size(LogicalSize::new(440.0, 340.0))
+        .with_visible(false)
+        .build(&event_loop)?;
+    let mut surface = platform::Surface::new(&window)?;
+    let proxy = event_loop.create_proxy();
+    let commands = proxy.clone();
+    let chrome = surface.build(&window, None, &data, move |builder| {
+        builder
+            .with_incognito(true)
+            .with_url(CHROME_URL)
+            .with_custom_protocol("browserin".into(), |_, request| {
+                use wry::http::{Response, StatusCode};
+                let allowed = request.uri().to_string() == CHROME_URL && request.method() == "GET";
+                Response::builder()
+                    .status(if allowed {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    })
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Cache-Control", "no-store")
+                    .body(if allowed {
+                        CHROME_HTML.as_bytes().into()
+                    } else {
+                        b"".as_slice().into()
+                    })
+                    .expect("valid static chrome response")
+            })
+            .with_navigation_handler(|url| url == CHROME_URL)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_ipc_handler(move |request| {
+                if request.uri().to_string() == CHROME_URL && request.body().len() <= 20_000 {
+                    if let Ok(command) = serde_json::from_str::<Command>(request.body()) {
+                        let _ = commands.send_event(BrowserEvent::Command(command));
+                    }
+                }
+            })
+    })?;
+    let mut browser = Browser {
+        tabs: Vec::new(),
+        chrome,
+        platform: surface,
+        window,
+        proxy,
+        profiles,
+        prefs,
+        bookmarks: BookmarkManager::new(data.join("bookmarks.json")),
+        history: HistoryManager::new(data.join("history")),
+        downloads: Rc::new(RefCell::new(downloads::Downloads::default())),
+        closed: Vec::new(),
+        active: 0,
+        next_id: 1,
+        library: false,
+        narrow: false,
+        notice: String::new(),
+        save_at: None,
+        session_dirty: false,
+        data,
+        _instance: instance,
+    };
+    let target = std::env::args()
+        .skip(1)
+        .find_map(|arg| web_url(&arg))
+        .map(|url| url.to_string());
+    let mut restored = if browser.prefs.restore_session {
+        load_session(&browser.data.join("session.json"))
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    } else {
+        SessionWindow::default()
+    };
+    restored.retain_profiles(|id| browser.profiles.iter().any(|profile| profile.id == id));
+    browser.active = restored.active.min(MAX_TABS - 1);
+    for page in restored.tabs.into_iter().take(MAX_TABS) {
+        browser.add(Page {
+            profile: Some(page.profile_id),
+            url: page.url,
+        });
+    }
+    if target.is_some() || browser.tabs.is_empty() {
+        if browser.tabs.len() == MAX_TABS {
+            browser.tabs.pop();
+        }
+        browser.active = browser.tabs.len();
+        browser.add(Page {
+            profile: Some(browser.default_profile()),
+            url: target.unwrap_or_default(),
+        });
+    }
+    browser.load_active()?;
+    browser.layout();
+    browser.window.set_visible(true);
+    event_loop.run(move |event, _, flow| {
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                browser.save();
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => browser.layout(),
+            Event::UserEvent(event) => browser.handle(event),
+            _ => {}
+        }
+        if browser
+            .save_at
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            browser.save();
+        }
+        *flow = browser
+            .save_at
+            .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+    });
+}
+
+impl Browser {
+    fn default_profile(&self) -> String {
+        self.profiles
+            .iter()
+            .find(|profile| profile.is_default)
+            .unwrap_or(&self.profiles[0])
+            .id
+            .clone()
+    }
+
+    fn add(&mut self, page: Page) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab {
+            view: None,
+            id,
+            title: String::new(),
+            loading: false,
+            page,
+        });
+    }
+
+    fn new_tab(&mut self, page: Page) {
+        if self.tabs.len() >= MAX_TABS {
+            self.notice = self
+                .prefs
+                .language
+                .text(
+                    "Batas 64 tab tercapai.",
+                    "The 64-tab limit has been reached.",
+                )
+                .into();
+            return;
+        }
+        self.active = self.tabs.len();
+        self.add(page);
+        self.library = false;
+    }
+
+    fn load_active(&mut self) -> wry::Result<()> {
+        let tab = &mut self.tabs[self.active];
+        if tab.view.is_some() || tab.page.url.is_empty() {
+            return Ok(());
+        }
+        let id = tab.id;
+        let title_events = self.proxy.clone();
+        let load_events = self.proxy.clone();
+        let download_events = self.proxy.clone();
+        let downloads = Rc::clone(&self.downloads);
+        let completed = Rc::clone(&self.downloads);
+        let url = tab.page.url.clone();
+        let ephemeral = tab.page.profile.is_none();
+        tab.view = Some(self.platform.build(
+            &self.window,
+            tab.page.profile.as_deref(),
+            &self.data,
+            move |builder| {
+                builder
+                    .with_visible(false)
+                    .with_incognito(ephemeral)
+                    .with_devtools(true)
+                    .with_url(url)
+                    .with_navigation_handler(|url| url == "about:blank" || web_url(&url).is_some())
+                    .with_new_window_req_handler(|url, _| {
+                        if url == "about:blank" || web_url(&url).is_some() {
+                            NewWindowResponse::Allow
+                        } else {
+                            NewWindowResponse::Deny
+                        }
+                    })
+                    .with_document_title_changed_handler(move |title| {
+                        let _ = title_events
+                            .send_event(BrowserEvent::Title(id, title.chars().take(256).collect()));
+                    })
+                    .with_on_page_load_handler(move |phase, url| {
+                        let _ = load_events.send_event(BrowserEvent::Page(id, url, phase));
+                    })
+                    .with_download_started_handler(move |url, path| {
+                        downloads.borrow_mut().start(&url, path)
+                    })
+                    .with_download_completed_handler(move |url, _, success| {
+                        if let Some(result) = completed.borrow_mut().finish(&url, success) {
+                            let _ = download_events.send_event(BrowserEvent::Download(result));
+                        }
+                    })
+            },
+        )?);
+        Ok(())
+    }
+
+    fn layout(&self) {
+        let size = self
+            .window
+            .inner_size()
+            .to_logical::<u32>(self.window.scale_factor());
+        let rect = |x, y, width, height| Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(width, height).into(),
+        };
+        let active = &self.tabs[self.active];
+        let chrome_height = if self.library || active.view.is_none() {
+            size.height
+        } else {
+            CHROME_HEIGHT
+        };
+        let _ = self
+            .chrome
+            .set_bounds(rect(0, 0, size.width.max(1), chrome_height.max(1)));
+        let width = if self.narrow {
+            size.width.min(390)
+        } else {
+            size.width
+        }
+        .max(1);
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if let Some(view) = &tab.view {
+                let visible = index == self.active && !self.library;
+                if visible {
+                    let _ = view.set_bounds(rect(
+                        size.width.saturating_sub(width) / 2,
+                        CHROME_HEIGHT,
+                        width,
+                        size.height.saturating_sub(CHROME_HEIGHT).max(1),
+                    ));
+                }
+                let _ = view.set_visible(visible);
+            }
+        }
+    }
+
+    fn handle(&mut self, event: BrowserEvent) {
+        let mut relayout = false;
+        match event {
+            BrowserEvent::Command(command) => {
+                relayout = true;
+                if let Err(error) = self
+                    .command(command)
+                    .and_then(|()| self.load_active().map_err(|e| e.to_string()))
+                {
+                    self.notice = error;
+                }
+            }
+            BrowserEvent::Page(id, url, phase) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.loading = matches!(phase, PageLoadEvent::Started);
+                    if let Some(url) = web_url(&url) {
+                        tab.page.url = url.to_string();
+                        if !tab.loading && self.prefs.save_history {
+                            if let Some(profile) = &tab.page.profile {
+                                self.history.record_visit(
+                                    profile,
+                                    &tab.page.url,
+                                    &tab.title,
+                                    now_ms(),
+                                );
+                            }
+                        }
+                        self.mark_session();
+                    }
+                }
+            }
+            BrowserEvent::Title(id, title) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.title = title;
+                }
+            }
+            BrowserEvent::Download(result) => {
+                self.notice = match result {
+                    Ok(path) => path.display().to_string(),
+                    Err(message) => message,
+                };
+                self.library = true;
+                relayout = true;
+            }
+        }
+        if relayout {
+            self.layout();
+        }
+        self.render();
+    }
+
+    fn command(&mut self, command: Command) -> Result<(), String> {
+        match command {
+            Command::Ready => {}
+            Command::New { profile } => {
+                let profile =
+                    profile.filter(|id| self.profiles.iter().any(|entry| entry.id == *id));
+                self.new_tab(Page {
+                    profile,
+                    url: String::new(),
+                });
+                self.mark_session();
+            }
+            Command::Select { id } => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    self.active = index;
+                    self.library = false;
+                    self.mark_session();
+                }
+            }
+            Command::Close { id } => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    let tab = self.tabs.remove(index);
+                    if tab.page.profile.is_some() && web_url(&tab.page.url).is_some() {
+                        if self.closed.len() == 20 {
+                            self.closed.remove(0);
+                        }
+                        self.closed.push(tab.page);
+                    }
+                    if self.tabs.is_empty() {
+                        self.add(Page {
+                            profile: Some(self.default_profile()),
+                            url: String::new(),
+                        });
+                    }
+                    if index < self.active {
+                        self.active -= 1;
+                    }
+                    self.active = self.active.min(self.tabs.len() - 1);
+                    self.mark_session();
+                }
+            }
+            Command::Reopen => {
+                if self.tabs.len() < MAX_TABS {
+                    if let Some(page) = self.closed.pop() {
+                        self.new_tab(page);
+                        self.mark_session();
+                    }
+                }
+            }
+            Command::Navigate { text } => {
+                if text.trim().is_empty() {
+                    return Ok(());
+                }
+                let url = normalize_address_input_with_provider(&text, self.prefs.search_provider)?;
+                let url = web_url(url.as_str())
+                    .ok_or_else(|| "Only HTTP(S) addresses are supported".to_owned())?;
+                self.library = false;
+                let tab = &mut self.tabs[self.active];
+                if let Some(view) = &tab.view {
+                    view.load_url(url.as_str()).map_err(|e| e.to_string())?;
+                }
+                tab.page.url = url.into();
+                self.mark_session();
+            }
+            Command::Back | Command::Forward | Command::Reload => {
+                if let Some(view) = &self.tabs[self.active].view {
+                    platform::navigate(view, command);
+                }
+            }
+            Command::DeveloperTools => {
+                if let Some(view) = &self.tabs[self.active].view {
+                    view.open_devtools();
+                }
+            }
+            Command::Viewport => self.narrow = !self.narrow,
+            Command::Library { open } => self.library = open,
+            Command::StopLibrary => self.library = false,
+            Command::CreateProfile { name } => {
+                let profile = create_profile_record(
+                    &self.data.join("profiles"),
+                    &self.data.join("profiles.json"),
+                    &self.data.join("profile_names.json"),
+                    &name,
+                    None,
+                    None,
+                )?;
+                self.new_tab(Page {
+                    profile: Some(profile.id.clone()),
+                    url: String::new(),
+                });
+                self.profiles.push(profile);
+            }
+            Command::Bookmark => {
+                let tab = &self.tabs[self.active];
+                if tab.page.profile.is_none() {
+                    return Ok(());
+                }
+                if let Some(url) = web_url(&tab.page.url) {
+                    if let Some(entry) = self.bookmarks.find_by_url(url.as_str()) {
+                        self.bookmarks.remove_bookmark(&entry.id)?;
+                    } else {
+                        self.bookmarks.upsert_bookmark(
+                            None,
+                            &tab.title,
+                            url.as_str(),
+                            "",
+                            None,
+                            false,
+                            None,
+                            now_ms() / 1_000,
+                        )?;
+                    }
+                }
+            }
+            Command::Language { language } => {
+                self.prefs.language = language;
+                save_preferences(&self.data.join("preferences.json"), &self.prefs)?;
+            }
+            Command::Search { provider } => {
+                self.prefs.search_provider = provider;
+                save_preferences(&self.data.join("preferences.json"), &self.prefs)?;
+            }
+            Command::Restore { enabled } => {
+                self.prefs.restore_session = enabled;
+                save_preferences(&self.data.join("preferences.json"), &self.prefs)?;
+                self.mark_session();
+            }
+        }
+        Ok(())
+    }
+
+    fn render(&self) {
+        let active = &self.tabs[self.active];
+        let tabs: Vec<Value> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let role = tab
+                    .page
+                    .profile
+                    .as_ref()
+                    .and_then(|id| self.profiles.iter().find(|p| &p.id == id));
+                json!({ "id": tab.id, "title": tab.title, "url": tab.page.url,
+                "profile": role.map(|p| p.name.as_str()), "loading": tab.loading })
+            })
+            .collect();
+        let bookmarks: Vec<Value> = if self.library && active.page.profile.is_some() {
+            self.bookmarks
+                .list(None, "")
+                .iter()
+                .take(100)
+                .map(|entry| json!({ "title": entry.title, "url": entry.url }))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let history = if self.library {
+            active
+                .page
+                .profile
+                .as_deref()
+                .map(|id| self.history.list(id, "", 0, 50))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let state = json!({
+            "tabs": tabs, "selected": active.id, "initial": active.view.is_none(),
+            "profiles": self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
+            "defaultProfile": self.default_profile(), "language": self.prefs.language,
+            "provider": self.prefs.search_provider, "restore": self.prefs.restore_session,
+            "library": self.library, "narrow": self.narrow, "notice": self.notice,
+            "bookmarked": active.page.profile.is_some() && self.bookmarks.is_bookmarked(&active.page.url),
+            "bookmarks": bookmarks, "history": history,
+        });
+        let _ = self
+            .chrome
+            .evaluate_script(&format!("window.renderBrowserin({state})"));
+    }
+
+    fn mark_session(&mut self) {
+        self.session_dirty = true;
+        self.save_at = Some(Instant::now() + Duration::from_millis(450));
+    }
+
+    fn save(&mut self) {
+        self.save_at = None;
+        self.history.flush_dirty();
+        if !self.session_dirty {
+            return;
+        }
+        let path = self.data.join("session.json");
+        let result = if self.prefs.restore_session {
+            let active = self.tabs[self.active].id;
+            let mut window = SessionWindow::default();
+            for tab in &self.tabs {
+                if let Some(profile_id) = tab.page.profile.as_ref() {
+                    if let Some(url) = web_url(&tab.page.url) {
+                        if tab.id == active {
+                            window.active = window.tabs.len();
+                        }
+                        window.tabs.push(SessionTab {
+                            profile_id: profile_id.clone(),
+                            url: url.into(),
+                        });
+                    }
+                }
+            }
+            save_session(&path, vec![window])
+        } else {
+            fs::remove_file(path).or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+        };
+        if let Err(error) = &result {
+            eprintln!("Browserin session: {error}");
+        }
+        self.session_dirty = result.is_err();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_url;
+
+    #[test]
+    fn site_views_only_accept_web_urls_without_credentials() {
+        assert!(web_url("https://example.test/").is_some());
+        assert!(web_url("http://localhost:8080/").is_some());
+        for url in [
+            "browserin://app/",
+            "file:///etc/passwd",
+            "https://name:pass@example.test/",
+            "javascript:alert(1)",
+        ] {
+            assert!(web_url(url).is_none(), "{url}");
+        }
+    }
+}
