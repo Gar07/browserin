@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     if phase == "cleanup" {
         #[cfg(target_os = "macos")]
-        cleanup([
+        return cleanup([
             *uuid::Uuid::parse_str(&store_ids[0])?.as_bytes(),
             *uuid::Uuid::parse_str(&store_ids[1])?.as_bytes(),
         ]);
@@ -132,33 +132,41 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(target_os = "macos")]
-fn cleanup(stores: [[u8; 16]; 2]) -> ! {
-    use tao::event::StartCause;
+fn cleanup(stores: [[u8; 16]; 2]) -> Result<(), Box<dyn Error>> {
     use wry::{WebView, WebViewExtDarwin};
 
     let event_loop = EventLoopBuilder::<bool>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_visible(false)
+        .build(&event_loop)?;
+    let view = WebViewBuilder::new().with_incognito(true).build(&window)?;
     let proxy = event_loop.create_proxy();
     let mut completed = 0;
-    let mut success = true;
+    let mut pending = false;
     event_loop.run(move |event, _, flow| {
+        let _keep_alive = (&view, &window);
         *flow = ControlFlow::Wait;
         match event {
-            Event::NewEvents(StartCause::Init) => {
-                for id in stores {
-                    let proxy = proxy.clone();
-                    WebView::remove_data_store(&id, move |result| {
-                        if let Err(error) = &result {
-                            eprintln!("Unable to remove temporary WebKit store: {error}");
-                        }
-                        let _ = proxy.send_event(result.is_ok());
-                    });
-                }
+            Event::MainEventsCleared if !pending && completed < stores.len() => {
+                pending = true;
+                let proxy = proxy.clone();
+                println!("Removing temporary WebKit store {}", completed + 1);
+                WebView::remove_data_store(&stores[completed], move |result| {
+                    if let Err(error) = &result {
+                        eprintln!("Unable to remove temporary WebKit store: {error}");
+                    }
+                    let _ = proxy.send_event(result.is_ok());
+                });
             }
             Event::UserEvent(removed) => {
-                success &= removed;
+                if !removed {
+                    *flow = ControlFlow::ExitWithCode(1);
+                    return;
+                }
+                pending = false;
                 completed += 1;
                 if completed == stores.len() {
-                    *flow = ControlFlow::ExitWithCode(i32::from(!success));
+                    *flow = ControlFlow::Exit;
                 }
             }
             _ => {}

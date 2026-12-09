@@ -66,7 +66,7 @@ const report = stage => fetch(
         return cls.script(role, phase, """
 window.addEventListener("message", event => {
     if (event.origin === location.origin && event.source === popup && event.data === role) {
-        document.title = "Browserin fixture complete";
+        setTimeout(() => { document.title = "Browserin fixture complete"; }, 3500);
     }
 });
 let popup;
