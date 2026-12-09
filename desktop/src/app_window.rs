@@ -111,7 +111,6 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const WM_BROWSER_LOCK_CHANGED: u32 = WM_APP_EVENT + 20;
 const TIMER_SAVE_SESSION: usize = 71;
 const TIMER_CHECK_UPDATE: usize = 72;
-const TIMER_CONTROL_NAMES: usize = 73;
 const TIMER_PROFILE_ACTIVITY: usize = 74;
 const WM_QUERY_BROWSER_END_SESSION: u32 = 0x0011;
 static APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
@@ -1531,11 +1530,11 @@ pub fn create_browser_window(
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
         let _ = SetTimer(Some(hwnd), TIMER_SLEEP_TICK, 30_000, None);
-        let _ = SetTimer(Some(hwnd), TIMER_CONTROL_NAMES, 150, None);
     }
 
     {
         let mut bw = win.borrow_mut();
+        bw.refresh_control_names();
         let notifier = bw.download_notifier();
         bw.core.torrents.set_notify(notifier);
         bw.enforce_cache_limit_now(true);
@@ -9979,11 +9978,6 @@ unsafe extern "system" fn main_wnd_proc(
                 let _ = KillTimer(Some(hwnd), TIMER_CHECK_UPDATE);
                 if let Ok(bw) = bundle.state.try_borrow() {
                     check_github_release_async(hwnd, bw.tx.clone());
-                }
-            } else if tid == TIMER_CONTROL_NAMES {
-                if let Ok(bw) = bundle.state.try_borrow() {
-                    let _ = KillTimer(Some(hwnd), TIMER_CONTROL_NAMES);
-                    bw.refresh_control_names();
                 }
             } else if tid == TIMER_PROFILE_ACTIVITY {
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
