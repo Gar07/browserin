@@ -10,6 +10,8 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 - Added system high-contrast support, names for native address, search, and password fields, and Indonesian installer messages.
 - Scoped WebView messages and simulated geolocation, staged profile imports, and routed unsigned updates through a checksum-identified release page.
 - Added isolated Gar07 preview packages with workflow checksums and installer lifecycle smoke tests.
+- Updated Serde and serde_json to replace yanked packages and address three RustSec advisories.
+- Pinned the upstream uTP fix for the Ringbuf advisory until it is published on crates.io.
 
 ## 1.0.9
 
