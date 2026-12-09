@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "browserin"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "roletab_core",
  "serde_json",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "roletab_core"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "adblock",
  "argon2",

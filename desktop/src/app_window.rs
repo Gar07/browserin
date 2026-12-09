@@ -272,6 +272,21 @@ fn stage_rect_to_logical(r: StageRect) -> LogicalRect {
     LogicalRect::new(r.x, r.y, r.w, r.h)
 }
 
+fn compute_mobile_sim_stage_container(vp: LogicalRect, drawer: Option<DrawerTab>) -> StageRect {
+    match drawer {
+        Some(DrawerTab::Bookmarks) => {
+            let eff_w = (vp.w - DRAWER_WIDTH_DIP).max(260.0);
+            let dw = (vp.w - eff_w).max(0.0);
+            StageRect::new(vp.x + dw, vp.y, eff_w, vp.h)
+        }
+        Some(_) => {
+            let eff_w = (vp.w - DRAWER_WIDTH_DIP).max(260.0);
+            StageRect::new(vp.x, vp.y, eff_w, vp.h)
+        }
+        None => StageRect::new(vp.x, vp.y, vp.w, vp.h),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MobileSimDropdownKind {
     Device,
@@ -1170,6 +1185,7 @@ enum PendingModal {
         message: String,
     },
     ConfirmSyncClick(String),
+    ConfirmDefaultBrowserUnregister,
     MobileCustomDevice(String),
     MobileCustomCoords(String),
 }
@@ -2145,16 +2161,8 @@ impl BrowserWindow {
         if !self.is_dev_mode() || !t.mobile_sim.enabled || self.html_fullscreen_ctrl.is_some() {
             return None;
         }
-        let vp = self.viewport_rect_dip;
-        let eff_w = if self.drawer.is_some() {
-            (vp.w - DRAWER_WIDTH_DIP).max(260.0)
-        } else {
-            vp.w
-        };
-        Some(compute_stage_layout(
-            StageRect::new(vp.x, vp.y, eff_w, vp.h),
-            &t.mobile_sim,
-        ))
+        let container = compute_mobile_sim_stage_container(self.viewport_rect_dip, self.drawer);
+        Some(compute_stage_layout(container, &t.mobile_sim))
     }
 
     fn set_active_mobile_sim_enabled(&mut self, enable: bool) {
@@ -2194,8 +2202,14 @@ impl BrowserWindow {
         }
         self.layout_children();
         if need_reload {
-            if let Some(ctrl) = self.controllers.borrow().get(&id) {
-                ctrl.reload();
+            if let Some(t) = self.tabs.iter().find(|x| x.entry.id == id) {
+                let scale = self
+                    .active_mobile_sim_layout(t)
+                    .map(|m| m.effective_scale)
+                    .unwrap_or(1.0);
+                if let Some(ctrl) = self.controllers.borrow().get(&id) {
+                    ctrl.reload_after_mobile_simulation_sync(&t.mobile_sim, scale);
+                }
             }
         }
         self.repaint();
@@ -3078,7 +3092,6 @@ impl BrowserWindow {
             total_memory_mb: total_mem,
             prefs,
             lock_enabled: self.core.lock.is_enabled(),
-            vault_format_label: self.core.passwords.vault_format_label().to_string(),
             default_browser_status: self.default_browser_status,
             default_browser_notice: self.default_browser_notice.clone(),
             update_result: self.update_result.clone(),
@@ -5104,8 +5117,14 @@ impl BrowserWindow {
         self.layout_children();
         if need_reload {
             if let Some(tid) = active_id {
-                if let Some(ctrl) = self.controllers.borrow().get(&tid) {
-                    ctrl.reload();
+                if let Some(t) = self.tabs.iter().find(|x| x.entry.id == tid) {
+                    let scale = self
+                        .active_mobile_sim_layout(t)
+                        .map(|m| m.effective_scale)
+                        .unwrap_or(1.0);
+                    if let Some(ctrl) = self.controllers.borrow().get(&tid) {
+                        ctrl.reload_after_mobile_simulation_sync(&t.mobile_sim, scale);
+                    }
                 }
             }
         }
@@ -6005,6 +6024,7 @@ impl BrowserWindow {
             }
             self.sync_drawer(true);
         }
+        self.layout_children();
         self.repaint();
     }
 
@@ -6013,6 +6033,7 @@ impl BrowserWindow {
             DrawerAction::Close => {
                 self.drawer = None;
                 self.drawer_win.hide();
+                self.layout_children();
                 self.repaint();
             }
             DrawerAction::SelectMonitorTab(sub) => {
@@ -6374,16 +6395,7 @@ impl BrowserWindow {
                 self.sync_drawer(false);
             }
             DrawerAction::DefaultBrowserUnregister => {
-                match unregister_default_browser() {
-                    Ok(()) => {
-                        self.default_browser_status = query_default_browser_status();
-                        self.default_browser_notice = Some("Registrasi Browser Default dihapus.".into());
-                    }
-                    Err(e) => {
-                        self.default_browser_notice = Some(e);
-                    }
-                }
-                self.sync_drawer(false);
+                self.pending_modal = Some(PendingModal::ConfirmDefaultBrowserUnregister);
             }
             DrawerAction::OpenDropdown(_) => {}
             DrawerAction::AdblockAddWhitelist => {
@@ -6754,6 +6766,18 @@ impl BrowserWindow {
                     }
                     if self.active_tab_id.as_deref() == Some(base_id) {
                         self.sync_url_edit();
+                    }
+                    let mut resync_mobile_sim = false;
+                    if pane == PaneRole::Desktop && success && self.is_dev_mode() {
+                        if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            if t.mobile_sim.enabled {
+                                t.last_mobile_sim_sig = None;
+                                resync_mobile_sim = true;
+                            }
+                        }
+                    }
+                    if resync_mobile_sim {
+                        self.layout_children();
                     }
                     self.repaint();
                 }
@@ -7522,6 +7546,7 @@ impl BrowserWindow {
                             "ab:manage" => {
                                 self.monitor_subtab = MonitorSubTab::Settings;
                                 self.drawer = Some(DrawerTab::Monitor);
+                                self.layout_children();
                                 self.sync_drawer(false);
                                 self.repaint();
                             }
@@ -7622,6 +7647,7 @@ impl BrowserWindow {
                             } else {
                                 self.torrents = self.core.torrents.snapshot_tasks();
                                 self.drawer = Some(DrawerTab::Downloads);
+                                self.layout_children();
                                 self.sync_drawer(true);
                                 self.repaint();
                             }
@@ -9181,16 +9207,17 @@ fn exec_pending_modal(bundle: &WindowBundle) {
             path,
         } => {
             let msg = format!(
-                "Hapus permanen berkas unduhan ini dari disk beserta riwayatnya?\n\nNama: {name}\nLokasi: {path}"
+                "Pindahkan berkas unduhan ini ke Recycle Bin dan hapus dari riwayat?\n\nNama: {name}\nLokasi: {path}"
             );
             if show_warning_confirm_modal(
                 hwnd,
-                factories,
+                factories.clone(),
                 palette,
-                "Hapus Unduhan dari Disk",
+                "Hapus Unduhan ke Recycle Bin",
                 &msg,
                 "Hapus",
             ) {
+                let mut delete_err: Option<String> = None;
                 if is_torrent {
                     core.torrents.remove_task(&id, true);
                 } else {
@@ -9204,11 +9231,51 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                             }
                         }
                     }
-                    core.downloads.remove_entry_with_disk(&id, true);
+                    if let Err(err) = core.downloads.try_remove_entry_with_disk(&id, true) {
+                        delete_err = Some(err);
+                    }
                 }
                 let mut bw = bundle.state.borrow_mut();
                 bw.downloads = core.downloads.list();
                 bw.torrents = core.torrents.snapshot_tasks();
+                bw.sync_drawer(false);
+                bw.repaint();
+                drop(bw);
+                if let Some(err) = delete_err {
+                    let _ = show_confirm_modal(
+                        hwnd,
+                        factories,
+                        palette,
+                        "Gagal Memindahkan ke Recycle Bin",
+                        &err,
+                        "Tutup",
+                    );
+                }
+            }
+        }
+        PendingModal::ConfirmDefaultBrowserUnregister => {
+            let msg = concat!(
+                "Hapus registrasi Browserin dari daftar Default Apps Windows?\n\n",
+                "Asosiasi protokol HTTP/HTTPS serta berkas HTML dan PDF untuk akun ini akan dilepas dari Windows Settings."
+            );
+            if show_warning_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Hapus Registrasi Browser Default?",
+                msg,
+                "Hapus",
+            ) {
+                let mut bw = bundle.state.borrow_mut();
+                match unregister_default_browser() {
+                    Ok(()) => {
+                        bw.default_browser_status = query_default_browser_status();
+                        bw.default_browser_notice = Some("Registrasi Browser Default dihapus.".into());
+                    }
+                    Err(e) => {
+                        bw.default_browser_notice = Some(e);
+                    }
+                }
                 bw.sync_drawer(false);
                 bw.repaint();
             }
@@ -9987,6 +10054,18 @@ mod tests {
             cfg.geo.longitude,
         );
         assert!(dist <= roletab_core::mobile_sim::MEDAN_RANDOM_RADIUS_M + 0.01);
+
+        // Hiding DeveloperToolbox shifts Mobile Sim stage container & expands webview scale consistently
+        let vp = LogicalRect::new(0.0, 78.0, 1280.0, 720.0);
+        let open_c = compute_mobile_sim_stage_container(vp, Some(DrawerTab::DeveloperToolbox));
+        let closed_c = compute_mobile_sim_stage_container(vp, None);
+        let s_open = compute_stage_layout(open_c, &cfg);
+        let s_closed = compute_stage_layout(closed_c, &cfg);
+        assert!(s_closed.webview.x > s_open.webview.x);
+        assert!(s_closed.effective_scale >= s_open.effective_scale);
+
+        let bm_c = compute_mobile_sim_stage_container(vp, Some(DrawerTab::Bookmarks));
+        assert_eq!(bm_c.x, DRAWER_WIDTH_DIP);
     }
 
     #[test]

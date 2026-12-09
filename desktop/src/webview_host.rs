@@ -50,7 +50,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler,
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, BrowserProcessExitedEventHandler,
-    BytesReceivedChangedEventHandler, ClearBrowsingDataCompletedHandler,
+    BytesReceivedChangedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ClearBrowsingDataCompletedHandler,
     ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
@@ -783,6 +784,7 @@ impl TabWebView {
             self.call_cdp("Emulation.setUserAgentOverride", &reset_ua);
         }
 
+        self.call_cdp("Emulation.resetPageScaleFactor", "{}");
         self.call_cdp(
             "Emulation.setDeviceMetricsOverride",
             &build_device_metrics_cdp_json(cfg, scale),
@@ -806,9 +808,27 @@ impl TabWebView {
         }
     }
 
+    /// Ensures active Mobile Sim device metrics have finished committing via CDP before
+    /// reloading the page, preventing scale/clipping races on toggle OFF -> ON.
+    pub fn reload_after_mobile_simulation_sync(&self, cfg: &MobileSimConfig, scale: f32) {
+        let m = windows::core::HSTRING::from("Emulation.setDeviceMetricsOverride");
+        let p = windows::core::HSTRING::from(build_device_metrics_cdp_json(cfg, scale));
+        let core_c = self.core.clone();
+        let cb = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_hr, _res| {
+            unsafe {
+                let _ = core_c.Reload();
+            }
+            Ok(())
+        }));
+        if unsafe { self.core.CallDevToolsProtocolMethod(&m, &p, Some(&cb)) }.is_err() {
+            self.reload();
+        }
+    }
+
     /// Clears standalone Mobile Simulation CDP overrides and restores Desktop defaults.
     pub fn clear_mobile_simulation(&self) {
         self.geo_override_active.set(false);
+        self.call_cdp("Emulation.resetPageScaleFactor", "{}");
         self.call_cdp("Emulation.clearDeviceMetricsOverride", "{}");
         self.call_cdp(
             "Emulation.setTouchEmulationEnabled",

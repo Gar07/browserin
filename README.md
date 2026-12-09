@@ -36,6 +36,11 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 
 ![Dual-View Responsive QA](screenshots/dual-veiw-responsive-qa.png)
 
+### 3. Mobile Sim (Simulasi Perangkat Mobile & Lokasi GPS)
+Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, atau ukuran kustom) lengkap dengan panel kontrol langsung untuk orientasi *Portrait/Landscape*, *User-Agent*, skema warna *Dark/Light*, simulasi *Virtual Keyboard*, skala zoom, serta *spoofing* koordinat GPS:
+
+![Mobile Sim](screenshots/mobile-sim.png)
+
 ---
 
 ## Mengapa Pakai Browserin?
@@ -75,7 +80,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - **Mobile Sim (Complete Mobile Simulation):** Uji 1 perangkat mobile penuh di area browser dengan panel kontrol langsung di samping frame (`iPhone SE` / `15 Pro` / `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, dan ukuran `Custom`), rotasi **Portrait/Landscape**, **User-Agent & Client Hints**, sentuhan mouse-to-touch, skema warna **Dark/Light**, simulasi **Virtual Keyboard**, skala zoom, serta **spoofing koordinat GPS** (`Latitude`, `Longitude`, preset kota, dan pengacakan radius `1`/`5`/`10`/`15 km`).
 
 ### Ad Blocker & Pemblokir Pop-Up Offline
-- **Pemblokiran Jaringan & Kosmetik (`adblock-rust`):** Menyaring skrip/domain iklan dan pelacak di tingkat permintaan web serta menyembunyikan banner iklan dan *transparent click-overlay* di halaman.
+- **Pemblokiran Jaringan & Kosmetik Offline:** Menyaring skrip/domain iklan dan pelacak di tingkat permintaan web serta menyembunyikan banner iklan dan *transparent click-overlay* di halaman.
 - **Pemblokir Pop-Up Cerdas:** Menahan banjir pop-up iklan (`NewWindowRequested`) dan jendela mini liar sambil tetap meloloskan pop-up autentikasi **OAuth / SSO** dan navigasi tautan normal.
 - **Indikator Perisai Address Bar:** Menampilkan status proteksi serta jumlah elemen terblokir pada tab aktif beserta popup cepat untuk **Bypass Situs Ini** atau mematikan proteksi sementara. Saat Ad Blocker dinonaktifkan, indikator perisai disembunyikan sepenuhnya agar Address Bar tetap lega.
 - **Kontrol & Whitelist:** Atur tingkat blokir (`Standar` / `Agresif`), blokir pop-up, tampilan angka blokir, serta daftar **Whitelist** domain melalui tab **Pengaturan**.
@@ -84,11 +89,11 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 - **Proxy & DNS per Profil:** Konfigurasi **Proxy** (`Direct`, `HTTP`, `SOCKS5`) dan **DNS** (`System`, preset *DNS over HTTPS*, atau *Custom DoH*) terpisah untuk setiap profil.
 - **Kontrol Suara Universal & Per Tab:** Atur volume master, mute global, serta pantau atau bisukan suara langsung pada tiap tab (termasuk proses audio turunan WebView2).
 - **Riwayat per Profil & Saran Omnibox:** Riwayat kunjungan dipisah per profil, dapat dicari langsung dari Address Bar, dan mendukung pengaturan masa simpan (`7` / `30` / `90` hari atau selamanya).
-- **Password Vault Terenkripsi:** Penyimpanan dan *autofill* kata sandi terisolasi per profil menggunakan enkripsi **ChaCha20-Poly1305 AEAD (`BRV2`)** dengan kunci master tersegel **Windows DPAPI** di luar folder sesi WebView2.
-- **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi berbasis **Argon2id**, dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif, dan pintasan cepat `Ctrl + Shift + L`.
+- **Password Vault Terenkripsi:** Penyimpanan dan *autofill* kata sandi terisolasi per profil di luar folder sesi browsing biasa.
+- **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi utama lokal, dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif, dan pintasan cepat `Ctrl + Shift + L`.
 
 ### Download Manager, Torrent & Produktivitas
-- **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent paralel (`magnet:` maupun `.torrent` via `librqbit`) terpadu dalam satu kartu sidebar **Unduhan** yang ringkas dengan menu aksi (`...`), konfirmasi **Hapus dari Disk**, opsi folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.
+- **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent paralel (`magnet:` maupun `.torrent`) terpadu dalam satu kartu sidebar **Unduhan** yang ringkas dengan menu aksi (`...`), konfirmasi **Hapus dari Disk** ke Recycle Bin, opsi folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.
 - **Built-in Media & PDF Viewer:** Buka berkas lokal PDF, video (`MP4`/`WebM`), audio (`MP3`/`WAV`/`FLAC`/`OGG`/`M4A`), dan gambar langsung di **tab Ephemeral terisolasi** tanpa label peran tambahan, lengkap dengan favicon sesuai tipe media serta dukungan asosiasi berkas `.pdf` Windows.
 - **Floating Sidebar Overlay:** Panel **Riwayat**, **Profil**, **Unduhan**, **Workspace**, **Monitor & Setelan**, serta **Developer Toolbox** mengambang di atas halaman tanpa menggeser ukuran viewport web aktif.
 - **Task Monitor & Crash Recovery:** Pantau penggunaan memori dan PID per profil, serta pulihkan tab yang mengalami crash tanpa mematikan tab lain.
@@ -133,7 +138,7 @@ Bandingkan tata letak Desktop dan Mobile berdampingan dalam satu navigasi dan sa
 ## Keamanan & Privasi
 
 - **100% Lokal Tanpa Telemetri:** Seluruh sesi login, cookies, preferensi, DNS profil, riwayat, Ad Blocker filter/whitelist, kata sandi vault, dan workspace tersimpan lokal di direktori Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
-- **Kriptografi Lokal Modern:** *Browser Lock* memakai hash **Argon2id**, sedangkan *Password Vault* per profil dienkripsi dengan **ChaCha20-Poly1305 AEAD** dan master key yang dilindungi **Windows DPAPI**.
+- **Penyimpanan Sandi Terproteksi:** *Browser Lock* dan *Password Vault* per profil diamankan dan terenkripsi secara lokal.
 - **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan jembatan pesan tervalidasi tanpa mengekspos API sistem host secara bebas.
 
 ---
@@ -161,7 +166,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.8" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.0.9" packaging/windows/browserin.iss
 ```
 
 </details>

@@ -706,7 +706,7 @@ impl TorrentManager {
             false
         };
         if !sent_to_worker && delete_files && !shared_by_other {
-            delete_torrent_payload_from_disk(&removed, meta_bytes.as_deref());
+            delete_torrent_payload_from_disk(&removed, meta_bytes.as_deref(), None, None, &[]);
         }
         Self::persist_snapshot(&self.store_path, &self.entries);
         self.emit_notify();
@@ -1046,21 +1046,41 @@ fn handle_worker_cmd(
                     .iter()
                     .any(|t| !hash_hex.is_empty() && t.info_hash.eq_ignore_ascii_case(&hash_hex));
                 if !shared_by_other {
-                    // Guard against librqbit `Session::delete` panic when metadata is not yet resolved.
+                    let resolved_dir = h.output_folder().to_path_buf();
+                    let resolved_name = h.name();
+                    let extra_rel_paths: Vec<PathBuf> = h
+                        .with_metadata(|m| {
+                            m.file_infos
+                                .iter()
+                                .map(|fi| fi.relative_filename.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    // Guard against librqbit `Session::delete` panic when metadata is not yet resolved,
+                    // and always pass `delete_files = false` so payload deletion goes through Recycle Bin.
                     if h.with_metadata(|_| ()).is_ok() {
-                        let _ = rt.block_on(session.delete(TorrentIdOrHash::Id(h.id()), delete_files));
+                        let _ = rt.block_on(session.delete(TorrentIdOrHash::Id(h.id()), false));
                     } else {
                         let _ = rt.block_on(session.pause(&h));
-                        if delete_files {
-                            delete_torrent_payload_from_disk(
-                                &fallback_entry,
-                                fallback_meta_bytes.as_deref(),
-                            );
-                        }
+                    }
+                    if delete_files {
+                        delete_torrent_payload_from_disk(
+                            &fallback_entry,
+                            fallback_meta_bytes.as_deref(),
+                            Some(resolved_dir.as_path()),
+                            resolved_name.as_deref(),
+                            &extra_rel_paths,
+                        );
                     }
                 }
             } else if delete_files {
-                delete_torrent_payload_from_disk(&fallback_entry, fallback_meta_bytes.as_deref());
+                delete_torrent_payload_from_disk(
+                    &fallback_entry,
+                    fallback_meta_bytes.as_deref(),
+                    None,
+                    None,
+                    &[],
+                );
             }
         }
         WorkerCmd::AddFinished {
@@ -1190,11 +1210,46 @@ fn handle_worker_cmd(
     false
 }
 
-fn delete_torrent_payload_from_disk(entry: &TorrentTaskEntry, meta_bytes: Option<&[u8]>) {
-    let base = PathBuf::from(&entry.save_dir);
+fn delete_torrent_payload_from_disk(
+    entry: &TorrentTaskEntry,
+    meta_bytes: Option<&[u8]>,
+    resolved_dir: Option<&Path>,
+    resolved_name: Option<&str>,
+    extra_rel_paths: &[PathBuf],
+) {
+    let base = resolved_dir
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from(&entry.save_dir));
     if !base.exists() {
         return;
     }
+
+    // Move top-level single-file or multi-file torrent directory to Recycle Bin first as one item.
+    for raw_name in resolved_name.into_iter().chain(std::iter::once(entry.name.as_str())) {
+        let trimmed = raw_name.trim();
+        if !trimmed.is_empty() {
+            let safe_single = Path::new(trimmed)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if safe_single {
+                let candidate = base.join(trimmed);
+                if candidate != base && candidate.exists() {
+                    let _ = crate::downloads::move_path_to_recycle_bin(&candidate);
+                }
+            }
+        }
+    }
+
+    for rel in extra_rel_paths {
+        if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            let full = base.join(rel);
+            if full.exists() {
+                let _ = crate::downloads::move_path_to_recycle_bin(&full);
+            }
+        }
+    }
+
     if let Some(bytes) = meta_bytes {
         if let Ok(parsed) = torrent_from_bytes(bytes) {
             if let Ok(validated) = parsed.info.data.validate() {
@@ -1202,26 +1257,10 @@ fn delete_torrent_payload_from_disk(entry: &TorrentTaskEntry, meta_bytes: Option
                     let rel = item.filename.to_pathbuf();
                     if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
                         let full = base.join(&rel);
-                        if full.is_file() {
-                            let _ = fs::remove_file(&full);
+                        if full.exists() {
+                            let _ = crate::downloads::move_path_to_recycle_bin(&full);
                         }
                     }
-                }
-            }
-        }
-    }
-    let trimmed = entry.name.trim();
-    if !trimmed.is_empty() {
-        let safe_single = Path::new(trimmed)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-        if safe_single {
-            let candidate = base.join(trimmed);
-            if candidate != base {
-                if candidate.is_file() {
-                    let _ = fs::remove_file(&candidate);
-                } else if candidate.is_dir() {
-                    let _ = fs::remove_dir_all(&candidate);
                 }
             }
         }
@@ -1729,6 +1768,37 @@ mod tests {
         assert!(mgr.remove_task("tor-del", true));
         assert!(!file_b.exists(), "delete_files=true must remove payload on disk");
         assert!(dl_dir.is_dir(), "parent Downloads folder must stay intact");
+
+        // Multi-file torrent directory removal should delete only that folder and keep siblings intact.
+        let mf_dir = dl_dir.join("MultiFolder");
+        fs::create_dir_all(&mf_dir).unwrap();
+        fs::write(mf_dir.join("part1.bin"), b"one").unwrap();
+        fs::write(mf_dir.join("part2.bin"), b"two").unwrap();
+        let mf_entry = TorrentTaskEntry {
+            id: "tor-multi".into(),
+            info_hash: "3333333333333333333333333333333333333333".into(),
+            name: "MultiFolder".into(),
+            profile_id: "p1".into(),
+            profile_name: "Admin".into(),
+            profile_color: "#2563eb".into(),
+            is_ephemeral: false,
+            source_uri: "magnet:?xt=urn:btih:3333333333333333333333333333333333333333".into(),
+            save_dir: dl_dir.display().to_string(),
+            total_bytes: 6,
+            downloaded_bytes: 6,
+            uploaded_bytes: 0,
+            download_bps: 0,
+            upload_bps: 0,
+            peers: 0,
+            seeds: 0,
+            state: TorrentState::Completed,
+            error: None,
+            added_at_secs: 30,
+            meta_file_name: None,
+        };
+        delete_torrent_payload_from_disk(&mf_entry, None, None, None, &[]);
+        assert!(!mf_dir.exists(), "multi-file torrent folder must be removed cleanly");
+        assert!(file_a.is_file(), "unrelated sibling file must remain intact");
 
         let _ = fs::remove_dir_all(base);
     }

@@ -13,6 +13,78 @@ use crate::state::{DownloadEngineKind, DownloadEntry, DownloadStatus};
 
 pub const MIN_SEGMENT_CHUNK_BYTES: u64 = 256 * 1024;
 
+/// Builds a Windows `SHFileOperationW` double-null-terminated UTF-16 path string,
+/// stripping extended `\\?\` prefixes and rejecting empty or drive-root paths.
+pub fn build_recycle_bin_double_null_path(path: &Path) -> Result<Vec<u16>, String> {
+    if path.as_os_str().is_empty() {
+        return Err("Path kosong tidak dapat dipindahkan ke Recycle Bin".to_string());
+    }
+    let abs = std::path::absolute(path)
+        .map_err(|e| format!("Gagal memproses path berkas: {e}"))?;
+    let raw = abs.to_string_lossy();
+    let trimmed = raw
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&raw)
+        .trim_end_matches(['\\', '/']);
+    let bytes = trimmed.as_bytes();
+    let is_drive_root = bytes.len() == 2 && bytes[1] == b':';
+    if trimmed.is_empty() || is_drive_root {
+        return Err("Path root atau kosong tidak boleh dihapus".to_string());
+    }
+    let mut wide: Vec<u16> = trimmed.encode_utf16().collect();
+    wide.push(0);
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Moves a file or directory to the OS Recycle Bin / Trash instead of permanently deleting it.
+pub fn move_path_to_recycle_bin(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() || !path.exists() {
+        return Ok(());
+    }
+    let wide = build_recycle_bin_double_null_path(path)?;
+
+    #[cfg(all(windows, not(test)))]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{
+            FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE,
+            SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+
+        let mut op = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: PCWSTR::from_raw(wide.as_ptr()),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+            ..Default::default()
+        };
+        let res = unsafe { SHFileOperationW(&mut op) };
+        if res != 0 || op.fAnyOperationsAborted.as_bool() {
+            return Err(format!("Gagal memindahkan ke Recycle Bin (kode {res})"));
+        }
+        return Ok(());
+    }
+
+    #[cfg(test)]
+    {
+        let _ = wide;
+        if path.is_dir() {
+            fs::remove_dir_all(path)
+                .map_err(|e| format!("Gagal membersihkan folder uji: {e}"))?;
+        } else {
+            fs::remove_file(path)
+                .map_err(|e| format!("Gagal membersihkan berkas uji: {e}"))?;
+        }
+        return Ok(());
+    }
+
+    #[cfg(all(not(windows), not(test)))]
+    {
+        let _ = wide;
+        Err("Pemindahan ke Trash/Recycle Bin belum didukung di OS ini".to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ByteSegment {
     pub index: u8,
@@ -1093,27 +1165,43 @@ impl DownloadManager {
         self.remove_entry_with_disk(dl_id, false);
     }
 
-    /// Removes a download entry from history, optionally deleting the completed file on disk too.
+    /// Removes a download entry from history, optionally moving the completed file on disk to Recycle Bin.
     pub fn remove_entry_with_disk(&self, dl_id: &str, delete_from_disk: bool) {
+        let _ = self.try_remove_entry_with_disk(dl_id, delete_from_disk);
+    }
+
+    /// Removes a download entry from history, moving any disk file to the Recycle Bin when
+    /// `delete_from_disk` is true and returning an error if recycling fails.
+    pub fn try_remove_entry_with_disk(
+        &self,
+        dl_id: &str,
+        delete_from_disk: bool,
+    ) -> Result<(), String> {
         if let Some(ctrl) = self.controls.lock().unwrap().get(dl_id).cloned() {
             ctrl.purge.store(true, Ordering::SeqCst);
             ctrl.cancel.store(true, Ordering::SeqCst);
         }
         let path_opt = {
-            let mut guard = self.entries.lock().unwrap();
-            let pos = guard.iter().position(|d| d.id == dl_id);
-            pos.map(|i| guard.remove(i).path)
+            let guard = self.entries.lock().unwrap();
+            guard.iter().find(|d| d.id == dl_id).map(|d| d.path.clone())
         };
         if let Some(p_str) = path_opt {
             let p = Path::new(&p_str);
             let _ = fs::remove_file(part_file_path(p));
             let _ = fs::remove_file(part_meta_path(p));
-            if delete_from_disk && p.is_file() {
-                let _ = fs::remove_file(p);
+            if delete_from_disk && p.exists() {
+                move_path_to_recycle_bin(p)?;
+            }
+        }
+        {
+            let mut guard = self.entries.lock().unwrap();
+            if let Some(pos) = guard.iter().position(|d| d.id == dl_id) {
+                guard.remove(pos);
             }
         }
         self.speed_tracker.lock().unwrap().remove(dl_id);
         self.persist_entries();
+        Ok(())
     }
 
     pub fn clear_finished(&self) {
@@ -2372,5 +2460,20 @@ mod tests {
         assert!(reloaded.list().is_empty());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recycle_bin_path_builder_strips_unc_and_rejects_empty_or_root_paths() {
+        assert!(build_recycle_bin_double_null_path(Path::new("")).is_err());
+        #[cfg(windows)]
+        {
+            assert!(build_recycle_bin_double_null_path(Path::new(r"C:\")).is_err());
+            assert!(build_recycle_bin_double_null_path(Path::new(r"\\?\D:\")).is_err());
+            let encoded = build_recycle_bin_double_null_path(Path::new(r"\\?\D:\Downloads\My File.pdf\"))
+                .expect("valid file path must encode");
+            assert!(encoded.ends_with(&[0, 0]));
+            let decoded = String::from_utf16(&encoded[..encoded.len() - 2]).unwrap();
+            assert_eq!(decoded, r"D:\Downloads\My File.pdf");
+        }
     }
 }

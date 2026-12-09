@@ -251,7 +251,6 @@ pub struct DrawerSnapshot {
     pub total_memory_mb: u64,
     pub prefs: AppPreferences,
     pub lock_enabled: bool,
-    pub vault_format_label: String,
     pub default_browser_status: DefaultBrowserStatus,
     pub default_browser_notice: Option<String>,
     pub update_result: Option<UpdateCheckResult>,
@@ -541,6 +540,25 @@ pub fn compute_default_browser_action_layout(
     } else {
         (LogicalRect::new(x, y, card_w, btn_h), primary_lbl, None)
     }
+}
+
+/// Computes compact horizontal rects for the Info tab updater anchor links without a pipe separator.
+pub fn compute_info_update_link_rects(
+    card_x: f32,
+    lnk_y: f32,
+    chk_text_w: f32,
+    ins_text_w: f32,
+    show_install: bool,
+) -> (LogicalRect, Option<LogicalRect>) {
+    let chk_w = chk_text_w.ceil().clamp(64.0, 140.0);
+    let chk_r = LogicalRect::new(card_x + 12.0, lnk_y, chk_w, 22.0);
+    let ins_r = if show_install {
+        let ins_w = ins_text_w.ceil().clamp(64.0, 140.0);
+        Some(LogicalRect::new(chk_r.x + chk_r.w + 16.0, lnk_y, ins_w, 22.0))
+    } else {
+        None
+    };
+    (chk_r, ins_r)
 }
 
 /// Menghitung posisi tombol link header `Clear All Cache` pada sidebar Kelola Profil agar tidak tumpang tindih.
@@ -2732,21 +2750,27 @@ pub fn paint_drawer(
                             TextAlign::Left,
                         );
                         let lnk_y = up_card.y + up_card_h - 32.0;
-                        let chk_r = LogicalRect::new(up_card.x + 12.0, lnk_y, 108.0, 22.0);
+                        let show_install = data
+                            .update_result
+                            .as_ref()
+                            .is_some_and(|u| u.available && u.download_url.is_some());
+                        let chk_tw = measure_text_width(&f.dwrite, &f.ui_11, "Cek Pembaruan");
+                        let ins_tw = if show_install {
+                            measure_text_width(&f.dwrite, &f.ui_11, "Pasang Update")
+                        } else {
+                            0.0
+                        };
+                        let (chk_r, ins_r_opt) = compute_info_update_link_rects(
+                            up_card.x,
+                            lnk_y,
+                            chk_tw,
+                            ins_tw,
+                            show_install,
+                        );
                         draw_anchor_link(rt, f, pal, chk_r, "Cek Pembaruan", false, body_hover, TextAlign::Left);
                         push_clipped_hit(&mut hits, chk_r, DrawerAction::CheckUpdate, scroll_top, clip_bottom);
 
-                        if data.update_result.as_ref().is_some_and(|u| u.available && u.download_url.is_some()) {
-                            let sep_x = chk_r.x + chk_r.w + 4.0;
-                            draw_text(
-                                rt,
-                                &f.ui_11,
-                                "|",
-                                LogicalRect::new(sep_x, lnk_y, 10.0, 22.0),
-                                pal.text_muted,
-                                TextAlign::Center,
-                            );
-                            let ins_r = LogicalRect::new(sep_x + 14.0, lnk_y, 106.0, 22.0);
+                        if let Some(ins_r) = ins_r_opt {
                             draw_anchor_link(rt, f, pal, ins_r, "Pasang Update", false, body_hover, TextAlign::Left);
                             push_clipped_hit(&mut hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
                         }
@@ -3322,7 +3346,6 @@ pub fn paint_drawer(
                             dropdown: DropdownKind::AutoLockMinutes,
                         });
                     }
-                    let sec_sub = format!("Vault Default: {}", data.vault_format_label);
                     let h5 = draw_setting_group_card(
                         rt,
                         f,
@@ -3331,7 +3354,7 @@ pub fn paint_drawer(
                         y,
                         card_w,
                         "Keamanan & Kunci Browser",
-                        Some(&sec_sub),
+                        None,
                         sec_rows,
                         scroll_top,
                         clip_bottom,
@@ -3489,7 +3512,7 @@ pub fn paint_drawer(
                             (data.passwords.len() as f32) * 58.0
                         };
                         let never_h = if data.password_never_count > 0 { 28.0 } else { 0.0 };
-                        62.0 + list_h + never_h
+                        46.0 + list_h + never_h
                     } else {
                         64.0
                     };
@@ -3537,16 +3560,7 @@ pub fn paint_drawer(
                                 );
                             }
 
-                            draw_text(
-                                rt,
-                                &f.ui_11,
-                                &format!("Enkripsi Default: {}", data.vault_format_label),
-                                LogicalRect::new(vault_card.x + 12.0, vault_card.y + 32.0, card_w - 24.0, 16.0),
-                                pal.text_muted,
-                                TextAlign::Left,
-                            );
-
-                            let mut py_row = vault_card.y + 54.0;
+                            let mut py_row = vault_card.y + 38.0;
                             if data.passwords.is_empty() {
                                 draw_text(
                                     rt,
@@ -4471,5 +4485,10 @@ mod tests {
         assert!(dl_act.folder_link.x + dl_act.folder_link.w <= (x + 8.0) + (card_w - 16.0));
         assert!(dl_act.more_btn.x + dl_act.more_btn.w <= (x + 8.0) + (card_w - 16.0) + 0.01);
         assert!(dl_act.more_btn.y < dl_act.open_link.y);
+
+        let (chk_r, ins_opt) = super::compute_info_update_link_rects(x, 200.0, 84.3, 81.2, true);
+        let ins_r = ins_opt.expect("Pasang Update link rect expected when update available");
+        assert!((ins_r.x - (chk_r.x + chk_r.w + 16.0)).abs() < 0.01);
+        assert!(ins_r.x + ins_r.w <= x + card_w);
     }
 }

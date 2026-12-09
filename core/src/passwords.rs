@@ -106,7 +106,7 @@ fn dpapi_protect_with_entropy(plain: &[u8], entropy_bytes: &[u8]) -> Result<Vec<
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut output,
         )
-        .map_err(|e| format!("Gagal mengenkripsi vault DPAPI: {e}"))?;
+        .map_err(|e| format!("Gagal mengenkripsi brankas sandi: {e}"))?;
         let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
         let encrypted = slice.to_vec();
         let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
@@ -143,7 +143,7 @@ fn dpapi_unprotect_with_entropy(cipher: &[u8], entropy_bytes: &[u8]) -> Result<V
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut output,
         )
-        .map_err(|e| format!("Gagal mendekripsi vault DPAPI: {e}"))?;
+        .map_err(|e| format!("Gagal membuka brankas sandi: {e}"))?;
         let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
         let plain = slice.to_vec();
         let _ = LocalFree(Some(HLOCAL(output.pbData as *mut _)));
@@ -163,12 +163,12 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(not(windows))]
 pub fn dpapi_protect(_plain: &[u8]) -> Result<Vec<u8>, String> {
-    Err("Enkripsi Password Vault untuk OS ini belum diimplementasikan (memerlukan Keychain / Secret Service)".to_string())
+    Err("Penyimpanan brankas kata sandi aman belum tersedia di OS ini.".to_string())
 }
 
 #[cfg(not(windows))]
 pub fn dpapi_unprotect(_cipher: &[u8]) -> Result<Vec<u8>, String> {
-    Err("Dekripsi Password Vault untuk OS ini belum diimplementasikan (memerlukan Keychain / Secret Service)".to_string())
+    Err("Pembukaan brankas kata sandi aman belum tersedia di OS ini.".to_string())
 }
 
 #[cfg(windows)]
@@ -191,23 +191,23 @@ fn unseal_os_vault_key(sealed: &[u8]) -> Result<VaultKeyGuard, String> {
 
 #[cfg(not(windows))]
 fn seal_os_vault_key(_raw: &[u8; 32]) -> Result<Vec<u8>, String> {
-    Err("Penyegelan kunci vault untuk OS ini memerlukan Keychain / Secret Service".to_string())
+    Err("Penyegelan kunci brankas kata sandi belum tersedia di OS ini.".to_string())
 }
 
 #[cfg(not(windows))]
 fn unseal_os_vault_key(_sealed: &[u8]) -> Result<VaultKeyGuard, String> {
-    Err("Pembukaan kunci vault untuk OS ini memerlukan Keychain / Secret Service".to_string())
+    Err("Pembukaan kunci brankas kata sandi belum tersedia di OS ini.".to_string())
 }
 
 fn encrypt_vault_v2(key: &VaultKeyGuard, plain: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce_bytes = [0_u8; VAULT_V2_NONCE_LEN];
     getrandom::getrandom(&mut nonce_bytes)
-        .map_err(|e| format!("Gagal membuat nonce enkripsi vault: {e}"))?;
+        .map_err(|e| format!("Gagal menyiapkan sesi enkripsi sandi: {e}"))?;
     let cipher = ChaCha20Poly1305::new((&key.0).into());
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ct = cipher
         .encrypt(nonce, plain)
-        .map_err(|_| "Gagal mengenkripsi vault kata sandi (AEAD).".to_string())?;
+        .map_err(|_| "Gagal mengenkripsi brankas kata sandi.".to_string())?;
     let mut out = Vec::with_capacity(VAULT_V2_MAGIC.len() + VAULT_V2_NONCE_LEN + ct.len());
     out.extend_from_slice(VAULT_V2_MAGIC);
     out.extend_from_slice(&nonce_bytes);
@@ -218,7 +218,7 @@ fn encrypt_vault_v2(key: &VaultKeyGuard, plain: &[u8]) -> Result<Vec<u8>, String
 fn decrypt_vault_v2(key: &VaultKeyGuard, blob: &[u8]) -> Result<Vec<u8>, String> {
     let min_len = VAULT_V2_MAGIC.len() + VAULT_V2_NONCE_LEN + 16;
     if !blob.starts_with(VAULT_V2_MAGIC) || blob.len() < min_len {
-        return Err("Header atau ukuran berkas vault v2 tidak valid.".to_string());
+        return Err("Format atau ukuran berkas brankas sandi tidak valid.".to_string());
     }
     let nonce_start = VAULT_V2_MAGIC.len();
     let ct_start = nonce_start + VAULT_V2_NONCE_LEN;
@@ -226,7 +226,7 @@ fn decrypt_vault_v2(key: &VaultKeyGuard, blob: &[u8]) -> Result<Vec<u8>, String>
     let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
     cipher
         .decrypt(nonce, &blob[ct_start..])
-        .map_err(|_| "Gagal mendekripsi atau memverifikasi integritas vault v2.".to_string())
+        .map_err(|_| "Gagal membuka atau memverifikasi integritas brankas kata sandi.".to_string())
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -310,7 +310,7 @@ impl PasswordVaultManager {
     }
 
     pub fn vault_format_label(&self) -> &'static str {
-        "AEAD ChaCha20-Poly1305 (v2)"
+        "Terenkripsi Lokal"
     }
 
     /// Evicts in-memory plaintext credentials and zeroizes the cached vault key (e.g. when locking browser).
@@ -839,5 +839,17 @@ mod tests {
         assert_eq!(mgr.list_for_profile("legacy-p")[0].password, "OldPassword!9");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn public_vault_label_never_exposes_crypto_algorithms() {
+        let mgr = PasswordVaultManager::new(std::env::temp_dir().join("noop_label_check"));
+        let label = mgr.vault_format_label().to_ascii_lowercase();
+        for forbidden in ["chacha", "poly1305", "aead", "dpapi", "argon2", "brv", "v2"] {
+            assert!(
+                !label.contains(forbidden),
+                "public label `{label}` must not disclose `{forbidden}`"
+            );
+        }
     }
 }

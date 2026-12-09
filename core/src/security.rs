@@ -74,7 +74,7 @@ fn hash_browser_password(password: &str) -> Result<String, String> {
     let res = argon2_hasher()
         .hash_password(&pw_bytes, &salt)
         .map(|h| h.to_string())
-        .map_err(|e| format!("Gagal memproses hash sandi browser: {e}"));
+        .map_err(|e| format!("Gagal memproses sandi browser: {e}"));
     pw_bytes.zeroize();
     res
 }
