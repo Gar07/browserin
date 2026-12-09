@@ -1868,6 +1868,8 @@ mod tests {
                     Ok((mut stream, _)) => {
                         let d = data_c.clone();
                         std::thread::spawn(move || {
+                            // Accepted sockets can inherit a nonblocking listener on macOS.
+                            stream.set_nonblocking(false).unwrap();
                             let mut reader = BufReader::new(stream.try_clone().unwrap());
                             let mut req_line = String::new();
                             if reader.read_line(&mut req_line).is_err() {
