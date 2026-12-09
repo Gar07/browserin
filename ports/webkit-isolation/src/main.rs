@@ -32,6 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             *uuid::Uuid::parse_str(&store_ids[0])?.as_bytes(),
             *uuid::Uuid::parse_str(&store_ids[1])?.as_bytes(),
         ]);
+        #[cfg(not(target_os = "macos"))]
         return Ok(());
     }
     let event_loop = EventLoopBuilder::<usize>::with_user_event().build();
@@ -52,7 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let builder = WebViewBuilder::new_with_web_context(&mut context);
         #[cfg(target_os = "macos")]
         let builder = {
-            use wry::WebViewBuilderExtMacos;
+            use wry::WebViewBuilderExtDarwin;
             let builder = WebViewBuilder::new();
             if temporary {
                 builder
