@@ -1,0 +1,166 @@
+use std::error::Error;
+use std::path::PathBuf;
+use tao::{
+    dpi::LogicalSize,
+    event::Event,
+    event_loop::{ControlFlow, EventLoopBuilder},
+    window::WindowBuilder,
+};
+use wry::{NewWindowResponse, WebViewBuilder};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args().skip(1);
+    let origin = args.next().ok_or("missing loopback origin")?;
+    let port = origin
+        .strip_prefix("http://127.0.0.1:")
+        .ok_or("the probe only accepts a loopback origin")?
+        .parse::<u16>()?;
+    let origin = format!("http://127.0.0.1:{port}");
+    let phase = args.next().ok_or("missing phase")?;
+    if !matches!(phase.as_str(), "seed" | "reopen" | "cleanup") {
+        return Err("invalid phase".into());
+    }
+    let data_path = PathBuf::from(args.next().ok_or("missing disposable data path")?);
+    let store_ids = [
+        args.next().ok_or("missing store ID")?,
+        args.next().ok_or("missing store ID")?,
+    ];
+
+    if phase == "cleanup" {
+        #[cfg(target_os = "macos")]
+        cleanup([
+            *uuid::Uuid::parse_str(&store_ids[0])?.as_bytes(),
+            *uuid::Uuid::parse_str(&store_ids[1])?.as_bytes(),
+        ]);
+        return Ok(());
+    }
+    let event_loop = EventLoopBuilder::<usize>::with_user_event().build();
+    let mut views = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut contexts = Vec::new();
+    let roles = ["regular-a", "regular-b", "temporary-a", "temporary-b"];
+    for (index, role) in roles.into_iter().enumerate() {
+        let temporary = index >= 2;
+        let window = WindowBuilder::new()
+            .with_title(format!("Browserin isolation fixture – {role}"))
+            .with_inner_size(LogicalSize::new(480, 280))
+            .build(&event_loop)?;
+
+        #[cfg(target_os = "linux")]
+        let mut context = wry::WebContext::new(Some(data_path.join(role)));
+        #[cfg(target_os = "linux")]
+        let builder = WebViewBuilder::new_with_web_context(&mut context);
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use wry::WebViewBuilderExtMacos;
+            let builder = WebViewBuilder::new();
+            if temporary {
+                builder
+            } else {
+                builder.with_data_store_identifier(
+                    *uuid::Uuid::parse_str(&store_ids[index])?.as_bytes(),
+                )
+            }
+        };
+        #[cfg(target_os = "windows")]
+        let builder = WebViewBuilder::new();
+
+        let _ = (&data_path, &store_ids);
+        let proxy = event_loop.create_proxy();
+        let allowed_popup = format!("{origin}/popup?role={role}&phase={phase}");
+        let allowed_navigation = format!("{origin}/");
+        let builder = builder
+            .with_incognito(temporary)
+            .with_url(format!("{origin}/probe?role={role}&phase={phase}"))
+            .with_navigation_handler(move |url| url.starts_with(&allowed_navigation))
+            .with_new_window_req_handler(move |url, _| {
+                if url == allowed_popup {
+                    NewWindowResponse::Allow
+                } else {
+                    NewWindowResponse::Deny
+                }
+            })
+            .with_document_title_changed_handler(move |title| {
+                if title == "Browserin fixture complete" {
+                    let _ = proxy.send_event(index);
+                }
+            });
+        #[cfg(target_os = "linux")]
+        let view = {
+            use tao::platform::unix::WindowExtUnix;
+            use webkit2gtk::{SettingsExt, WebViewExt};
+            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+            let view = builder.build_gtk(window.default_vbox().ok_or("missing GTK container")?)?;
+            view.webview()
+                .settings()
+                .ok_or("missing WebKit settings")?
+                .set_javascript_can_open_windows_automatically(true);
+            view
+        };
+        #[cfg(target_os = "macos")]
+        let view = {
+            use wry::WebViewExtMacOS;
+            let view = builder.build(&window)?;
+            unsafe {
+                view.webview()
+                    .configuration()
+                    .preferences()
+                    .setJavaScriptCanOpenWindowsAutomatically(true);
+            }
+            view
+        };
+        #[cfg(target_os = "windows")]
+        let view = builder.build(&window)?;
+        views.push((view, window));
+        #[cfg(target_os = "linux")]
+        contexts.push(context);
+    }
+    let mut complete = [false; 4];
+    event_loop.run(move |event, _, flow| {
+        let _keep_alive = &views;
+        #[cfg(target_os = "linux")]
+        let _keep_contexts_alive = &contexts;
+        *flow = ControlFlow::Wait;
+        if let Event::UserEvent(index) = event {
+            complete[index] = true;
+            if complete.into_iter().all(|done| done) {
+                *flow = ControlFlow::Exit;
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn cleanup(stores: [[u8; 16]; 2]) -> ! {
+    use tao::event::StartCause;
+    use wry::{WebView, WebViewExtDarwin};
+
+    let event_loop = EventLoopBuilder::<bool>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let mut completed = 0;
+    let mut success = true;
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::NewEvents(StartCause::Init) => {
+                for id in stores {
+                    let proxy = proxy.clone();
+                    WebView::remove_data_store(&id, move |result| {
+                        if let Err(error) = &result {
+                            eprintln!("Unable to remove temporary WebKit store: {error}");
+                        }
+                        let _ = proxy.send_event(result.is_ok());
+                    });
+                }
+            }
+            Event::UserEvent(removed) => {
+                success &= removed;
+                completed += 1;
+                if completed == stores.len() {
+                    *flow = ControlFlow::ExitWithCode(i32::from(!success));
+                }
+            }
+            _ => {}
+        }
+    });
+}
