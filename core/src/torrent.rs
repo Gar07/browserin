@@ -258,6 +258,10 @@ fn rate_limits_from_prefs(prefs: &TorrentPreferences) -> LimitsConfig {
     }
 }
 
+fn same_torrent_routing(left: &TorrentPreferences, right: &TorrentPreferences) -> bool {
+    left.socks5_proxy == right.socks5_proxy && left.enable_dht == right.enable_dht
+}
+
 enum WorkerCmd {
     StartMagnet {
         task_id: String,
@@ -286,7 +290,6 @@ enum WorkerCmd {
     },
     UpdatePrefs {
         prefs: TorrentPreferences,
-        restart_session: bool,
     },
     AddFinished {
         task_id: String,
@@ -333,22 +336,15 @@ impl TorrentManager {
     }
 
     pub fn is_runtime_started(&self) -> bool {
-        self.worker.lock().unwrap().is_some()
+        self.worker.lock().unwrap().as_ref().is_some_and(|worker| {
+            worker.join.as_ref().is_some_and(|join| !join.is_finished())
+        })
     }
 
     pub fn apply_preferences(&self, prefs: TorrentPreferences) {
-        let restart_session = {
-            let mut guard = self.prefs.lock().unwrap();
-            let changed = guard.socks5_proxy != prefs.socks5_proxy
-                || guard.enable_dht != prefs.enable_dht;
-            *guard = prefs.clone();
-            changed
-        };
+        *self.prefs.lock().unwrap() = prefs.clone();
         if let Some(w) = self.worker.lock().unwrap().as_ref() {
-            let _ = w.tx.send(WorkerCmd::UpdatePrefs {
-                prefs,
-                restart_session,
-            });
+            let _ = w.tx.send(WorkerCmd::UpdatePrefs { prefs });
         }
     }
 
@@ -428,7 +424,7 @@ impl TorrentManager {
 
     fn ensure_worker_tx(&self) -> Result<Sender<WorkerCmd>, String> {
         let mut guard = self.worker.lock().unwrap();
-        if let Some(w) = guard.as_ref() {
+        if let Some(w) = guard.as_ref().filter(|w| w.join.as_ref().is_some_and(|join| !join.is_finished())) {
             return Ok(w.tx.clone());
         }
         let (tx, rx) = mpsc::channel();
@@ -829,6 +825,7 @@ fn run_worker_thread(
     let meta_dir = store_path.with_file_name("torrents_meta");
     let mut handles: HashMap<String, Arc<ManagedTorrent>> = HashMap::new();
     let mut in_flight_adds: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
+    let mut session_policy = Some(init_prefs);
     let mut session_gen: u64 = 1;
     let mut last_persist = std::time::Instant::now();
 
@@ -845,6 +842,7 @@ fn run_worker_thread(
                     &worker_tx,
                     &rt,
                     &mut session,
+                    &mut session_policy,
                     &mut session_gen,
                     &mut handles,
                     &mut in_flight_adds,
@@ -868,6 +866,7 @@ fn run_worker_thread(
                 &worker_tx,
                 &rt,
                 &mut session,
+                &mut session_policy,
                 &mut session_gen,
                 &mut handles,
                 &mut in_flight_adds,
@@ -904,17 +903,16 @@ async fn create_librqbit_session(
     prefs: &TorrentPreferences,
 ) -> Result<Arc<Session>, String> {
     let mut opts = SessionOptions::default();
-    let socks_url = normalize_torrent_socks5_proxy(prefs.socks5_proxy.as_deref())
-        .ok()
-        .flatten();
+    let socks_url = normalize_torrent_socks5_proxy(prefs.socks5_proxy.as_deref())?;
     if let Some(proxy_url) = socks_url {
         opts.connect = Some(ConnectionOptions {
-            proxy_url: Some(proxy_url),
+            proxy_url: Some(proxy_url.replacen("socks5://", "socks5h://", 1)),
             enable_tcp: true,
             peer_opts: None,
         });
-        // Disable UDP DHT when routing peer traffic via SOCKS5 to prevent UDP IP leaks.
         opts.dht = None;
+        opts.listen = None;
+        opts.disable_local_service_discovery = true;
     } else {
         opts.dht = prefs.enable_dht.then(|| DhtSessionConfig {
             persistence: Some(DhtPersistenceConfig {
@@ -931,7 +929,43 @@ async fn create_librqbit_session(
     opts.client_name_and_version = Some(format!("Browserin {}", env!("CARGO_PKG_VERSION")));
     Session::new_with_opts(default_dir.to_path_buf(), opts)
         .await
-        .map_err(|e| format!("Gagal inisialisasi session torrent: {e}"))
+        .map_err(|e| {
+            if prefs.socks5_proxy.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                "Gagal inisialisasi sesi torrent dengan proxy SOCKS5.".into()
+            } else {
+                format!("Gagal inisialisasi session torrent: {e}")
+            }
+        })
+}
+
+fn validate_torrent_proxy_routes(add: &AddTorrent<'_>, prefs: &TorrentPreferences) -> Result<(), String> {
+    if normalize_torrent_socks5_proxy(prefs.socks5_proxy.as_deref())?.is_none() {
+        return Ok(());
+    }
+    // librqbit's UDP tracker client has no proxy support. Validate the same tracker sources it uses.
+    let is_web_tracker = |tracker: &str| {
+        url::Url::parse(tracker).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    };
+    let supported = match add {
+        AddTorrent::Url(uri) if is_magnet_uri(uri) => {
+            let parsed = parse_magnet_info(uri)?;
+            !parsed.trackers.is_empty() && parsed.trackers.iter().all(|tracker| is_web_tracker(tracker))
+        }
+        AddTorrent::TorrentFileBytes(bytes) => {
+            let meta = librqbit_core::torrent_metainfo::torrent_from_bytes(bytes)
+                .map_err(|_| "Metadata .torrent tidak valid.".to_string())?;
+            let mut trackers = meta.iter_announce().peekable();
+            trackers.peek().is_some() && trackers.all(|tracker| {
+                std::str::from_utf8(tracker.as_ref()).is_ok_and(is_web_tracker)
+            })
+        }
+        AddTorrent::Url(_) => false,
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err("Dengan proxy SOCKS5, gunakan magnet atau file .torrent lokal dengan tracker HTTP(S) saja.".into())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -940,6 +974,7 @@ fn handle_worker_cmd(
     worker_tx: &Sender<WorkerCmd>,
     rt: &tokio::runtime::Runtime,
     session: &mut Arc<Session>,
+    session_policy: &mut Option<TorrentPreferences>,
     session_gen: &mut u64,
     handles: &mut HashMap<String, Arc<ManagedTorrent>>,
     in_flight_adds: &mut HashMap<String, tokio::task::AbortHandle>,
@@ -951,13 +986,26 @@ fn handle_worker_cmd(
     default_dir: &Path,
     notify: &Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 ) -> bool {
+    let task_starting = match &cmd {
+        WorkerCmd::StartMagnet { task_id, .. }
+        | WorkerCmd::StartBytes { task_id, .. }
+        | WorkerCmd::Resume { task_id, .. } => Some(task_id),
+        _ => None,
+    };
+    let requested = prefs.lock().unwrap().clone();
+    if let Some(task_id) = task_starting {
+        if !session_policy.as_ref().is_some_and(|active| same_torrent_routing(active, &requested)) {
+            mark_task_error(entries, store_path, task_id, "Pengaturan jaringan torrent belum aktif. Periksa proxy dan coba lanjutkan kembali.".into());
+            TorrentManager::emit_notify_arc(notify);
+            return false;
+        }
+    }
     match cmd {
         WorkerCmd::StartMagnet {
             task_id,
             uri,
             save_dir,
         } => {
-            let cur_prefs = prefs.lock().unwrap().clone();
             spawn_add_to_session(
                 worker_tx,
                 rt,
@@ -967,7 +1015,7 @@ fn handle_worker_cmd(
                 &task_id,
                 AddTorrent::from_url(uri),
                 save_dir,
-                &cur_prefs,
+                &requested,
             );
             TorrentManager::emit_notify_arc(notify);
         }
@@ -976,7 +1024,6 @@ fn handle_worker_cmd(
             bytes,
             save_dir,
         } => {
-            let cur_prefs = prefs.lock().unwrap().clone();
             spawn_add_to_session(
                 worker_tx,
                 rt,
@@ -986,7 +1033,7 @@ fn handle_worker_cmd(
                 &task_id,
                 AddTorrent::from_bytes(bytes),
                 save_dir,
-                &cur_prefs,
+                &requested,
             );
             TorrentManager::emit_notify_arc(notify);
         }
@@ -1009,7 +1056,6 @@ fn handle_worker_cmd(
                     mark_task_error(entries, store_path, &task_id, format!("Gagal resume: {e}"));
                 }
             } else {
-                let cur_prefs = prefs.lock().unwrap().clone();
                 let add = if let Some(b) = bytes {
                     AddTorrent::from_bytes(b)
                 } else {
@@ -1024,7 +1070,7 @@ fn handle_worker_cmd(
                     &task_id,
                     add,
                     save_dir,
-                    &cur_prefs,
+                    &requested,
                 );
             }
             TorrentManager::emit_notify_arc(notify);
@@ -1127,11 +1173,11 @@ fn handle_worker_cmd(
             }
             TorrentManager::emit_notify_arc(notify);
         }
-        WorkerCmd::UpdatePrefs {
-            prefs: new_prefs,
-            restart_session,
-        } => {
-            if restart_session {
+        WorkerCmd::UpdatePrefs { prefs: new_prefs } => {
+            if !same_torrent_routing(&new_prefs, &requested) {
+                return false;
+            }
+            if !session_policy.as_ref().is_some_and(|active| same_torrent_routing(active, &new_prefs)) {
                 *session_gen += 1;
                 for (_, abort) in in_flight_adds.drain() {
                     abort.abort();
@@ -1141,12 +1187,14 @@ fn handle_worker_cmd(
                 }
                 handles.clear();
                 rt.block_on(session.stop());
-                if let Ok(new_sess) = rt.block_on(create_librqbit_session(
+                let new_session = rt.block_on(create_librqbit_session(
                     default_dir,
                     dht_path,
                     &new_prefs,
-                )) {
+                ));
+                if let Ok(new_sess) = new_session {
                     *session = new_sess;
+                    *session_policy = Some(new_prefs.clone());
                     let active_tasks: Vec<(String, String, Option<String>, PathBuf)> = entries
                         .lock()
                         .unwrap()
@@ -1187,6 +1235,22 @@ fn handle_worker_cmd(
                             &new_prefs,
                         );
                     }
+                } else if let Err(error) = new_session {
+                    *session_policy = None;
+                    let mut tasks = entries.lock().unwrap();
+                    for task in tasks.iter_mut().filter(|task| matches!(
+                        task.state, TorrentState::Initializing | TorrentState::Downloading | TorrentState::Seeding
+                    )) {
+                        task.state = TorrentState::Error;
+                        task.error = Some(error.clone());
+                        task.download_bps = 0;
+                        task.upload_bps = 0;
+                        task.peers = 0;
+                        task.seeds = 0;
+                    }
+                    drop(tasks);
+                    TorrentManager::persist_snapshot(store_path, entries);
+                    TorrentManager::emit_notify_arc(notify);
                 }
             } else {
                 let limits = rate_limits_from_prefs(&new_prefs);
@@ -1289,14 +1353,18 @@ fn spawn_add_to_session(
     let session_c = Arc::clone(session);
     let tx_c = worker_tx.clone();
     let tid_c = task_id.to_string();
+    let routing = validate_torrent_proxy_routes(&add, prefs);
     let join = rt.spawn(async move {
-        let result = match session_c.add_torrent(add, Some(opts)).await {
-            Ok(AddTorrentResponse::Added(_, handle))
-            | Ok(AddTorrentResponse::AlreadyManaged(_, handle)) => Ok(handle),
-            Ok(AddTorrentResponse::ListOnly(_)) => {
-                Err("Mode list-only tidak didukung saat unduh".to_string())
-            }
-            Err(e) => Err(format!("Gagal memulai torrent: {e}")),
+        let result = match routing {
+            Err(reason) => Err(reason),
+            Ok(()) => match session_c.add_torrent(add, Some(opts)).await {
+                Ok(AddTorrentResponse::Added(_, handle))
+                | Ok(AddTorrentResponse::AlreadyManaged(_, handle)) => Ok(handle),
+                Ok(AddTorrentResponse::ListOnly(_)) => {
+                    Err("Mode list-only tidak didukung saat unduh".to_string())
+                }
+                Err(e) => Err(format!("Gagal memulai torrent: {e}")),
+            },
         };
         let _ = tx_c.send(WorkerCmd::AddFinished {
             task_id: tid_c,
@@ -1463,10 +1531,13 @@ mod tests {
     use super::*;
 
     fn sample_minimal_torrent_bytes(name: &str, length: u64) -> Vec<u8> {
+        sample_torrent_with_tracker(name, length, "http://tracker.local/ann")
+    }
+
+    fn sample_torrent_with_tracker(name: &str, length: u64, ann: &str) -> Vec<u8> {
         let piece_len = 16384_u64;
         let num_pieces = ((length.max(1) + piece_len - 1) / piece_len) as usize;
         let pieces = vec![0xAA_u8; num_pieces * 20];
-        let ann = "http://tracker.local/ann";
         let mut out = Vec::new();
         out.extend_from_slice(format!("d8:announce{}:{ann}4:infod", ann.len()).as_bytes());
         out.extend_from_slice(format!("6:lengthi{length}e").as_bytes());
@@ -1476,6 +1547,30 @@ mod tests {
         out.extend_from_slice(&pieces);
         out.extend_from_slice(b"ee");
         out
+    }
+
+    #[test]
+    fn proxy_requires_http_trackers_and_fails_closed_for_invalid_saved_proxy() {
+        let mut prefs = TorrentPreferences {
+            socks5_proxy: Some("127.0.0.1:1080".into()),
+            ..Default::default()
+        };
+        let base = "magnet:?xt=urn:btih:cab507494d02ebb1178b38f2e9d7be299c86b862";
+        let http = AddTorrent::from_url(format!("{base}&tr=https%3A%2F%2Ftracker.invalid%2Fann"));
+        let mixed = AddTorrent::from_url(format!("{base}&tr=https%3A%2F%2Ftracker.invalid%2Fann&tr=udp%3A%2F%2Ftracker.invalid%3A90"));
+        let udp = AddTorrent::from_bytes(sample_torrent_with_tracker("qa", 1024, "udp://tracker.invalid:90"));
+        let bytes = AddTorrent::from_bytes(sample_minimal_torrent_bytes("qa", 1024));
+        assert!(validate_torrent_proxy_routes(&http, &prefs).is_ok());
+        assert!(validate_torrent_proxy_routes(&bytes, &prefs).is_ok());
+        assert!(validate_torrent_proxy_routes(&mixed, &prefs).is_err());
+        assert!(validate_torrent_proxy_routes(&udp, &prefs).is_err());
+        assert!(validate_torrent_proxy_routes(&AddTorrent::from_url(base), &prefs).is_err());
+        assert!(validate_torrent_proxy_routes(&AddTorrent::from_url("https://tracker.invalid/qa.torrent"), &prefs).is_err());
+        prefs.socks5_proxy = Some("malformed-proxy".into());
+        assert!(validate_torrent_proxy_routes(&http, &prefs).is_err());
+        prefs.socks5_proxy = None;
+        assert!(validate_torrent_proxy_routes(&udp, &prefs).is_ok());
+        assert!(validate_torrent_proxy_routes(&mixed, &prefs).is_ok());
     }
 
     #[test]

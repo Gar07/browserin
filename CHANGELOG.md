@@ -16,6 +16,7 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 - Added pinned offline EasyPrivacy tracking filters and compatibility rules to Aggressive protection.
 - Optimized the Windows release executable for size while keeping the existing feature set.
 - Switched the torrent HTTPS client to system TLS, alongside the existing HTTPS updater and native HTTP downloads.
+- Restricted proxied torrents to supported route types and disabled direct peer discovery while a torrent SOCKS5 proxy is configured.
 
 ## 1.0.9
 

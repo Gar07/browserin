@@ -16,6 +16,8 @@ Enable **Restore session** in the same section to save regular web tabs and thei
 
 Use the per-site shield to inspect or change ad blocking for the current site. Use the Downloads panel to monitor transfers and open completed files. Cache clearing targets browser cache files. Use profile removal only when you intend to remove that role's local data.
 
+The torrent client has its own SOCKS5 setting. With that proxy enabled, use a magnet or local torrent file with HTTP(S)-only trackers. Browserin uses the proxy to resolve tracker hostnames and turns off direct peer discovery. BitTorrent still shares torrent and peer information with its configured trackers and peers.
+
 ## Developer tools
 
 Enable Developer mode in Settings. Dual-View shows the same session in two viewports. Enable synchronization only while testing a page where repeating interaction is appropriate. Mobile Sim previews a site with a device viewport and simulated inputs. Confirm behavior on a physical device before relying on a simulation for release QA.
