@@ -100,7 +100,10 @@ def verify(phase):
 
 def main():
     exe = sys.argv[1]
-    with tempfile.TemporaryDirectory(prefix="browserin-webkit-") as data, +            ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+    with (
+        tempfile.TemporaryDirectory(prefix="browserin-webkit-") as data,
+        ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server,
+    ):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         origin = f"http://127.0.0.1:{server.server_port}"
         stores = [str(uuid.uuid4()), str(uuid.uuid4())]
