@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Windows x64 | Win32 desktop build. Candidate QA uses Windows 11. | Edge WebView2 |
 | Ubuntu 24.04 x64 | Native preview distributed as a Debian package | WebKitGTK 4.1 |
-| macOS 14+ Apple Silicon | Native preview distributed as a disk image. The CI runner uses macOS 15. | WKWebView |
+| macOS 14+ Apple Silicon | Native preview distributed as a disk image. CI uses macOS 26 for installation and macOS 15 for profile isolation. | WKWebView |
 
 | Feature | Windows | Ubuntu and macOS previews |
 | --- | --- | --- |
