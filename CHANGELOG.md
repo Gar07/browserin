@@ -6,6 +6,10 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 
 - Added contributor documentation, platform support and release guides, issue forms, and pull request checks.
 - Added scheduled dependency updates for Cargo packages and GitHub Actions.
+- Added open-tab search, recently closed tabs, opt-in session restoration, and three search engine choices.
+- Added system high-contrast support, names for native address, search, and password fields, and Indonesian installer messages.
+- Scoped WebView messages and simulated geolocation, staged profile imports, and routed unsigned updates through a checksum-identified release page.
+- Added isolated Gar07 preview packages with workflow checksums and installer lifecycle smoke tests.
 
 ## 1.0.9
 

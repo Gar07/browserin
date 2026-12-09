@@ -119,6 +119,8 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 | Pintasan | Fungsi |
 | --- | --- |
 | `Ctrl + T` | Buka tab baru sesuai role tab aktif |
+| `Ctrl + Shift + T` | Buka kembali tab web reguler yang terakhir ditutup |
+| `Ctrl + Shift + A` | Cari tab terbuka berdasarkan judul, URL, atau nama profil |
 | `Ctrl + Shift + N` | Buka tab Ephemeral (anonim terisolasi) |
 | `Ctrl + N` | Buka jendela Browserin baru |
 | `Ctrl + W` | Tutup tab aktif |
@@ -168,7 +170,7 @@ cargo run -p browserin
 cargo build --release -p browserin
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
-iscc "/DAppVersion=1.0.9" packaging/windows/browserin.iss
+iscc "/DAppVersion=1.1.0" packaging/windows/browserin.iss
 ```
 
 </details>
