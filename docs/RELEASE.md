@@ -1,0 +1,24 @@
+# Build, verify, and release
+
+## Windows packages
+
+Open an x64 Visual Studio Developer PowerShell with Rust stable, Windows SDK, and Inno Setup 6 installed.
+
+```powershell
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked
+cargo build --release -p browserin --locked
+iscc packaging/windows/browserin.iss
+```
+
+The portable executable is at `target/release/browserin.exe`. Inno Setup puts its installer in `dist/`. Run the same tag-to-package build used by the release workflow when reproducing a published installer.
+
+## Before publishing
+
+1. Verify CI for the candidate commit. Build the installer and portable package from that commit and confirm their reported version.
+2. On clean Windows 10 and 11 x64 test installs, run isolated role login, Ephemeral browsing, popup sign-in, downloads, and restart tests. Test an upgrade from the preceding version and check uninstall and rollback with a copy of persistent data.
+3. Check narrow layouts, 100–200% scaling, moving between monitors, keyboard-only interaction, and Narrator. Record the platforms, runtime versions, and results.
+4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
+5. Verify the package hashes and required licenses and notices. Review the GitHub draft, attach the changelog, and publish the candidate as a prerelease. Keep the last good release available.
+
+For rollback, close the application, back up both app data directories, reinstall the previous package, and restore a matching data backup if its schema differs. Confirm role isolation and bookmarks with a disposable copy before using a real profile.

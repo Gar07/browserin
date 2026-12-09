@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable clippy --workspace --all-targets --locked
+      - run: cargo +stable build --release -p browserin --locked
+
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test -p roletab_core --locked
+      - run: cargo +stable clippy -p roletab_core --all-targets --locked
+
+  licenses:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Inventory dependency license declarations
+        run: |
+          cargo +stable metadata --locked --format-version 1 > cargo-metadata.json
+          python - <<'PY'
+          import json
+          import sys
+          packages = json.load(open('cargo-metadata.json', encoding='utf-8'))['packages']
+          missing = []
+          for package in sorted(packages, key=lambda p: (p['name'], p['version'])):
+              if package['source'] is None:
+                  continue
+              license = package['license'] or package['license_file']
+              print(f"{package['name']} {package['version']} | {license or 'missing'}")
+              if not license:
+                  missing.append(package['name'])
+          if missing:
+              sys.exit('Missing dependency license declarations: ' + ', '.join(missing))
+          PY
