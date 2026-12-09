@@ -38,7 +38,7 @@ use roletab_core::profile::{
     create_profile_record, delete_dir_with_retry, dir_size_bytes, find_profile_record, load_profiles_store,
     profile_cache_size_bytes, profile_data_dir, remove_profile_record,
     resolve_profile_dns_template, set_default_profile_record, should_auto_clear_profile_cache,
-    sync_profiles_store, touch_profile_last_used, update_profile_dns_record,
+    sync_profiles_store, touch_profiles_last_used, update_profile_dns_record,
     update_profile_record, write_profile_local_state_dns, DnsMode, ProxyMode,
     EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
 };
@@ -111,6 +111,8 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const WM_BROWSER_LOCK_CHANGED: u32 = WM_APP_EVENT + 20;
 const TIMER_SAVE_SESSION: usize = 71;
 const TIMER_CHECK_UPDATE: usize = 72;
+const TIMER_CONTROL_NAMES: usize = 73;
+const TIMER_PROFILE_ACTIVITY: usize = 74;
 const WM_QUERY_BROWSER_END_SESSION: u32 = 0x0011;
 static APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
@@ -1138,6 +1140,7 @@ pub struct BrowserWindow {
     tabs: Vec<LocalTab>,
     active_tab_id: Option<String>,
     closed_tabs: Vec<SessionTab>,
+    pending_profile_touches: HashSet<String>,
     downloads: Vec<DownloadEntry>,
     torrents: Vec<TorrentTaskEntry>,
     download_filter: DownloadFilter,
@@ -1449,6 +1452,7 @@ pub fn create_browser_window(
         tabs: Vec::new(),
         active_tab_id: None,
         closed_tabs: Vec::new(),
+        pending_profile_touches: HashSet::new(),
         downloads: initial_downloads,
         torrents: initial_torrents,
         download_filter: DownloadFilter::All,
@@ -1527,11 +1531,11 @@ pub fn create_browser_window(
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
         let _ = SetTimer(Some(hwnd), TIMER_SLEEP_TICK, 30_000, None);
+        let _ = SetTimer(Some(hwnd), TIMER_CONTROL_NAMES, 150, None);
     }
 
     {
         let mut bw = win.borrow_mut();
-        bw.refresh_control_names();
         let notifier = bw.download_notifier();
         bw.core.torrents.set_notify(notifier);
         bw.enforce_cache_limit_now(true);
@@ -1611,6 +1615,13 @@ impl BrowserWindow {
             .any(|profile| profile.id == id)
     }
 
+    fn flush_profile_activity(&mut self) {
+        let used = std::mem::take(&mut self.pending_profile_touches);
+        if !used.is_empty() {
+            touch_profiles_last_used(&self.core.profiles_store_path, |id| used.contains(id));
+        }
+    }
+
     fn schedule_session_save(&self) {
         if self.core.preferences.lock().unwrap().restore_session && !ENDING_SESSION.with(|end| end.get()) {
             unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_SAVE_SESSION, 500, None); }
@@ -1621,7 +1632,10 @@ impl BrowserWindow {
         let Some((profile, ephemeral, url)) = self.pending_startup_tab.take() else {
             return;
         };
-        let mut session = self.pending_startup_session.take().unwrap_or_default();
+        let Some(mut session) = self.pending_startup_session.take() else {
+            self.open_tab(profile, ephemeral, url.as_deref());
+            return;
+        };
         let profiles = load_profiles_store(&self.core.profiles_store_path);
         session.retain_profiles(|id| profiles.iter().any(|profile| profile.id == id));
         if session.tabs.is_empty() {
@@ -1690,7 +1704,8 @@ impl BrowserWindow {
                 .flatten()
                 .map(|u| u.to_string());
             if activate {
-                touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
+                self.pending_profile_touches.insert(rec.id.clone());
+                unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_PROFILE_ACTIVITY, 750, None); }
             }
             (rec.id, rec.name, rec.color, dir.display().to_string(), proxy, rec.default_url)
         };
@@ -9965,6 +9980,16 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(bw) = bundle.state.try_borrow() {
                     check_github_release_async(hwnd, bw.tx.clone());
                 }
+            } else if tid == TIMER_CONTROL_NAMES {
+                if let Ok(bw) = bundle.state.try_borrow() {
+                    let _ = KillTimer(Some(hwnd), TIMER_CONTROL_NAMES);
+                    bw.refresh_control_names();
+                }
+            } else if tid == TIMER_PROFILE_ACTIVITY {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    let _ = KillTimer(Some(hwnd), TIMER_PROFILE_ACTIVITY);
+                    bw.flush_profile_activity();
+                }
             } else if tid == TIMER_SUGGEST {
                 let _ = KillTimer(Some(hwnd), TIMER_SUGGEST);
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
@@ -10187,7 +10212,8 @@ unsafe extern "system" fn main_wnd_proc(
                 all.borrow_mut().retain(|weak| weak.upgrade().is_some_and(|w| w.hwnd != hwnd));
             });
             {
-                let bw = bundle.state.borrow();
+                let mut bw = bundle.state.borrow_mut();
+                bw.flush_profile_activity();
                 bw.core.history.flush_dirty();
                 if last_window {
                     bw.core.passwords.clear_memory_cache();

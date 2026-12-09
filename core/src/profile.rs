@@ -571,9 +571,20 @@ pub fn set_default_profile_record(
 
 /// Updates `last_used_at` timestamp for `profile_id`.
 pub fn touch_profile_last_used(profiles_store_path: &Path, profile_id: &str) {
+    touch_profiles_last_used(profiles_store_path, |id| id == profile_id);
+}
+
+pub fn touch_profiles_last_used(profiles_store_path: &Path, was_used: impl Fn(&str) -> bool) {
     let mut records = load_profiles_store(profiles_store_path);
-    if let Some(rec) = records.iter_mut().find(|r| r.id == profile_id) {
-        rec.last_used_at = unix_now_secs();
+    let now = unix_now_secs();
+    let mut changed = false;
+    for record in &mut records {
+        if was_used(&record.id) && record.last_used_at < now {
+            record.last_used_at = now;
+            changed = true;
+        }
+    }
+    if changed {
         let _ = save_profiles_store(profiles_store_path, &records);
     }
 }
