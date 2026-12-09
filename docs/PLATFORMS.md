@@ -2,10 +2,17 @@
 
 | Platform | Status | Browser runtime |
 | --- | --- | --- |
-| Windows 10 and 11 x64 | Existing released desktop shell | Edge WebView2 |
-| Ubuntu 24.04 x64 | Port target | WebKitGTK |
-| macOS 14+ Apple Silicon | Port target | WKWebView |
+| Windows x64 | Win32 desktop build. Candidate QA uses Windows 11. | Edge WebView2 |
+| Ubuntu 24.04 x64 | Native preview distributed as a Debian package | WebKitGTK 4.1 |
+| macOS 14+ Apple Silicon | Native preview distributed as a disk image. The CI runner uses macOS 15. | WKWebView |
 
-The Windows build provides multi-role browsing, Ephemeral sessions, Dual-View, Mobile Sim, offline ad filtering, downloads, Windows default-browser registration, and a DPAPI-protected vault. System WebView APIs determine which features a desktop shell can support.
+| Feature | Windows | Ubuntu and macOS previews |
+| --- | --- | --- |
+| Regular and Ephemeral profiles, isolated popup login | Available | Available |
+| Tabs, recently closed tabs, session restoration | Available | Available |
+| Bookmark and history | Browser library and omnibox suggestions | Browser library and profile history |
+| HTTP(S) downloads | Download manager and segmented downloads | WebKit transfer to `Downloads/Browserin` |
+| Developer tools | WebView2 DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Web Inspector and a 390 px viewport |
+| Ad blocking, Proxy/DoH, vault, App Lock, workspaces, torrent, default-browser registration | Available | Windows only for this release |
 
-Before labelling another platform supported, verify the packaged app, isolated persistent and Ephemeral contexts, popup sign-in, downloads, keyboard navigation, and clean uninstall on that platform. Track specific results for per-profile Proxy and DoH, DevTools, PDF/media formats, simulated geolocation, and file associations. Publish feature support only after runtime verification.
+Native previews use system light and dark themes and offer Indonesian and English controls. PDF and media behavior depends on the installed WebKit runtime and media codecs. Linux and macOS use the local application data directory under `com.browserin.browser`. The cookie and local storage format follows the OS engine.

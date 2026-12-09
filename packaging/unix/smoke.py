@@ -35,9 +35,12 @@ def main():
         ("127.0.0.1", 0), Page
     ) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        environment = {**os.environ, "XDG_DATA_HOME": data}
+        if os.name == "nt":
+            environment.update(APPDATA=str(Path(data) / "roaming"), LOCALAPPDATA=str(Path(data) / "local"))
         with subprocess.Popen(
             [binary, f"http://127.0.0.1:{server.server_port}/"],
-            env={**os.environ, "XDG_DATA_HOME": data},
+            env=environment,
         ) as app:
             try:
                 if not Page.report.wait(25):

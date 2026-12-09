@@ -85,6 +85,8 @@ jobs:
             $expected = (Get-FileHash -LiteralPath dist/Browserin-win-x64.exe).Hash
             if ((Get-FileHash -LiteralPath $installed).Hash -ne $expected) { throw 'Installer binary differs from the tested portable binary' }
           }
+          python packaging/unix/smoke.py $installed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $uninstaller = Join-Path $installDir 'unins000.exe'
           $operation = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait -WindowStyle Hidden
           if ($operation.ExitCode -ne 0 -or (Test-Path -LiteralPath $installed)) {

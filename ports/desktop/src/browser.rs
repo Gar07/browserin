@@ -10,9 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use roletab_core::bookmarks::BookmarkManager;
 use roletab_core::history::HistoryManager;
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
-use roletab_core::profile::{
-    create_profile_record, load_profiles_store, profile_data_dir, ProfileRecord,
-};
+use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
 use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
 use roletab_core::state::{load_preferences, save_preferences, AppPreferences, Language};
 use serde::Deserialize;
@@ -22,8 +20,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use url::Url;
-use uuid::Uuid;
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView};
 
 mod downloads;
 mod platform;
@@ -111,6 +108,7 @@ struct Browser {
     closed: Vec<Page>,
     active: usize,
     next_id: u64,
+    chrome_ready: bool,
     library: bool,
     narrow: bool,
     notice: String,
@@ -208,6 +206,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         closed: Vec::new(),
         active: 0,
         next_id: 1,
+        chrome_ready: false,
         library: false,
         narrow: false,
         notice: String::new(),
@@ -246,9 +245,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             url: target.unwrap_or_default(),
         });
     }
-    browser.load_active()?;
     browser.layout();
-    browser.window.set_visible(true);
+    let startup_deadline = Instant::now() + Duration::from_secs(15);
     event_loop.run(move |event, _, flow| {
         match event {
             Event::WindowEvent {
@@ -272,9 +270,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         {
             browser.save();
         }
-        *flow = browser
-            .save_at
-            .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        *flow = if browser.chrome_ready {
+            browser
+                .save_at
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+        } else if Instant::now() < startup_deadline {
+            ControlFlow::WaitUntil(startup_deadline)
+        } else {
+            eprintln!("Browserin: browser controls did not finish loading");
+            ControlFlow::ExitWithCode(1)
+        };
     });
 }
 
@@ -461,10 +466,17 @@ impl Browser {
 
     fn command(&mut self, command: Command) -> Result<(), String> {
         match command {
-            Command::Ready => {}
+            Command::Ready => {
+                self.chrome_ready = true;
+                self.window.set_visible(true);
+            }
             Command::New { profile } => {
-                let profile =
-                    profile.filter(|id| self.profiles.iter().any(|entry| entry.id == *id));
+                if profile
+                    .as_ref()
+                    .is_some_and(|id| !self.profiles.iter().any(|entry| entry.id == *id))
+                {
+                    return Err("Profile unavailable".into());
+                }
                 self.new_tab(Page {
                     profile,
                     url: String::new(),
@@ -620,7 +632,7 @@ impl Browser {
                 .page
                 .profile
                 .as_deref()
-                .map(|id| self.history.list(id, "", 0, 50))
+                .map(|id| self.history.list(id, "", 0, 50, now_ms()))
                 .unwrap_or_default()
         } else {
             Vec::new()

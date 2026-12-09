@@ -4,6 +4,8 @@
 
 Download a Windows x64 installer or portable archive from the appropriate repository's releases page. The upstream installer runs per user. The portable executable still needs WebView2 Runtime and uses the app's normal Windows data directories.
 
+On Ubuntu 24.04 x64, install the downloaded package with `sudo apt install ./Browserin-linux-x64.deb`. On Apple Silicon, open the disk image and copy Browserin into Applications. Check the release notes for signature and verification details. [Supported features by platform](PLATFORMS.md)
+
 Open the Profiles panel and create a role. Keep a separate role profile for each account whose cookies and site storage need isolation. Tabs opened within the same role can share that role's session. An Ephemeral tab is useful for a temporary login. Its site data is kept separately and cleaned up after use. Downloaded files have their own lifecycle and can remain after the tab closes.
 
 ## Everyday browsing
@@ -25,6 +27,8 @@ Enable Developer mode in Settings. Dual-View shows the same session in two viewp
 Press `F12` for WebView2 DevTools, including Elements, Console, Network, Sources, Application, and Performance. In Dual-View, choose the pane to inspect. For a quick timing check, open **Developer Toolbox → Web Diagnostics** or press `Ctrl+Shift+Y` after loading an HTTP(S) page. Read DNS, TCP, TLS, request-to-first-byte, transfer, first contentful paint, DOMContentLoaded, and load timings. TTFB includes transport and server processing. Resource entries are the browser's retained sample. A dash indicates an unavailable phase, which can occur with caches, service workers, or reused connections. Browserin displays the sample in memory and sends no measurement requests.
 
 In the same dialog, apply **4G**, **3G**, or **Offline** to the primary WebView in the active tab. Reload and reopen the dialog to measure that navigation. Use F12 to inspect or bypass cache and to see individual requests. Cache and service workers can still serve responses in Offline mode. Select **Normal** to remove simulation or return to Casual mode to reset Browserin's simulations across windows. The companion Dual-View pane, native downloads, and other tabs keep their own network conditions.
+
+On Linux and macOS, open the library menu to launch Web Inspector or switch to a 390 px viewport. Select a profile next to the new-tab button to open a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
 
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 

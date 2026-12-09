@@ -4,6 +4,9 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 
 ## Unreleased
 
+- Added native WebKitGTK and WKWebView previews for Ubuntu x64 and macOS Apple Silicon, with isolated profiles, tabs, bookmarks, history, HTTP(S) downloads, session recovery and Web Inspector.
+- Added build, packaging and install smoke tests for all three desktop systems.
+
 - Added contributor documentation, platform support and release guides, issue forms, and pull request checks.
 - Added scheduled dependency updates for Cargo packages and GitHub Actions.
 - Added open-tab search, recently closed tabs, opt-in session restoration, and three search engine choices.

@@ -15,9 +15,23 @@ The portable executable is at `target/release/browserin.exe`. Inno Setup puts it
 
 Record the raw EXE, portable ZIP, and installer sizes in bytes. The raw EXE budget is 10,000,000 bytes and the preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
 
-For the Gar07 preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select the preview install, registry, and app data identity. Push a `release/*` branch to produce candidate artifacts for review. A version tag creates a draft release from the same workflow. The workflow builds one executable for installer and portable packages, tests both installer languages, and writes `SHA256SUMS.txt` for each package. Check a manually downloaded package against this file with `Get-FileHash -Algorithm SHA256`.
+For the Gar07 Windows preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select its install, registry, and app data identity. Push a `release/*` branch to build the release candidate for review. The Windows job builds one executable for the installer and portable packages, tests both installer languages, and writes Windows checksums. Check a manually downloaded package against the published manifest with `Get-FileHash -Algorithm SHA256`.
 
 The Windows app checks the release metadata for its own repository and opens the version's release page after validating the asset record and published checksum. Download and install from that page once you have verified the package.
+
+## Native Linux and macOS packages
+
+Use stable Rust. On Ubuntu 24.04, install `libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev`. On Apple Silicon, install Xcode Command Line Tools and build with `MACOSX_DEPLOYMENT_TARGET=14.0`.
+
+```sh
+cargo test --locked -p roletab_core -p browserin-webkit
+cargo build --release --locked -p browserin-webkit
+bash packaging/unix/package.sh 1.1.0-rc.1
+```
+
+The package job installs and removes the Debian package on Ubuntu and mounts and copies the app out of the disk image on macOS. Both installed apps run a same-origin HTTP fixture that verifies the system WebView can execute site JavaScript and that site WebViews have no host IPC object. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart on both OSes.
+
+The macOS app uses an ad-hoc signature. Public prerelease notes must identify the Gatekeeper implications and the tested hardware. Developer ID signing and notarization require the publisher's Apple identity.
 
 ## Before publishing
 
@@ -25,7 +39,7 @@ The Windows app checks the release metadata for its own repository and opens the
 2. On clean Windows 10 and 11 x64 test installs, run isolated role login, Ephemeral browsing, popup sign-in, downloads, and restart tests. Test an upgrade from the preceding version and check uninstall and rollback with a copy of persistent data.
 3. Check narrow layouts, 100–200% scaling, moving between monitors, keyboard-only interaction, and Narrator. Record the platforms, runtime versions, and results.
 4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
-5. Verify the package hashes and required licenses and notices. Review the GitHub draft, attach the changelog, and publish the candidate as a prerelease. Keep the last good release available.
+5. Collect all three platform artifacts from one successful packaging run. Verify their digests and notices, write a single SHA-256 manifest, and attach the five packages and manifest to a GitHub draft. Confirm the tag points at the same commit the workflow tested. Publish the candidate as a prerelease and retain the last good release.
 
 For developer tools, use a local HTTP page with a known delayed response. Verify TTFB and load samples, the absence of transport timing for cached phases, and the display of unavailable data for a blank tab. Apply 3G and measure a reload, then test offline failures against an uncached URL. Check that another tab and the Dual-View companion can still load the fixture. Reset to Normal and repeat the request. Repeat with two windows, leaving Developer mode from the window that did not apply the simulation. Confirm that keyboard navigation opens the dialog, the radio options are read aloud, and inactive tabs or stale navigation results do not change the selected tab.
 

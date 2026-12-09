@@ -3,10 +3,10 @@ name: WebKit isolation probe
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['ports/webkit-isolation/**', '.github/workflows/platform-probe.yml']
+    paths: ['ports/webkit-isolation/**', 'ports/desktop/**', '.github/workflows/platform-probe.yml']
   push:
     branches: ['release/browserin-*']
-    paths: ['ports/webkit-isolation/**', '.github/workflows/platform-probe.yml']
+    paths: ['ports/webkit-isolation/**', 'ports/desktop/**', '.github/workflows/platform-probe.yml']
 
 permissions:
   contents: read

@@ -107,11 +107,9 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ## Cara Mulai Cepat
 
-1. Unduh paket rilis terbaru dari halaman **[Releases](https://github.com/insansimple/browserin/releases/latest)**:
-   - **Installer (`Browserin-win-x64-setup.exe`):** Pemasangan resmi per akun pengguna tanpa memerlukan hak Administrator (lengkap dengan shortcut Start Menu / Desktop & uninstaller).
-   - **Portable (`Browserin-win-x64.exe` atau `.zip`):** File tunggal siap dijalankan langsung tanpa instalasi.
+1. Unduh paket untuk sistem Anda. Di Windows x64, pilih installer per pengguna atau ZIP portable. Di Ubuntu 24.04 x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis Browserin](https://github.com/insansimple/browserin/releases)
 2. Jalankan **Browserin**, buat profil peran pertama Anda (misal `Admin` dan `User`), lalu buka tab berdampingan tanpa bentrok login.
-3. Aktifkan **Mode Developer** di tab **Pengaturan** apabila ingin memakai **Developer Toolbox** (seperti **Dual-View Responsive QA**) dan **`F12` DevTools**.
+3. Aktifkan **Mode Developer** di Windows untuk membuka Developer Toolbox dan DevTools. Di Linux dan macOS, buka menu pustaka untuk Web Inspector dan viewport 390 px. [Matriks fitur](docs/PLATFORMS.md)
 
 ---
 
