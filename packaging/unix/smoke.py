@@ -110,8 +110,6 @@ def main():
             config.mkdir()
             (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n', encoding="utf-8")
             environment.update(HOME=str(home), XDG_CONFIG_HOME=str(config))
-            if sys.platform == "linux":
-                environment["G_MESSAGES_DEBUG"] = "Browserin"
             site += "?download=1"
         with subprocess.Popen(
             [binary, site],
@@ -127,7 +125,12 @@ def main():
                 print("Installed Browserin exposed navigation timing in the site WebView without a host bridge", flush=True)
                 if os.name != "nt":
                     deadline = time.monotonic() + 30
-                    while not (files := list(download.glob("*/browserin-smoke.txt"))):
+                    pattern = "browserin-smoke.txt" if sys.platform == "linux" else "*/browserin-smoke.txt"
+                    expected = b"Browserin download fixture\n"
+                    while True:
+                        files = list(download.glob(pattern))
+                        if len(files) == 1 and files[0].read_bytes() == expected:
+                            break
                         if time.monotonic() >= deadline or app.poll() is not None:
                             observed = sorted(str(path.relative_to(download)) for path in download.rglob("*"))
                             raise RuntimeError(
@@ -135,8 +138,6 @@ def main():
                                 f"exit status {app.poll()}, download directory entries: {observed}"
                             )
                         time.sleep(0.1)
-                    if len(files) != 1 or files[0].read_bytes() != b"Browserin download fixture\n":
-                        raise RuntimeError("Native download has an unexpected destination or contents")
                     print("Installed Browserin published the complete native download", flush=True)
             finally:
                 stop(app)

@@ -11,7 +11,7 @@
 | Regular and Ephemeral profiles, isolated popup login | Available | Available |
 | Tabs, recently closed tabs, session restoration | Available | Available |
 | Bookmark and history | Browser library and omnibox suggestions | Browser library and profile history |
-| HTTP(S) downloads | Download manager and segmented downloads | WebKit transfer to `Downloads/Browserin` |
+| HTTP(S) downloads | Download manager and segmented downloads | Linux uses the WebKitGTK system download folder. macOS saves to `Downloads/Browserin` or `Downloads/Browserin Preview`. |
 | Developer tools | WebView2 DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Web Inspector, navigation timings, and a 390 px viewport |
 | Ad blocking, Proxy/DoH, vault, App Lock, workspaces, torrent, default-browser registration | Available | Windows only for this release |
 

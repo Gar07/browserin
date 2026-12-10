@@ -1,24 +1,31 @@
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
+#[cfg(target_os = "macos")]
 use std::cell::RefCell;
-use std::fs;
-use std::io;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(any(target_os = "macos", test))]
+use std::{fs, io, os::unix::fs::DirBuilderExt, path::Path};
 
+#[cfg(any(target_os = "macos", test))]
 use roletab_core::downloads::resolve_unique_download_path;
+#[cfg(any(target_os = "macos", test))]
 use uuid::Uuid;
 
 use super::web_url;
 
 pub type Completion = Rc<dyn Fn(Result<PathBuf, String>)>;
 
+#[cfg(any(target_os = "macos", test))]
 struct Transfer {
     stage: PathBuf,
     target: PathBuf,
     name: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Transfer {
+    #[cfg(target_os = "macos")]
     fn prepare(url: &str, name: &Path) -> Option<Self> {
         web_url(url)?;
         let target = dirs::download_dir()
@@ -78,58 +85,48 @@ impl Transfer {
 
 #[cfg(target_os = "linux")]
 pub fn attach_linux(context: &webkit2gtk::WebContext, on_complete: Completion) {
-    use webkit2gtk::{DownloadExt, URIRequestExt, URIResponseExt, WebContextExt};
+    use webkit2gtk::{DownloadExt, URIRequestExt, WebContextExt};
 
-    gtk::glib::g_debug!("Browserin", "Registered WebKitGTK download handler");
     context.connect_download_started(move |_, download| {
-        gtk::glib::g_debug!("Browserin", "WebKitGTK announced a download");
-        let pending = Rc::new(RefCell::new(None::<Transfer>));
-        let start = Rc::clone(&pending);
-        let on_start_error = Rc::clone(&on_complete);
-        download.connect_response_notify(move |download| {
-            if start.borrow().is_some() {
-                return;
+        // Use the destination selected by WebKitGTK and never replace an existing file.
+        download.set_allow_overwrite(false);
+        download.connect_response_notify(|download| {
+            if download
+                .request()
+                .and_then(|request| request.uri())
+                .and_then(|uri| web_url(&uri))
+                .is_none()
+            {
+                download.cancel();
             }
-            let Some(response) = download.response() else {
-                return;
-            };
-            gtk::glib::g_debug!("Browserin", "WebKitGTK received a download response");
-            let uri = download.request().and_then(|request| request.uri());
-            let suggested = response.suggested_filename();
-            let Some(transfer) = uri.and_then(|uri| {
-                let name = suggested
-                    .as_deref()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| roletab_core::downloads::infer_filename_from_url(&uri));
-                Transfer::prepare(&uri, Path::new(&name))
-            }) else {
-                on_start_error(Err("Download destination is unavailable".into()));
-                download.cancel();
-                return;
-            };
-            let Some(destination) = transfer.stage.to_str().map(str::to_owned) else {
-                let _ = transfer.finish(false);
-                on_start_error(Err("Download destination is unavailable".into()));
-                download.cancel();
-                return;
-            };
-            *start.borrow_mut() = Some(transfer);
-            download.set_destination(&destination);
         });
-        let interrupted = Rc::clone(&pending);
+        let failed = Rc::new(Cell::new(false));
+        let interrupted = Rc::clone(&failed);
         let on_failure = Rc::clone(&on_complete);
         download.connect_failed(move |_, _| {
-            if let Some(transfer) = interrupted.borrow_mut().take() {
-                on_failure(transfer.finish(false));
-            }
+            interrupted.set(true);
+            on_failure(Err("Download interrupted".into()));
         });
         let on_success = Rc::clone(&on_complete);
-        download.connect_finished(move |_| {
-            if let Some(transfer) = pending.borrow_mut().take() {
-                on_success(transfer.finish(true));
+        download.connect_finished(move |download| {
+            if !failed.get() {
+                let destination = download
+                    .destination()
+                    .and_then(|uri| local_download_path(&uri))
+                    .ok_or_else(|| "Download destination is unavailable".into());
+                on_success(destination);
             }
         });
     });
+}
+
+#[cfg(target_os = "linux")]
+fn local_download_path(location: &str) -> Option<PathBuf> {
+    if location.starts_with("file:") {
+        return url::Url::parse(location).ok()?.to_file_path().ok();
+    }
+    let path = PathBuf::from(location);
+    path.is_absolute().then_some(path)
 }
 
 #[cfg(target_os = "macos")]
@@ -162,6 +159,22 @@ pub fn attach_macos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn resolves_only_local_native_destinations() {
+        let expected = PathBuf::from("/tmp/test download.txt");
+        assert_eq!(
+            local_download_path("file:///tmp/test%20download.txt"),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            local_download_path("/tmp/test download.txt"),
+            Some(expected)
+        );
+        assert!(local_download_path("test.txt").is_none());
+        assert!(local_download_path("file://remote/tmp/test.txt").is_none());
+    }
 
     #[test]
     fn completed_transfers_with_the_same_name_keep_separate_contents() {
