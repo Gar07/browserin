@@ -1,0 +1,82 @@
+name: Installed channel isolation
+
+on:
+  push:
+    branches: ['release/browserin-*']
+    paths:
+      - .github/workflows/channel-isolation.yml
+      - packaging/unix/channels.py
+      - packaging/unix/lifecycle.py
+      - packaging/unix/smoke.py
+  workflow_dispatch:
+    inputs:
+      official:
+        description: Upstream release tag
+        default: v1.1.0-rc.1
+        type: string
+      preview:
+        description: Gar07 preview release tag
+        default: v1.1.0-rc.3
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    if: github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            package: Browserin-win-x64-setup.exe
+          - os: ubuntu-24.04
+            package: Browserin-linux-x64.deb
+          - os: macos-26
+            package: Browserin-macos-arm64.dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OFFICIAL_TAG: ${{ inputs.official || 'v1.1.0-rc.1' }}
+      PREVIEW_TAG: ${{ inputs.preview || 'v1.1.0-rc.3' }}
+      PACKAGE: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Download and verify the published packages
+        shell: bash
+        run: |
+          [[ "$OFFICIAL_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "$PREVIEW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          assets=(-p "$PACKAGE" -p SHA256SUMS.txt)
+          if [ "$RUNNER_OS" = Windows ]; then
+            assets+=(-p Browserin-win-x64.exe)
+          fi
+          gh release download "$OFFICIAL_TAG" -R insansimple/browserin -D official "${assets[@]}"
+          gh release download "$PREVIEW_TAG" -R Gar07/browserin -D preview "${assets[@]}"
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          for directory in map(Path, ("official", "preview")):
+              manifest = directory / "SHA256SUMS.txt"
+              expected = {line.split()[1]: line.split()[0].lower()
+                          for line in manifest.read_text(encoding="utf-8-sig").splitlines() if line.strip()}
+              for asset in directory.iterdir():
+                  if asset == manifest:
+                      continue
+                  actual = hashlib.sha256(asset.read_bytes()).hexdigest()
+                  if actual != expected.get(asset.name):
+                      raise SystemExit(f"SHA-256 did not match for {asset}")
+                  print(f"{actual}  {asset}")
+          PY
+      - if: runner.os == 'Linux'
+        name: Install, run side by side, and uninstall
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/channels.py "preview/$PACKAGE" "official/$PACKAGE"
+      - if: runner.os != 'Linux'
+        name: Install, run side by side, and uninstall
+        shell: bash
+        run: python packaging/unix/channels.py "preview/$PACKAGE" "official/$PACKAGE"

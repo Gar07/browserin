@@ -50,13 +50,17 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-class InstalledPreview:
-    def __init__(self, root):
+class InstalledBrowser:
+    def __init__(self, root, *, preview=True):
         self.root = root
+        self.name = "Browserin Preview" if preview else "Browserin"
+        self.package_name = "browserin-preview" if preview else "browserin"
+        self.app_id = APP_ID if preview else "com.browserin.browser"
+        self.registry_key = "Gar07BrowserinPreview" if preview else "Browserin"
         if sys.platform == "linux":
-            self.binary = Path("/usr/bin/browserin-preview")
+            self.binary = Path("/usr/bin") / self.package_name
         elif sys.platform == "darwin":
-            self.app = root / "Browserin Preview.app"
+            self.app = root / f"{self.name}.app"
             self.binary = self.app / "Contents/MacOS/Browserin"
         elif os.name == "nt":
             self.binary = root / "install/browserin.exe"
@@ -65,20 +69,20 @@ class InstalledPreview:
 
     def assert_clear(self):
         if self.binary.exists():
-            raise RuntimeError("Remove the existing preview from the test environment first")
+            raise RuntimeError(f"{self.name} is already installed in the test environment")
         if os.name == "nt":
             import winreg
 
             try:
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Gar07BrowserinPreview"):
-                    raise RuntimeError("A Gar07 preview is already registered in this user session")
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\{self.registry_key}"):
+                    raise RuntimeError(f"{self.name} is already registered in this user session")
             except FileNotFoundError:
                 pass
 
     def install(self, package):
         if sys.platform == "linux":
             name = subprocess.check_output(["dpkg-deb", "-f", package, "Package"], text=True).strip()
-            if name != "browserin-preview":
+            if name != self.package_name:
                 raise RuntimeError(f"Unexpected package identity {name}")
             run("sudo", "apt-get", "install", "-y", "--allow-downgrades", str(package))
         elif sys.platform == "darwin":
@@ -89,7 +93,7 @@ class InstalledPreview:
                 source = mount / self.app.name
                 info = source / "Contents/Info.plist"
                 bundle_id = subprocess.check_output(["plutil", "-extract", "CFBundleIdentifier", "raw", info], text=True).strip()
-                if bundle_id != APP_ID:
+                if bundle_id != self.app_id:
                     raise RuntimeError(f"Unexpected bundle identity {bundle_id}")
                 self.uninstall()
                 run("ditto", str(source), str(self.app))
@@ -106,7 +110,7 @@ class InstalledPreview:
 
     def uninstall(self):
         if sys.platform == "linux" and self.binary.exists():
-            run("sudo", "dpkg", "-r", "browserin-preview")
+            run("sudo", "dpkg", "-r", self.package_name)
         elif sys.platform == "darwin" and self.app.exists():
             shutil.rmtree(self.app)
         elif os.name == "nt" and self.binary.exists():
@@ -117,7 +121,7 @@ class InstalledPreview:
             uninstaller = max(uninstallers, key=lambda exe: exe.stat().st_mtime_ns)
             run(str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
         if self.binary.exists():
-            raise RuntimeError("Preview executable survived uninstall")
+            raise RuntimeError(f"{self.name} executable survived uninstall")
 
 
 def environment(root):
@@ -157,7 +161,7 @@ def main():
     baseline, candidate = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="browserin-lifecycle-", ignore_cleanup_errors=True) as temporary:
         root = Path(temporary).resolve()
-        preview = InstalledPreview(root)
+        preview = InstalledBrowser(root)
         preview.assert_clear()
         env = environment(root)
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
