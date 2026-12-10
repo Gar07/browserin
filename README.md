@@ -158,7 +158,7 @@ Lihat pembagian tanggung jawab komponen, pemisahan data profil, dan alur fork ke
 <summary><strong>Untuk Developer: Cara Build & Uji dari Source</strong></summary>
 
 ### Prasyarat
-- Windows 10 / 11 (x64) dengan Microsoft Edge WebView2 Runtime
+- Windows x64 dengan Microsoft Edge WebView2 Runtime. [Versi yang sudah diuji](docs/id/PLATFORM.md)
 - Rust (stable)
 
 ### Struktur Workspace (`app/`)

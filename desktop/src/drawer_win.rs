@@ -16,8 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FONT_OUTPUT_PRECISION,
     HBRUSH, HDC, HFONT, PAINTSTRUCT,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Accessibility::{IAccPropServices, NotifyWinEvent, CLSID_AccPropServices, PROPID_ACC_NAME};
+use windows::Win32::UI::Accessibility::NotifyWinEvent;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -70,6 +69,7 @@ struct DrawerInner {
     hover_pt: Cell<Option<(f32, f32)>>,
     hits: RefCell<Vec<DrawerHit>>,
     tool_focus: Cell<Option<usize>>,
+    accessibility_name: Cell<&'static str>,
     tooltips: RefCell<Vec<DrawerTooltip>>,
     tooltip_key: RefCell<Option<String>>,
     visible: Cell<bool>,
@@ -136,6 +136,7 @@ impl FloatingDrawer {
             hover_pt: Cell::new(None),
             hits: RefCell::new(Vec::new()),
             tool_focus: Cell::new(None),
+            accessibility_name: Cell::new(""),
             tooltips: RefCell::new(Vec::new()),
             tooltip_key: RefCell::new(None),
             visible: Cell::new(false),
@@ -228,6 +229,7 @@ impl FloatingDrawer {
     pub fn hide(&self) {
         if self.inner.visible.get() {
             self.inner.visible.set(false);
+            self.inner.tool_focus.set(None);
             self.inner.hover_pt.set(None);
             if self.inner.tooltip_key.borrow_mut().take().is_some() {
                 post_event(
@@ -435,6 +437,7 @@ impl DrawerInner {
                 *self.rt.borrow_mut() = None;
             }
         }
+        self.sync_accessibility_name(snap);
 
         // If content height just shrank (e.g. deleted last history rows), clamp & schedule 1 repaint
         let clamped_post = self.scroll_y.get().clamp(0.0, out.max_scroll);
@@ -467,32 +470,63 @@ impl DrawerInner {
             (None, false) => 0,
         };
         self.tool_focus.set(Some(next));
-        let lang = &snap.prefs.language;
-        let name = match &hits[next].action {
-            DrawerAction::DevToggleTool(tool) | DrawerAction::DevSelectConfigTab(tool) =>
-                roletab_core::state::DEV_TOOL_CATALOG.iter().find(|item| item.id == *tool).map_or("Toolbox", |tool| tool.title),
-            DrawerAction::DiagnosticsSample => lang.text("Ukur Ulang", "Measure Again"),
-            DrawerAction::DiagnosticsClose => lang.text("Matikan Diagnostik", "Turn Off Diagnostics"),
-            DrawerAction::DevMobileSettings => lang.text("Setelan Mobile", "Mobile Settings"),
-            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DiagnosticsPreset) => lang.text("Preset Jaringan", "Network Preset"),
-            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DiagnosticsScope) => lang.text("Cakupan Panel", "Pane Scope"),
-            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DualViewDesktopPreset) => "Viewport Desktop",
-            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DualViewMobilePreset) => "Viewport Mobile",
-            DrawerAction::DevSplitToggleSyncScroll => "Sync Scroll",
-            DrawerAction::DevSplitToggleSyncInput => "Sync Input",
-            DrawerAction::DevSplitToggleSyncClick => "Sync Click",
-            DrawerAction::DevSplitToggleMobileUa => "Mobile UA",
-            DrawerAction::DevOpenDevTools => lang.text("Buka DevTools", "Open DevTools"),
-            DrawerAction::DevClearQuery => lang.text("Hapus Pencarian", "Clear Search"),
-            DrawerAction::Close => lang.text("Tutup Toolbox", "Close Toolbox"),
-            _ => "Developer Toolbox",
-        };
+        drop(hits);
+        self.sync_accessibility_name(snap);
         unsafe {
-            if let Ok(properties) = CoCreateInstance::<_, IAccPropServices>(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) {
-                let _ = properties.SetHwndPropStr(self.hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, PROPID_ACC_NAME, &HSTRING::from(name));
-                NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, self.hwnd, OBJID_CLIENT.0, CHILDID_SELF as i32);
-            }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn sync_accessibility_name(&self, snap: &DrawerSnapshot) {
+        let hits = self.hits.borrow();
+        let action = self
+            .tool_focus
+            .get()
+            .and_then(|index| hits.get(index))
+            .map(|hit| &hit.action);
+        let lang = &snap.prefs.language;
+        let name = match action {
+            Some(DrawerAction::DevToggleTool(tool) | DrawerAction::DevSelectConfigTab(tool)) => {
+                roletab_core::state::DEV_TOOL_CATALOG
+                    .iter()
+                    .find(|item| item.id == *tool)
+                    .map_or("Toolbox", |tool| tool.title)
+            }
+            Some(DrawerAction::DiagnosticsSample) => lang.text("Ukur Ulang", "Measure Again"),
+            Some(DrawerAction::DiagnosticsClose) => {
+                lang.text("Matikan Diagnostik", "Turn Off Diagnostics")
+            }
+            Some(DrawerAction::DevMobileSettings) => lang.text("Setelan Mobile", "Mobile Settings"),
+            Some(DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DiagnosticsPreset)) => {
+                lang.text("Preset Jaringan", "Network Preset")
+            }
+            Some(DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DiagnosticsScope)) => {
+                lang.text("Cakupan Panel", "Pane Scope")
+            }
+            Some(DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DualViewDesktopPreset)) => "Viewport Desktop",
+            Some(DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DualViewMobilePreset)) => "Viewport Mobile",
+            Some(DrawerAction::DevSplitToggleSyncScroll) => "Sync Scroll",
+            Some(DrawerAction::DevSplitToggleSyncInput) => "Sync Input",
+            Some(DrawerAction::DevSplitToggleSyncClick) => "Sync Click",
+            Some(DrawerAction::DevSplitToggleMobileUa) => "Mobile UA",
+            Some(DrawerAction::DevOpenDevTools) => lang.text("Buka DevTools", "Open DevTools"),
+            Some(DrawerAction::DevClearQuery) => lang.text("Hapus Pencarian", "Clear Search"),
+            Some(DrawerAction::Close) => lang.text("Tutup Toolbox", "Close Toolbox"),
+            _ => snap.active.title(),
+        };
+        drop(hits);
+        if self.accessibility_name.get() != name {
+            unsafe {
+                if SetWindowTextW(self.hwnd, &HSTRING::from(name)).is_ok() {
+                    self.accessibility_name.set(name);
+                    NotifyWinEvent(
+                        EVENT_OBJECT_NAMECHANGE,
+                        self.hwnd,
+                        OBJID_CLIENT.0,
+                        CHILDID_SELF as i32,
+                    );
+                }
+            }
         }
     }
 

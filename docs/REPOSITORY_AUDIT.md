@@ -14,3 +14,9 @@ PR #1 dan #2 di fork ditutup setelah penelusuran tersebut. Branch berikut dihapu
 Metadata GitHub `v1.1.0-rc.1` dikoreksi menjadi prarilis. Tag tetap menunjuk ke commit baseline, seluruh digest aset cocok dengan catatan sebelum koreksi, dan endpoint stable kembali memilih `v1.0.9`. The tag, target and asset digests were verified after correcting the GitHub prerelease flag. [Release](https://github.com/insansimple/browserin/releases/tag/v1.1.0-rc.1)
 
 CI runs locked Windows workspace tests, Clippy, and a release build. Linux/macOS run the core tests and have separate packaging and isolation workflows. Dependabot covers Cargo and GitHub Actions. Rust advisory scanning and dependency license inventory are present. Private reporting is enabled on the fork. See the maintainer route for official builds. [Security policy](../SECURITY.md)
+
+## Sinkronisasi 10 Desember 2026 / December 10, 2026 sync
+
+Kedua branch `main` disinkronkan di commit `a9b95d20` setelah upstream menerima Toolbox dan perbaikan fixture melalui PR #23. GitHub juga menandai PR #19, #20, dan #21 sebagai merged karena commit masing-masing tercakup dalam PR #23. Uji WebKit dalam PR #23 menjaga semua konteks tetap hidup di satu proses selama tiap fase. [PR #23](https://github.com/insansimple/browserin/pull/23)
+
+The Gar07 fork published `v1.1.0-rc.3` from commit `2b9b5f17` after package, isolation, and upgrade and rollback tests. Both fork preview tags remain available. The upstream latest stable release remains `v1.0.9`. [Fork rc.3](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.3) | [Fork rc.2](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.2) | [Upstream stable](https://github.com/insansimple/browserin/releases/latest)
