@@ -1858,15 +1858,18 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let stop_srv = Arc::new(AtomicBool::new(false));
         let srv_payload = Arc::new(payload.clone());
+        let first_range = Arc::new((Mutex::new((false, false)), Condvar::new()));
 
         let stop_c = stop_srv.clone();
         let data_c = srv_payload.clone();
+        let range_c = first_range.clone();
         let srv_thread = std::thread::spawn(move || {
             let _ = listener.set_nonblocking(true);
             while !stop_c.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let d = data_c.clone();
+                        let range = range_c.clone();
                         std::thread::spawn(move || {
                             // Accepted sockets can inherit a nonblocking listener on macOS.
                             stream.set_nonblocking(false).unwrap();
@@ -1911,12 +1914,19 @@ mod tests {
                                         slice.len()
                                     );
                                     let _ = stream.write_all(hdr.as_bytes());
-                                    // Stream with tiny delay on large chunks so pause test can catch it mid-flight
-                                    for chunk in slice.chunks(64 * 1024) {
+                                    for (index, chunk) in slice.chunks(64 * 1024).enumerate() {
                                         if stream.write_all(chunk).is_err() {
                                             return;
                                         }
-                                        std::thread::sleep(Duration::from_millis(8));
+                                        if index == 0 {
+                                            let (state, ready) = &*range;
+                                            let mut phase = state.lock().unwrap();
+                                            phase.0 = true;
+                                            ready.notify_all();
+                                            let _ = ready
+                                                .wait_timeout_while(phase, Duration::from_secs(10), |phase| !phase.1)
+                                                .unwrap();
+                                        }
                                     }
                                     return;
                                 }
@@ -1938,13 +1948,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("browserin_seg_{}", Uuid::new_v4().simple()));
         let store_path = root.join("downloads.json");
         let mgr = DownloadManager::new(store_path.clone());
-        let sig = Arc::new((Mutex::new(0_usize), Condvar::new()));
-        let sig_c = sig.clone();
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let (m, cv) = &*sig_c;
-            *m.lock().unwrap() += 1;
-            cv.notify_all();
-        });
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
 
         // A. Multi-thread download with pause + resume
         let dl_id = mgr.start_segmented_download(
@@ -1969,11 +1973,18 @@ mod tests {
             notify.clone(),
         );
 
-        std::thread::sleep(Duration::from_millis(70));
+        let (range_state, range_ready) = &*first_range;
+        let (mut phase, _) = range_ready
+            .wait_timeout_while(range_state.lock().unwrap(), Duration::from_secs(5), |phase| !phase.0)
+            .unwrap();
+        let streaming = phase.0;
         let paused = mgr.pause_segmented(&dl_id);
+        phase.1 = true;
+        range_ready.notify_all();
+        drop(phase);
         let snapshot = mgr.list();
         assert!(
-            paused || snapshot[0].status == DownloadStatus::Completed,
+            streaming && paused,
             "{:?}: {:?}",
             snapshot[0].status,
             snapshot[0].error
@@ -1984,9 +1995,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
 
-        if mgr.list()[0].status == DownloadStatus::Paused {
-            mgr.resume_segmented(&dl_id, 4, None, None, None, notify.clone()).unwrap();
-        }
+        let paused_entry = mgr.list().remove(0);
+        assert_eq!(paused_entry.status, DownloadStatus::Paused, "{:?}", paused_entry.error);
+        assert!(paused_entry.received_bytes < payload_len as u64);
+        mgr.resume_segmented(&dl_id, 4, None, None, None, notify.clone()).unwrap();
         let deadline2 = Instant::now() + Duration::from_secs(8);
         while mgr.list()[0].status == DownloadStatus::InProgress && Instant::now() < deadline2 {
             std::thread::sleep(Duration::from_millis(25));
