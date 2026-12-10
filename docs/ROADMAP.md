@@ -1,10 +1,10 @@
-# Rancangan pengembangan / Development roadmap
+# Rancangan pengembangan
+
+[English](ROADMAP.en.md) | [Dukungan platform](id/PLATFORM.md)
 
 Rancangan berikut berasal dari pemilik proyek. Paritas tercapai ketika alur pengguna dan isolasi profil lulus dari paket terpasang di setiap OS yang diklaim. Bukti pengujian di tabel mencakup kemampuan yang sudah ada.
 
-The owner proposals below are tracked by platform and current test coverage. Parity requires installed-package proof of the user workflow and profile isolation on every claimed platform.
-
-| Rancangan / Proposal | Status dan bukti / Status and evidence | Cakupan uji / Test coverage | Tahap berikut / Next slice |
+| Rancangan | Status dan bukti | Cakupan uji | Tahap berikut |
 |---|---|---|---|
 | 13 · Simulasi jaringan | Windows memiliki panel terpadu, Offline, Offline Ketat dan pilihan pane. WebKit punya pengukuran navigasi. [Aturan preset](../core/src/network_simulation.rs) | Fixture WebView2 mengukur latensi, cache, service worker, isolasi WebView, dan reset. | Buktikan kemampuan simulasi per engine dan cakupan pane sebelum membuka kontrol WebKit. |
 | 14 · Bukti bug | Inspektor mesin tersedia di ketiga OS. Penangkapan bukti Browserin direncanakan. | Uji gambar dan ekspor belum tersedia. | Mulai dari tangkapan layar pada tindakan pengguna dan ringkasan kesalahan. |
