@@ -10,6 +10,8 @@ pub struct Surface {
     container: gtk::Fixed,
     #[cfg(target_os = "linux")]
     contexts: std::collections::HashMap<String, wry::WebContext>,
+    #[cfg(target_os = "linux")]
+    download_contexts: std::collections::HashSet<String>,
 }
 
 impl Surface {
@@ -27,6 +29,7 @@ impl Surface {
             Ok(Self {
                 container,
                 contexts: Default::default(),
+                download_contexts: Default::default(),
             })
         }
         #[cfg(target_os = "macos")]
@@ -70,6 +73,27 @@ impl Surface {
             }
             configure(builder).build_as_child(window)
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn attach_downloads(
+        &mut self,
+        view: &WebView,
+        profile: Option<&str>,
+        on_complete: impl Fn(Result<std::path::PathBuf, String>) + 'static,
+    ) -> wry::Result<()> {
+        use webkit2gtk::WebViewExt;
+        use wry::WebViewExtUnix;
+
+        let context = view
+            .webview()
+            .context()
+            .ok_or_else(|| std::io::Error::other("Missing WebKit download context"))?;
+        // GTK emits download-started on the profile context shared across tabs.
+        if profile.is_none_or(|id| self.download_contexts.insert(id.to_owned())) {
+            super::downloads::attach_linux(&context, on_complete);
+        }
+        Ok(())
     }
 }
 

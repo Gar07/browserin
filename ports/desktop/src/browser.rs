@@ -1,10 +1,8 @@
-use std::cell::RefCell;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::bookmarks::BookmarkManager;
@@ -108,7 +106,6 @@ struct Browser {
     prefs: AppPreferences,
     bookmarks: BookmarkManager,
     history: HistoryManager,
-    downloads: Rc<RefCell<downloads::Downloads>>,
     closed: Vec<Page>,
     active: usize,
     next_id: u64,
@@ -214,7 +211,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         prefs,
         bookmarks: BookmarkManager::new(data.join("bookmarks.json")),
         history: HistoryManager::new(data.join("history")),
-        downloads: Rc::new(RefCell::new(downloads::Downloads::default())),
         closed: Vec::new(),
         active: 0,
         next_id: 1,
@@ -345,20 +341,20 @@ impl Browser {
         let title_events = self.proxy.clone();
         let load_events = self.proxy.clone();
         let download_events = self.proxy.clone();
-        let downloads = Rc::clone(&self.downloads);
-        let completed = Rc::clone(&self.downloads);
+        let on_download = move |result| {
+            let _ = download_events.send_event(BrowserEvent::Download(result));
+        };
         let url = tab.page.url.clone();
         let ephemeral = tab.page.profile.is_none();
-        tab.view = Some(self.platform.build(
+        let view = self.platform.build(
             &self.window,
             tab.page.profile.as_deref(),
             &self.data,
             move |builder| {
-                builder
+                let builder = builder
                     .with_visible(false)
                     .with_incognito(ephemeral)
                     .with_devtools(true)
-                    .with_url(url)
                     .with_navigation_handler(|url| url == "about:blank" || web_url(&url).is_some())
                     .with_new_window_req_handler(|url, _| {
                         if url == "about:blank" || web_url(&url).is_some() {
@@ -373,17 +369,16 @@ impl Browser {
                     })
                     .with_on_page_load_handler(move |phase, url| {
                         let _ = load_events.send_event(BrowserEvent::Page(id, url, phase));
-                    })
-                    .with_download_started_handler(move |url, path| {
-                        downloads.borrow_mut().start(&url, path)
-                    })
-                    .with_download_completed_handler(move |url, _, success| {
-                        if let Some(result) = completed.borrow_mut().finish(&url, success) {
-                            let _ = download_events.send_event(BrowserEvent::Download(result));
-                        }
-                    })
+                    });
+                #[cfg(target_os = "macos")]
+                let builder = downloads::attach_macos(builder, on_download);
+                builder
             },
-        )?);
+        )?;
+        #[cfg(target_os = "linux")]
+        self.platform.attach_downloads(&view, tab.page.profile.as_deref(), on_download)?;
+        view.load_url(&url)?;
+        tab.view = Some(view);
         Ok(())
     }
 
