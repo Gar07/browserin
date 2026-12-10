@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
             .with_document_title_changed_handler(move |title| {
                 if title == "Browserin fixture complete" {
-                    let _ = proxy.send_event(index);
+                    let _ = proxy.send_event(index * 2);
                 }
             });
         #[cfg(target_os = "linux")]
@@ -113,7 +113,47 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         #[cfg(target_os = "windows")]
         let view = builder.build(&window)?;
+
+        let companion_window = WindowBuilder::new()
+            .with_title(format!("Browserin companion fixture – {role}"))
+            .with_inner_size(LogicalSize::new(360, 280))
+            .build(&event_loop)?;
+        let proxy = event_loop.create_proxy();
+        let allowed_navigation = format!("{origin}/");
+        let companion = WebViewBuilder::new()
+            .with_navigation_handler(move |url| {
+                url == "about:blank" || url.starts_with(&allowed_navigation)
+            })
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_document_title_changed_handler(move |title| {
+                if title == "Browserin companion complete" {
+                    let _ = proxy.send_event(index * 2 + 1);
+                }
+            });
+        #[cfg(target_os = "linux")]
+        let companion = {
+            use tao::platform::unix::WindowExtUnix;
+            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+            companion.with_related_view(view.webview()).build_gtk(
+                companion_window
+                    .default_vbox()
+                    .ok_or("missing companion GTK container")?,
+            )?
+        };
+        #[cfg(target_os = "macos")]
+        let companion = {
+            use wry::{WebViewBuilderExtMacos, WebViewExtMacOS};
+            companion
+                .with_webview_configuration(unsafe { view.webview().configuration() })
+                .build(&companion_window)?
+        };
+        #[cfg(target_os = "windows")]
+        let companion = companion
+            .with_incognito(temporary)
+            .build(&companion_window)?;
+
         views.push((view, window));
+        views.push((companion, companion_window));
         #[cfg(target_os = "linux")]
         contexts.push(context);
     }
@@ -124,14 +164,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         let _keep_contexts_alive = &contexts;
         *flow = ControlFlow::Wait;
         match event {
-            // Begin after the native event loop starts and keep all profiles live.
+            // A companion reads its primary pane after that pane and its login popup finish.
             Event::MainEventsCleared if !started => {
-                let role = roles[next];
-                let url = format!("{origin}/probe?role={role}&phase={phase}");
-                println!("Loading {phase}/{role}");
+                let role = roles[next / 2];
+                let stage = if next % 2 == 0 { "probe" } else { "companion" };
+                let url = format!("{origin}/{stage}?role={role}&phase={phase}");
+                println!("Loading {phase}/{role}/{stage}");
                 started = true;
                 if let Err(error) = views[next].0.load_url(&url) {
-                    eprintln!("Could not load {phase}/{role}: {error}");
+                    eprintln!("Could not load {phase}/{role}/{stage}: {error}");
                     *flow = ControlFlow::ExitWithCode(1);
                 }
             }
