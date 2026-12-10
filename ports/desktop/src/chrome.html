@@ -48,6 +48,8 @@
   #profile-name { width: 100%; min-width: 0; padding: 0 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
   .item { width: 100%; text-align: left; margin: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status { overflow-wrap: anywhere; }
+  #tool-configuration { margin: 0 0 16px; }
+  #load-timing { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: pre-line; }
   p, .meta { color: var(--muted); }
 </style>
 <header>
@@ -73,6 +75,12 @@
   </div>
   <div id="panel" hidden>
     <p id="status" role="status" hidden></p>
+    <section id="tool-configuration" aria-labelledby="tool-title">
+      <h2 id="tool-title"></h2>
+      <div class="row"><button id="devtools" type="button">DevTools</button><button id="viewport" type="button"></button></div>
+      <div class="row"><button id="measure" type="button"></button></div>
+      <output id="load-timing" role="status"></output>
+    </section>
     <div class="sections">
       <section>
         <h2 id="preferences-title"></h2>
@@ -84,7 +92,6 @@
           <option value="brave">Brave Search</option>
         </select></label>
         <label><span id="restore-label"></span><input type="checkbox" id="restore"></label>
-        <div class="row"><button id="devtools" type="button">DevTools</button><button id="viewport" type="button"></button></div>
       </section>
       <section>
         <h2 id="profiles-title"></h2>
@@ -106,6 +113,8 @@
   const roles = byId("role");
   const copy = {
     id: {
+      "tool-title": "Konfigurasi Space", measure: "Ukur Navigasi", measuring: "Mengukur…",
+      timingUnavailable: "Data belum tersedia. Ukur setelah halaman selesai dimuat.",
       tabs: "Tab", role: "Profil tab baru", new: "Tab baru", temporary: "Tab Ephemeral", back: "Kembali",
       forward: "Maju", reload: "Muat ulang", address: "Cari atau masukkan alamat", bookmark: "Simpan bookmark",
       library: "Pengaturan dan pustaka", close: "Tutup", blank: "Tab baru", loading: "Memuat",
@@ -115,6 +124,8 @@
       "bookmarks-title": "Bookmark", "history-title": "Riwayat profil", viewport: "Viewport 390 px",
     },
     en: {
+      "tool-title": "Tool Configuration", measure: "Measure Navigation", measuring: "Measuring…",
+      timingUnavailable: "No timing data yet. Measure after the page has loaded.",
       tabs: "Tabs", role: "New tab profile", new: "New tab", temporary: "Ephemeral tab", back: "Back",
       forward: "Forward", reload: "Reload", address: "Search or enter an address", bookmark: "Save bookmark",
       library: "Settings and library", close: "Close", blank: "New tab", loading: "Loading",
@@ -145,7 +156,7 @@
     address.placeholder = t.address;
     byId("profile-name").placeholder = t["profile-name"];
     for (const id of ["tabs", "role", "new", "temporary", "back", "forward", "reload", "address", "bookmark", "library", "profile-name", "profile-add"]) label(byId(id), t[id]);
-    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport"]) byId(id).textContent = t[id];
+    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport", "tool-title", "measure"]) byId(id).textContent = t[id];
     const tabsState = JSON.stringify([state.selected, state.language, state.tabs]);
     if (tabsKey !== tabsState) {
       tabsKey = tabsState;
@@ -187,6 +198,10 @@
     byId("library").setAttribute("aria-expanded", state.library);
     byId("viewport").setAttribute("aria-pressed", state.narrow);
     byId("devtools").disabled = state.initial;
+    byId("measure").disabled = !state.canMeasure || state.measuring;
+    const timing = state.measuring ? t.measuring : state.timing || t.timingUnavailable;
+    const output = byId("load-timing");
+    if (output.textContent !== timing) output.textContent = timing;
     byId("status").textContent = state.notice;
     byId("status").hidden = !state.notice;
     const libraryState = JSON.stringify([state.bookmarks, state.history]);
@@ -205,6 +220,7 @@
     send("create_profile", {name:byId("profile-name").value});
   };
   for (const action of ["back", "forward", "reload", "bookmark", "viewport"]) byId(action).onclick = () => send(action);
+  byId("measure").onclick = () => send("measure_navigation");
   byId("new").onclick = () => send("new", {profile: roles.value});
   byId("temporary").onclick = () => send("new", {profile: null});
   byId("library").onclick = () => send("library", {open: !state.library});

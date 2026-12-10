@@ -12,7 +12,7 @@
 | Tabs, recently closed tabs, session restoration | Available | Available |
 | Bookmark and history | Browser library and omnibox suggestions | Browser library and profile history |
 | HTTP(S) downloads | Download manager and segmented downloads | WebKit transfer to `Downloads/Browserin` |
-| Developer tools | WebView2 DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Web Inspector and a 390 px viewport |
+| Developer tools | WebView2 DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Web Inspector, navigation timings, and a 390 px viewport |
 | Ad blocking, Proxy/DoH, vault, App Lock, workspaces, torrent, default-browser registration | Available | Windows only for this release |
 
 Native previews use system light and dark themes and offer Indonesian and English controls. PDF and media behavior depends on the installed WebKit runtime and media codecs. Linux and macOS use the local application data directory under `com.browserin.browser`. The cookie and local storage format follows the OS engine.

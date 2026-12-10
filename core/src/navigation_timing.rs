@@ -8,6 +8,7 @@ pub const TIMING_SCRIPT: &str = r#"(() => {
     if (!n) return null;
     const phase = (a, b) => a > 0 && b > a && n.transferSize > 0 && !n.workerStart ? b - a : null;
     const sinceStart = end => end > n.startTime ? end - n.startTime : null;
+    const resources = performance.getEntriesByType('resource').length;
     return [
         phase(n.domainLookupStart, n.domainLookupEnd),
         phase(n.connectStart, n.secureConnectionStart || n.connectEnd),
@@ -17,7 +18,7 @@ pub const TIMING_SCRIPT: &str = r#"(() => {
         sinceStart(performance.getEntriesByName('first-contentful-paint', 'paint')[0]?.startTime),
         sinceStart(n.domContentLoadedEventEnd),
         sinceStart(n.loadEventEnd),
-        performance.getEntriesByType('resource').length
+        Number.isSafeInteger(resources) && resources >= 0 && resources <= 4294967295 ? resources : 0
     ];
 })()"#;
 

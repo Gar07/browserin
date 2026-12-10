@@ -12,15 +12,20 @@ from pathlib import Path
 class Page(BaseHTTPRequestHandler):
     report = threading.Event()
     isolated = False
+    navigation_timing = False
 
     def do_GET(self):
         if self.path == "/":
             content = b"""<!doctype html><title>Browserin package smoke</title>
-                <script>fetch('/report?ipc=' + typeof window.ipc)</script>"""
+                <script>
+                const timing = performance.getEntriesByType('navigation')[0];
+                fetch('/report?ipc=' + typeof window.ipc + '&timing=' + Boolean(timing));
+                </script>"""
         else:
             content = b"ok"
             if self.path.startswith("/report?"):
-                Page.isolated = self.path == "/report?ipc=undefined"
+                Page.isolated = self.path.startswith("/report?ipc=undefined&")
+                Page.navigation_timing = self.path.endswith("&timing=true")
                 Page.report.set()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -94,7 +99,9 @@ def main():
                     raise RuntimeError(f"WebView did not run the fixture, exit status {app.poll()}")
                 if not Page.isolated:
                     raise RuntimeError("The site WebView exposed the Browserin IPC object")
-                print("Installed Browserin rendered and ran the loopback page without a host bridge", flush=True)
+                if not Page.navigation_timing:
+                    raise RuntimeError("The site WebView did not expose navigation timing")
+                print("Installed Browserin exposed navigation timing in the site WebView without a host bridge", flush=True)
             finally:
                 stop(app)
                 server.shutdown()
