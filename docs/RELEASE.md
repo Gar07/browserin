@@ -25,13 +25,14 @@ Use stable Rust. On Ubuntu 24.04, install `libgtk-3-dev libwebkit2gtk-4.1-dev li
 
 ```sh
 cargo test --locked -p roletab_core -p browserin-webkit
+cargo clippy --locked -p browserin-webkit --all-targets
 cargo build --release --locked -p browserin-webkit
 bash packaging/unix/package.sh 1.1.0-rc.1
 ```
 
 The fork workflow builds with `browserin-webkit/gar07-preview` and passes the `preview` channel to `package.sh`. It installs as `browserin-preview` on Linux or `Browserin Preview.app` on macOS and uses the separate `com.gar07.browserin.preview` data directory. The default build and package command select the official identity.
 
-The package job installs and removes the Debian package on Ubuntu and mounts and copies the app out of the disk image on macOS. Both installed apps run a same-origin HTTP fixture that verifies the system WebView can execute site JavaScript and that site WebViews have no host IPC object. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart on both OSes.
+The package job installs and removes the same Debian artifact on Ubuntu 24.04 and 22.04. On macOS it mounts the disk image and copies out the app. The installed apps run an HTTP fixture that verifies site JavaScript, downloading an attachment, and absence of the host bridge inside site WebViews. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart.
 
 The macOS app uses an ad-hoc signature. Public prerelease notes must identify the Gatekeeper implications and the tested hardware. Developer ID signing and notarization require the publisher's Apple identity.
 
