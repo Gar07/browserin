@@ -20,13 +20,13 @@
 
 Pernah merasa lelah karena harus terus **login-logout**, membuka banyak jendela *Incognito*, atau memasang beberapa browser sekaligus hanya untuk membuka akun **Admin**, **Kasir**, dan **User** di aplikasi web yang sama?
 
-**Browserin** adalah browser desktop ringan untuk **Windows 10 & Windows 11** yang mengikat setiap tab ke profil peran (*role*) yang berbeda. Cookies, `LocalStorage`, riwayat, kata sandi, Proxy, hingga DNS tiap profil terpisah 100%, namun tetap tersusun rapi dalam satu jendela tab bergaya browser desktop modern.
+**Browserin** adalah browser desktop berbasis Rust untuk membuka beberapa akun dan menguji aplikasi web. Setiap tab dapat memakai profil peran yang berbeda. Profil memisahkan penyimpanan situs seperti cookie dan `localStorage`, sementara tab Ephemeral menyediakan sesi sementara.
 
-Browserin tersedia dalam **Mode Kasual** yang ringkas untuk pemakaian harian maupun **Mode Developer** dengan **Developer Toolbox** khusus untuk pengujian aplikasi web dan responsivitas.
+Di Windows, **Mode Kasual** dipakai untuk penjelajahan harian dan **Mode Developer** menyediakan Toolbox pengujian web. Kandidat Windows diuji di Windows 11 x64. Preview Linux dan macOS memakai WebKit sistem. [Status dukungan](docs/id/PLATFORM.md)
 
 ---
 
-## Tangkapan Layar
+## Tangkapan layar Windows
 
 ### 1. Multi-Profile Session Isolation (Beberapa Role dalam 1 Jendela)
 Dua profil terpisah (**Admin** dan **Warga**) aktif bersamaan di satu strip tab dengan sesi login dan cookies masing-masing yang terisolasi:
@@ -63,7 +63,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ---
 
-## Fitur Utama
+## Fitur Windows
 
 ### Isolasi Multi-Profil & Manajemen Tab
 - **Profil Role Berwarna & Pencarian Cepat:** Bedakan tiap tab secara instan melalui badge warna role (`Admin`, `User`, `Ephemeral`, dan profil kustom), lengkap dengan fitur pencarian cepat di sidebar **Kelola Profil**, **Riwayat**, dan **Unduhan**.
@@ -111,7 +111,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ## Mulai cepat
 
-1. Unduh paket untuk sistem Anda. Di Windows x64, pilih installer per pengguna atau ZIP portable. Di Ubuntu 24.04 x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis Browserin](https://github.com/insansimple/browserin/releases)
+1. Pilih rilis stabil untuk Windows atau prarilis lintas OS. Di Windows x64, gunakan installer per pengguna atau ZIP portable. Di Ubuntu x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis stabil resmi](https://github.com/insansimple/browserin/releases/latest) | [Semua rilis resmi](https://github.com/insansimple/browserin/releases) | [Prarilis Gar07](https://github.com/Gar07/browserin/releases)
 2. Jalankan **Browserin**, buat profil peran pertama Anda (misal `Admin` dan `User`), lalu buka tab berdampingan tanpa bentrok login.
 3. Aktifkan **Mode Developer** di Windows untuk membuka Developer Toolbox dan DevTools. Di Linux dan macOS, buka menu pustaka untuk Web Inspector dan pilihan lebar viewport per tab. [Matriks fitur](docs/PLATFORMS.md)
 
@@ -121,7 +121,7 @@ Lihat pembagian tanggung jawab komponen, pemisahan data profil, dan alur fork ke
 
 ---
 
-## Pintasan Keyboard
+## Pintasan Windows
 
 | Pintasan | Fungsi |
 | --- | --- |
@@ -146,9 +146,9 @@ Lihat pembagian tanggung jawab komponen, pemisahan data profil, dan alur fork ke
 
 ---
 
-## Keamanan & Privasi
+## Keamanan dan privasi
 
-- **100% Lokal Tanpa Telemetri:** Seluruh sesi login, cookies, preferensi, DNS profil, riwayat, Ad Blocker filter/whitelist, kata sandi vault, dan workspace tersimpan lokal di direktori Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
+- **Data tersimpan lokal:** Build resmi Windows memakai `%LOCALAPPDATA%\com.browserin.browser` dan `%APPDATA%\com.browserin.browser` untuk data aplikasi dan profil. Build fork memakai direktori tersendiri. [Arsitektur penyimpanan](docs/ARCHITECTURE.md)
 - **Penyimpanan Sandi Terproteksi:** *Browser Lock* dan *Password Vault* per profil diamankan dan terenkripsi secara lokal.
 - **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan jembatan pesan tervalidasi tanpa mengekspos API sistem host secara bebas.
 
@@ -161,20 +161,22 @@ Lihat pembagian tanggung jawab komponen, pemisahan data profil, dan alur fork ke
 - Windows x64 dengan Microsoft Edge WebView2 Runtime. [Versi yang sudah diuji](docs/id/PLATFORM.md)
 - Rust (stable)
 
-### Struktur Workspace (`app/`)
+### Struktur repositori
 - `core/` (`roletab_core`) - Logika inti: manajemen profil, workspace, riwayat, download HTTP & torrent, Password Vault, Browser Lock, Ad Blocker engine, *responsive split* & *mobile simulation*, state, dan FFI.
 - `desktop/` (`browserin`) - Shell native Windows (Win32 + Direct2D/DirectWrite + WebView2 COM host).
+- `ports/desktop/` (`browserin-webkit`) - Shell Tao/Wry untuk WebKitGTK di Linux dan WKWebView di macOS.
 - `packaging/windows/` - Konfigurasi installer Inno Setup 6 (`browserin.iss`).
+- `packaging/unix/` - Paket Debian, image macOS, dan fixture paket.
 
 ```powershell
 # 1. Jalankan seluruh unit & integration test workspace (core & desktop)
-cargo test --workspace
+cargo test --workspace --locked
 
 # 2. Jalankan mode development
-cargo run -p browserin
+cargo run -p browserin --locked
 
 # 3. Build binary release Windows (target/release/browserin.exe)
-cargo build --release -p browserin
+cargo build --release -p browserin --locked
 
 # 4. (Opsional) Build installer Windows memakai Inno Setup 6 (output ke dist/Browserin-win-x64-setup.exe)
 iscc "/DAppVersion=1.1.0" packaging/windows/browserin.iss
@@ -184,4 +186,4 @@ iscc "/DAppVersion=1.1.0" packaging/windows/browserin.iss
 
 ## Komunitas
 
-[Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date) | [Prarilis fork](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.2)
+[Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date) | [Audit repositori](docs/REPOSITORY_AUDIT.md)
