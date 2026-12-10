@@ -727,7 +727,7 @@ impl Browser {
             .build_companion(
                 &self.window,
                 primary,
-                site_webview(WebViewBuilder::new()),
+                site_webview(WebViewBuilder::new()).with_focused(false),
                 download_completion(&self.proxy),
             )
             .map_err(|error| error.to_string())?;
@@ -739,6 +739,9 @@ impl Browser {
             mobile,
             preset: MobilePreset::default(),
         });
+        if self.library {
+            let _ = self.chrome.focus();
+        }
         Ok(())
     }
 
