@@ -174,3 +174,26 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
+
+  ubuntu-22-package:
+    needs: webkit
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-linux-x64.deb
+          path: dist
+      - name: Install, launch, and remove the Ubuntu 24.04 build on Ubuntu 22.04
+        run: |
+          expected=browserin
+          if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
+            expected=browserin-preview
+          fi
+          test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$expected"
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth ./dist/Browserin-linux-x64.deb
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected"
+          sudo dpkg -r "$expected"
+          test ! -x "/usr/bin/$expected"
