@@ -110,7 +110,11 @@ class InstalledPreview:
         elif sys.platform == "darwin" and self.app.exists():
             shutil.rmtree(self.app)
         elif os.name == "nt" and self.binary.exists():
-            uninstaller = self.binary.with_name("unins000.exe")
+            uninstallers = [
+                exe for exe in self.binary.parent.glob("unins*.exe")
+                if exe.with_suffix(".dat").is_file()
+            ]
+            uninstaller = max(uninstallers, key=lambda exe: exe.stat().st_mtime_ns)
             run(str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
         if self.binary.exists():
             raise RuntimeError("Preview executable survived uninstall")
@@ -168,8 +172,10 @@ def main():
                 preview.install(baseline)
                 check_site(preview.binary, server, env, "rollback")
             finally:
-                preview.uninstall()
-                server.shutdown()
+                try:
+                    preview.uninstall()
+                finally:
+                    server.shutdown()
 
 
 if __name__ == "__main__":

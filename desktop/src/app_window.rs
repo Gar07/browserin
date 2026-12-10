@@ -284,6 +284,20 @@ fn compute_mobile_sim_stage_container(vp: LogicalRect, drawer: Option<DrawerTab>
     }
 }
 
+fn split_layout_with_drawer(
+    vp: LogicalRect,
+    drawer: Option<DrawerTab>,
+    config: &ResponsiveSplitConfig,
+) -> SplitLayout {
+    let remaining = vp.w - DRAWER_WIDTH_DIP;
+    let width = if drawer == Some(DrawerTab::DeveloperToolbox) && remaining >= 560.0 {
+        remaining
+    } else {
+        vp.w
+    };
+    compute_split_layout(vp.x, vp.y, width, vp.h, config)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MobileSimDropdownKind {
     Device,
@@ -2152,13 +2166,7 @@ impl BrowserWindow {
             return;
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let sl = compute_split_layout(
-            self.viewport_rect_dip.x,
-            self.viewport_rect_dip.y,
-            self.viewport_rect_dip.w,
-            self.viewport_rect_dip.h,
-            &t.split,
-        );
+        let sl = split_layout_with_drawer(self.viewport_rect_dip, self.drawer, &t.split);
         let bounds = logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi);
         let mw = sl.mobile.w.round().max(240.0) as u32;
         let mh = sl.mobile.h.round().max(320.0) as u32;
@@ -2459,11 +2467,9 @@ impl BrowserWindow {
         if !t.split.enabled {
             return None;
         }
-        Some(compute_split_layout(
-            self.viewport_rect_dip.x,
-            self.viewport_rect_dip.y,
-            self.viewport_rect_dip.w,
-            self.viewport_rect_dip.h,
+        Some(split_layout_with_drawer(
+            self.viewport_rect_dip,
+            self.drawer,
             &t.split,
         ))
     }
@@ -3147,11 +3153,9 @@ impl BrowserWindow {
                 let (show_desk, show_mob, use_split) =
                     resolve_split_fullscreen_visibility(&t.entry.id, &mkey, vis, html_fs_ctrl);
                 if use_split {
-                    let sl = compute_split_layout(
-                        self.viewport_rect_dip.x,
-                        self.viewport_rect_dip.y,
-                        self.viewport_rect_dip.w,
-                        self.viewport_rect_dip.h,
+                    let sl = split_layout_with_drawer(
+                        self.viewport_rect_dip,
+                        self.drawer,
                         &t.split,
                     );
                     if let Some(ctrl) = ctrls.get(&t.entry.id) {
@@ -10442,6 +10446,19 @@ mod tests {
             assert!(settings.x + settings.w <= close.x);
             assert!(close.x + close.w <= bar.x + bar.w);
         }
+    }
+
+    #[test]
+    fn reserves_toolbox_space_for_both_panes_on_wide_windows() {
+        let config = ResponsiveSplitConfig::default();
+        let wide = LogicalRect::new(0.0, 78.0, 1200.0, 720.0);
+        let drawer = Some(DrawerTab::DeveloperToolbox);
+        let docked = split_layout_with_drawer(wide, drawer, &config);
+        assert!(docked.mobile.x + docked.mobile.w <= wide.w - DRAWER_WIDTH_DIP);
+        assert!(docked.desktop.x + docked.desktop.w <= docked.mobile.x);
+        assert_eq!(split_layout_with_drawer(wide, None, &config).bar.w, wide.w);
+        let narrow = LogicalRect::new(0.0, 78.0, 850.0, 720.0);
+        assert_eq!(split_layout_with_drawer(narrow, drawer, &config).bar.w, narrow.w);
     }
 
     #[test]
