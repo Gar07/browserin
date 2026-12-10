@@ -34,6 +34,14 @@ fn pump_until<T>(mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 fn navigate(view: &TabWebView, url: &str) -> bool {
+    navigation_result(view, url, || view.navigate(url))
+}
+
+fn reload(view: &TabWebView, url: &str) -> bool {
+    navigation_result(view, url, || view.reload())
+}
+
+fn navigation_result(view: &TabWebView, url: &str, start: impl FnOnce()) -> bool {
     let current = Rc::new(Cell::new(None));
     let expected_url = url.to_owned();
     let pending = Rc::clone(&current);
@@ -74,7 +82,7 @@ fn navigate(view: &TabWebView, url: &str) -> bool {
             .add_NavigationCompleted(&completed, &mut finish_token)
             .unwrap();
     }
-    view.navigate(url);
+    start();
     let (success, status) = pump_until(|| rx.try_recv().ok());
     unsafe {
         view.core.remove_NavigationStarting(start_token).unwrap();
@@ -110,6 +118,8 @@ fn samples_real_navigation_and_bounds_network_simulation_to_one_webview() {
     let fixture = thread::spawn(move || {
         while !stopped.load(Ordering::Relaxed) {
             if let Ok((mut connection, _)) = listener.accept() {
+                // The listener polls for shutdown, but accepted sockets wait for HTTP headers.
+                connection.set_nonblocking(false).unwrap();
                 connection
                     .set_read_timeout(Some(Duration::from_millis(500)))
                     .unwrap();
@@ -234,14 +244,15 @@ fn samples_real_navigation_and_bounds_network_simulation_to_one_webview() {
 
     assert_eq!(count("/offline"), 0);
     assert!(navigate(&first, &format!("{base}/worker-page")));
+    assert!(reload(&first, &format!("{base}/worker-page")));
     assert_eq!(script_value(&first, "document.title"), r#""From worker""#);
     assert_eq!(count("/worker-page"), 0);
 
     first.set_network_preset(NetworkPreset::StrictOffline, hwnd, &tx);
     pump_until(|| (!first.network.get().pending).then_some(()));
     assert_eq!(first.network_preset(), NetworkPreset::StrictOffline);
+    assert!(!reload(&first, &format!("{base}/worker-page")));
     assert!(!navigate(&first, &format!("{base}/cache-page")), "cached document unexpectedly loaded: {}", script_value(&first, "document.title"));
-    assert!(!navigate(&first, &format!("{base}/worker-page")), "service worker document unexpectedly loaded: {}", script_value(&first, "document.title"));
     assert_eq!(count("/cache-page"), 1);
     assert_eq!(count("/worker-page"), 0);
 
@@ -251,6 +262,14 @@ fn samples_real_navigation_and_bounds_network_simulation_to_one_webview() {
     assert!(navigate(&first, &format!("{base}/worker-page")));
     assert_eq!(script_value(&first, "document.title"), r#""From worker""#);
     assert_eq!(count("/worker-page"), 0);
+
+    assert!(navigate(&first, &format!("{base}/cache-page")));
+    let cache_requests = count("/cache-page");
+    first.set_network_preset(NetworkPreset::StrictOffline, hwnd, &tx);
+    pump_until(|| (!first.network.get().pending).then_some(()));
+    assert_eq!(first.network_preset(), NetworkPreset::StrictOffline);
+    assert!(!reload(&first, &format!("{base}/cache-page")));
+    assert_eq!(count("/cache-page"), cache_requests);
 
     first.set_network_preset(NetworkPreset::Offline, hwnd, &tx);
     first.set_network_preset(NetworkPreset::Normal, hwnd, &tx);
