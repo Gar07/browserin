@@ -8,4 +8,8 @@ Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Too
 2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Ukur EXE mentah terhadap batas 10 MB.
 3. Cocokkan tag, commit, artefak dan `SHA256SUMS.txt`. Gunakan `Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256` sesuai sistem. Tandai versi `-rc.N` sebagai prarilis di GitHub. Catat status tanda tangan penerbit dan hasil uji platform pada catatan rilis.
 
+Untuk uji Toolbox Windows, gunakan server HTTP lokal dengan respons tertunda, halaman yang bisa disimpan di cache, dan halaman yang dilayani service worker. Catat waktu navigasi dan jumlah permintaan server. Uji 3G, Offline, Offline Ketat, dan reset ke Normal. Periksa cakupan Desktop, Mobile, dan Keduanya pada Dual-View, termasuk saat pane baru dibuat. Coba reset dengan keluar dari Mode Developer di jendela lain.
+
+Buka Web Diagnostics dari kartu Toolbox dan `Ctrl+Shift+Y`. Periksa fokus dan urutan keyboard, nama dropdown dengan Narrator, tab konfigurasi ketika dua alat aktif, jendela sempit, serta tema kontras tinggi. Pindah tab atau halaman saat pengukuran berlangsung untuk memastikan hasil lama tidak muncul di panel aktif.
+
 Untuk rollback, tutup Browserin, cadangkan direktori data dan pengaturan, pasang kembali paket sebelumnya, lalu pulihkan cadangan yang cocok bila skema berbeda. Uji bookmark dan pemisahan akun dengan profil uji sebelum memakai profil utama. [Paket sebelumnya](https://github.com/insansimple/browserin/releases) | [Langkah build dan paket terperinci](../RELEASE.md)
