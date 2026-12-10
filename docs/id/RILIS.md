@@ -8,6 +8,14 @@ Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Too
 2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Ukur EXE mentah terhadap batas 10 MB.
 3. Cocokkan tag, commit, artefak dan `SHA256SUMS.txt`. Gunakan `Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256` sesuai sistem. Tandai versi `-rc.N` sebagai prarilis di GitHub. Catat status tanda tangan penerbit dan hasil uji platform pada catatan rilis.
 
+Pada desktop Windows, jalankan benchmark berikut dengan Python 3.10 ke atas dan `psutil`. Gunakan `--preview` apabila kedua build memakai identitas Gar07.
+
+```powershell
+python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5 --preview
+```
+
+Uji ini bergantian menjalankan kedua build dengan direktori data baru dan halaman lokal yang sama. Hasilnya mencakup waktu hingga omnibox siap, waktu pindah tab hingga alamat berubah, memori privat aplikasi dan proses turunannya dengan dua tab, serta ukuran EXE. Ringkasan mencatat build Windows dan runtime WebView2 yang benar-benar dipakai. Catat penggunaan memori dengan satu tab, sepuluh tab, dan setelah tab tidur secara terpisah.
+
 Untuk uji Toolbox Windows, gunakan server HTTP lokal dengan respons tertunda, halaman yang bisa disimpan di cache, dan halaman yang dilayani service worker. Catat waktu navigasi dan jumlah permintaan server. Uji 3G, Offline, Offline Ketat, dan reset ke Normal. Periksa cakupan Desktop, Mobile, dan Keduanya pada Dual-View, termasuk saat pane baru dibuat. Coba reset dengan keluar dari Mode Developer di jendela lain.
 
 Buka Web Diagnostics dari kartu Toolbox dan `Ctrl+Shift+Y`. Periksa fokus dan urutan keyboard, nama dropdown dengan Narrator, tab konfigurasi ketika dua alat aktif, jendela sempit, serta tema kontras tinggi. Pindah tab atau halaman saat pengukuran berlangsung untuk memastikan hasil lama tidak muncul di panel aktif.
