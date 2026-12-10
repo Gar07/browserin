@@ -25,7 +25,7 @@ impl Downloads {
         if self.pending.contains_key(url) || web_url(url).is_none() {
             return false;
         }
-        let Some(target) = dirs::download_dir().map(|dir| dir.join("Browserin")) else {
+        let Some(target) = dirs::download_dir().map(|dir| dir.join(super::APP_NAME)) else {
             return false;
         };
         let name = path

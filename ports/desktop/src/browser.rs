@@ -117,11 +117,18 @@ struct Browser {
     _instance: File,
 }
 
+const APP_NAME: &str = if cfg!(feature = "gar07-preview") { "Browserin Preview" } else { "Browserin" };
+const DATA_ID: &str = if cfg!(feature = "gar07-preview") {
+    "com.gar07.browserin.preview"
+} else {
+    "com.browserin.browser"
+};
+
 pub fn run() -> Result<(), Box<dyn Error>> {
     platform::check_runtime()?;
     let data = dirs::data_local_dir()
         .ok_or("Application data location unavailable")?
-        .join("com.browserin.browser");
+        .join(DATA_ID);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -151,7 +158,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let prefs = load_preferences(&data.join("preferences.json"));
     let event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("Browserin")
+        .with_title(APP_NAME)
         .with_inner_size(LogicalSize::new(1120.0, 740.0))
         .with_min_inner_size(LogicalSize::new(440.0, 340.0))
         .with_visible(cfg!(target_os = "linux"))

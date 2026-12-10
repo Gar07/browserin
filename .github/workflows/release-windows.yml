@@ -121,27 +121,40 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev xvfb xauth
       - name: Test and build the native browser
         run: |
-          cargo +stable test --locked -p browserin-webkit -p roletab_core
-          cargo +stable build --release --locked -p browserin-webkit
+          features=()
+          if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
+            features=(--features browserin-webkit/gar07-preview)
+          fi
+          cargo +stable test --locked -p browserin-webkit -p roletab_core "${features[@]}"
+          cargo +stable build --release --locked -p browserin-webkit "${features[@]}"
       - name: Package the native browser
         env:
           CANDIDATE: ${{ inputs.candidate }}
         run: |
-          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' ports/desktop/Cargo.toml)
-          test "$version" = "$(sed -n 's/^version = "\([^"]*\)"/\1/p' desktop/Cargo.toml)"
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' ports/desktop/Cargo.toml)
+          test "$version" = "$(sed -n 's/^version = "\([^"]*\)"$/\1/p' desktop/Cargo.toml)"
           if [ -n "$CANDIDATE" ]; then
             version="$version-rc.$CANDIDATE"
           elif [ "$GITHUB_EVENT_NAME" = push ]; then
             version="$version-rc.1"
           fi
-          bash packaging/unix/package.sh "$version"
+          if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
+            channel=preview
+            printf '%s\n' 'BROWSERIN_PACKAGE=browserin-preview' 'BROWSERIN_APP=Browserin Preview' 'BROWSERIN_BUNDLE_ID=com.gar07.browserin.preview' >> "$GITHUB_ENV"
+          else
+            channel=official
+            printf '%s\n' 'BROWSERIN_PACKAGE=browserin' 'BROWSERIN_APP=Browserin' 'BROWSERIN_BUNDLE_ID=com.browserin.browser' >> "$GITHUB_ENV"
+          fi
+          bash packaging/unix/package.sh "$version" "$channel"
       - if: runner.os == 'Linux'
         name: Install, launch, and remove the Debian package
         run: |
+          test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$BROWSERIN_PACKAGE"
           sudo apt-get install -y ./dist/Browserin-linux-x64.deb
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py /usr/bin/browserin
-          sudo dpkg -r browserin
-          test ! -x /usr/bin/browserin
+          test -f "/usr/share/applications/$BROWSERIN_PACKAGE.desktop"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE"
+          sudo dpkg -r "$BROWSERIN_PACKAGE"
+          test ! -x "/usr/bin/$BROWSERIN_PACKAGE"
       - if: runner.os == 'macOS'
         name: Mount, install, and launch the macOS app
         run: |
@@ -149,9 +162,11 @@ jobs:
           install_dir=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/Browserin-macos-arm64.dmg
           trap 'hdiutil detach "$mount"' EXIT
-          ditto "$mount/Browserin.app" "$install_dir/Browserin.app"
-          codesign --verify --strict "$install_dir/Browserin.app"
-          python3 packaging/unix/smoke.py "$install_dir/Browserin.app/Contents/MacOS/Browserin"
+          app="$install_dir/$BROWSERIN_APP.app"
+          ditto "$mount/$BROWSERIN_APP.app" "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$BROWSERIN_BUNDLE_ID"
+          codesign --verify --strict "$app"
+          python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset }}
