@@ -143,7 +143,8 @@ def check_dual_view(app):
 
     for enabled in (True, False):
         x11("mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
-        x11("key", "--delay", "150", "Tab", "Tab", "Tab", "Tab", "Tab", "space", "Escape")
+        # Dual-View disables the standalone viewport selector, so it is skipped in tab order.
+        x11("key", "--delay", "150", "Tab", "Tab", "Tab", "Tab", "space", "Escape")
         with Page.panes:
             observed = len(Page.pane_reports)
         x11("mousemove", "--window", main_window, "105", "64", "click", "1")
