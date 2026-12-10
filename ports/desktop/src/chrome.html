@@ -51,6 +51,14 @@
   #tool-configuration { margin: 0 0 16px; }
   #tool-configuration .row { flex-wrap: wrap; }
   #viewport { min-width: 0; max-width: 100%; }
+  #pane-names {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(var(--mobile-width), calc((100% - 6px) / 2));
+    gap: 6px;
+    height: 24px;
+    color: var(--muted);
+    text-align: center;
+  }
   #load-timing { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: pre-line; }
   p, .meta { color: var(--muted); }
 </style>
@@ -69,6 +77,7 @@
     <button class="icon" id="bookmark" type="button">☆</button>
     <button class="icon" id="library" type="button">☰</button>
   </form>
+  <div id="pane-names" hidden><span>Desktop</span><span>Mobile</span></div>
 </header>
 <main>
   <div id="start" hidden>
@@ -82,6 +91,15 @@
       <div class="row">
         <button id="devtools" type="button">DevTools</button>
         <label><span id="viewport-label"></span><select id="viewport"></select></label>
+        <label>Dual-View <input id="dual-view" type="checkbox"></label>
+      </div>
+      <div class="row" id="dual-controls" hidden>
+        <label><span id="mobile-width-label"></span><select id="mobile-width">
+          <option value="phone360">360 px</option>
+          <option value="phone390">390 px</option>
+          <option value="phone430">430 px</option>
+        </select></label>
+        <button id="mobile-devtools" type="button"></button>
       </div>
       <div class="row"><button id="measure" type="button"></button></div>
       <output id="load-timing" role="status"></output>
@@ -128,6 +146,8 @@
       "profiles-title": "Profil", "profile-name": "Nama profil baru", "profile-add": "Buat profil",
       "bookmarks-title": "Bookmark", "history-title": "Riwayat profil",
       "viewport-label": "Lebar viewport", viewportDefault: "Lebar jendela",
+      "mobile-width-label": "Lebar mobile", "mobile-devtools": "Inspektor Mobile",
+      desktopDevtools: "Inspektor Desktop", measureDesktop: "Ukur Desktop",
     },
     en: {
       "tool-title": "Tool Configuration", measure: "Measure Navigation", measuring: "Measuring…",
@@ -140,6 +160,8 @@
       "profiles-title": "Profiles", "profile-name": "New profile name", "profile-add": "Create profile",
       "bookmarks-title": "Bookmarks", "history-title": "Profile history",
       "viewport-label": "Viewport width", viewportDefault: "Window width",
+      "mobile-width-label": "Mobile width", "mobile-devtools": "Mobile Inspector",
+      desktopDevtools: "Desktop Inspector", measureDesktop: "Measure Desktop",
     },
   };
   let state = {};
@@ -163,7 +185,7 @@
     address.placeholder = t.address;
     byId("profile-name").placeholder = t["profile-name"];
     for (const id of ["tabs", "role", "new", "temporary", "back", "forward", "reload", "address", "bookmark", "library", "profile-name", "profile-add"]) label(byId(id), t[id]);
-    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport-label", "tool-title", "measure"]) byId(id).textContent = t[id];
+    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport-label", "tool-title", "mobile-width-label", "mobile-devtools"]) byId(id).textContent = t[id];
     const tabsState = JSON.stringify([state.selected, state.language, state.tabs]);
     if (tabsKey !== tabsState) {
       tabsKey = tabsState;
@@ -209,7 +231,18 @@
         new Option(`${device.label} (${device.width} px)`, device.id)));
     }
     if (state.library) viewport.value = state.viewport || "";
-    viewport.disabled = state.initial;
+    const dual = Boolean(state.dualView);
+    viewport.disabled = state.initial || dual;
+    byId("dual-view").checked = dual;
+    byId("dual-view").disabled = state.initial;
+    byId("dual-controls").hidden = !dual;
+    byId("pane-names").hidden = !dual || state.library;
+    if (dual) {
+      byId("mobile-width").value = state.dualView.preset;
+      byId("pane-names").style.setProperty("--mobile-width", `${state.dualView.width}px`);
+    }
+    byId("devtools").textContent = dual ? t.desktopDevtools : "DevTools";
+    byId("measure").textContent = dual ? t.measureDesktop : t.measure;
     byId("devtools").disabled = state.initial;
     byId("measure").disabled = !state.canMeasure || state.measuring;
     const timing = state.measuring ? t.measuring : state.timing || t.timingUnavailable;
@@ -234,6 +267,9 @@
   };
   for (const action of ["back", "forward", "reload", "bookmark"]) byId(action).onclick = () => send(action);
   byId("viewport").onchange = event => send("viewport", {tab: state.selected, preset: event.target.value || null});
+  byId("dual-view").onchange = event => send("dual_view", {tab: state.selected, enabled: event.target.checked});
+  byId("mobile-width").onchange = event => send("mobile_width", {tab: state.selected, preset: event.target.value});
+  byId("mobile-devtools").onclick = () => { send("stop_library"); send("mobile_developer_tools", {tab: state.selected}); };
   byId("measure").onclick = () => send("measure_navigation");
   byId("new").onclick = () => send("new", {profile: roles.value});
   byId("temporary").onclick = () => send("new", {profile: null});

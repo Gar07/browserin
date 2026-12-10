@@ -83,6 +83,33 @@ impl Surface {
             configure(builder).build_as_child(window)
         }
     }
+
+    pub fn build_companion<'a>(
+        &'a self,
+        window: &'a Window,
+        primary: &WebView,
+        builder: WebViewBuilder<'a>,
+        on_download: super::downloads::Completion,
+    ) -> wry::Result<WebView> {
+        #[cfg(target_os = "linux")]
+        {
+            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+            let _ = (window, on_download);
+            // The primary view already registered the handler on this context.
+            builder
+                .with_related_view(primary.webview())
+                .build_gtk(&self.container)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use wry::{WebViewBuilderExtMacos, WebViewExtMacOS};
+            // The primary is a site view. Its configuration carries the tab's data store.
+            let configuration = unsafe { primary.webview().configuration() };
+            super::downloads::attach_macos(builder, on_download)
+                .with_webview_configuration(configuration)
+                .build_as_child(window)
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -103,7 +130,7 @@ fn attach_downloads(
     Ok(())
 }
 
-pub fn navigate(view: &WebView, command: Command) {
+pub fn navigate(view: &WebView, command: &Command) {
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::WebViewExt;
