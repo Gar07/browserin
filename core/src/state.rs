@@ -107,7 +107,7 @@ pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 4] = [
         title: "Mobile Sim",
         tab_label: "Mobile Sim",
         summary: "Simulasi perangkat mobile & GPS",
-        has_config_space: false,
+        has_config_space: true,
     },
     DevToolDescriptor {
         id: DevToolId::DevTools,
@@ -121,7 +121,7 @@ pub const DEV_TOOL_CATALOG: [DevToolDescriptor; 4] = [
         title: "Web Diagnostics",
         tab_label: "Web Diagnostics",
         summary: "Latency, TTFB, 4G, 3G & offline",
-        has_config_space: false,
+        has_config_space: true,
     },
 ];
 

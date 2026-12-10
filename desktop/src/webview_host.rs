@@ -174,10 +174,11 @@ pub enum AppEvent {
         request: uuid::Uuid,
         timing: Option<crate::diagnostics::NavigationTiming>,
     },
-    NetworkSimulationFailed(crate::diagnostics::NetworkPreset),
+    NetworkSimulationChanged { tab_id: String },
     WebViewCreated {
         tab_id: String,
         pid: u32,
+        initial_url: String,
     },
     WebViewInitFailed {
         tab_id: String,
@@ -280,6 +281,7 @@ pub enum AppEvent {
     SuggestPicked {
         index: usize,
     },
+    ToolboxKey { key: usize, hit: Option<crate::drawer::DrawerHit> },
     MenuPicked {
         id: String,
     },
@@ -561,19 +563,23 @@ pub struct TabWebView {
     adblock_script_id: Rc<RefCell<Option<String>>>,
     geo_override_active: Rc<Cell<bool>>,
     network: Rc<Cell<NetworkSimulation>>,
+    tab_id: Rc<str>,
+    pending_navigation: Rc<RefCell<Option<String>>>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct NetworkSimulation {
     applied: crate::diagnostics::NetworkPreset,
     pending: bool,
-    reset_after_pending: bool,
+    requested: crate::diagnostics::NetworkPreset,
+    failed: bool,
+    dirty: bool,
 }
 
 impl TabWebView {
     fn new(
         controller: ICoreWebView2Controller, core: ICoreWebView2,
-        dev_hooks: bool, geo_override_active: Rc<Cell<bool>>,
+        dev_hooks: bool, geo_override_active: Rc<Cell<bool>>, tab_id: &str,
     ) -> Self {
         Self {
             controller,
@@ -582,6 +588,8 @@ impl TabWebView {
             adblock_script_id: Rc::new(RefCell::new(None)),
             geo_override_active,
             network: Rc::new(Cell::new(NetworkSimulation::default())),
+            tab_id: Rc::from(tab_id),
+            pending_navigation: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -600,60 +608,118 @@ impl TabWebView {
         }
     }
 
-    pub fn network_preset(&self) -> crate::diagnostics::NetworkPreset {
-        self.network.get().applied
+    pub fn network_status(&self) -> (crate::diagnostics::NetworkPreset, bool, bool) {
+        let state = self.network.get();
+        (state.applied, state.pending, state.failed)
     }
 
-    pub fn same_instance(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.network, &other.network)
+    #[cfg(test)]
+    pub fn network_preset(&self) -> crate::diagnostics::NetworkPreset {
+        self.network_status().0
     }
 
     pub fn set_network_preset(
         &self, preset: crate::diagnostics::NetworkPreset, hwnd: HWND, tx: &Sender<AppEvent>,
     ) {
-        use crate::diagnostics::NetworkPreset::Normal;
         let mut state = self.network.get();
-        if state.pending {
-            if preset == Normal {
-                state.reset_after_pending = true;
-                self.network.set(state);
-            } else {
-                post_event(hwnd, tx, AppEvent::NetworkSimulationFailed(preset));
-            }
-            return;
-        }
-        if state.applied == preset {
+        state.requested = preset;
+        if state.pending || (state.applied == preset && !state.dirty && !state.failed) {
+            self.network.set(state);
             return;
         }
         state.pending = true;
+        state.failed = false;
         self.network.set(state);
-        let controller = self.clone();
-        let reply = tx.clone();
-        let callback = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
-            let mut state = controller.network.get();
-            let reset = state.reset_after_pending;
-            state.pending = false;
-            state.reset_after_pending = false;
-            if status.is_ok() {
-                state.applied = preset;
+        self.start_network_commands(preset, false, hwnd, tx);
+    }
+
+    fn start_network_commands(
+        &self, target: crate::diagnostics::NetworkPreset, rollback: bool, hwnd: HWND, tx: &Sender<AppEvent>,
+    ) {
+        use crate::diagnostics::{cdp_params, NetworkPreset::StrictOffline};
+        let state = self.network.get();
+        let mut commands = Vec::with_capacity(4);
+        if rollback || state.dirty || (state.applied == StrictOffline) != (target == StrictOffline) {
+            let (cache, worker) = if target == StrictOffline {
+                (r#"{"cacheDisabled":true}"#, r#"{"bypass":true}"#)
             } else {
-                post_event(hwnd, &reply, AppEvent::NetworkSimulationFailed(preset));
+                (r#"{"cacheDisabled":false}"#, r#"{"bypass":false}"#)
+            };
+            if target == StrictOffline {
+                commands.push(("Network.enable", "{}"));
             }
-            controller.network.set(state);
-            if reset {
-                controller.set_network_preset(Normal, hwnd, &reply);
+            commands.push(("Network.setCacheDisabled", cache));
+            commands.push(("Network.setBypassServiceWorker", worker));
+            if target != StrictOffline && (state.applied == StrictOffline || rollback || state.dirty) {
+                commands.push(("Network.disable", "{}"));
+            }
+        }
+        commands.push(("Network.emulateNetworkConditions", cdp_params(target)));
+        self.run_network_commands(commands.into_iter(), target, rollback, hwnd, tx);
+    }
+
+    fn run_network_commands(
+        &self,
+        mut commands: std::vec::IntoIter<(&'static str, &'static str)>,
+        target: crate::diagnostics::NetworkPreset,
+        rollback: bool,
+        hwnd: HWND,
+        tx: &Sender<AppEvent>,
+    ) {
+        let Some((method, params)) = commands.next() else {
+            self.finish_network_commands(target, rollback, true, hwnd, tx);
+            return;
+        };
+        let view = self.clone();
+        let reply = tx.clone();
+        let mut commands = Some(commands);
+        let callback = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+            if status.is_ok() {
+                if let Some(commands) = commands.take() {
+                    view.run_network_commands(commands, target, rollback, hwnd, &reply);
+                }
+            } else {
+                view.finish_network_commands(target, rollback, false, hwnd, &reply);
             }
             Ok(())
         }));
-        let params = windows::core::HSTRING::from(preset.cdp_params());
-        let result = unsafe {
-            self.core.CallDevToolsProtocolMethod(w!("Network.emulateNetworkConditions"), &params, Some(&callback))
-        };
-        if result.is_err() {
-            state.pending = false;
-            self.network.set(state);
-            post_event(hwnd, tx, AppEvent::NetworkSimulationFailed(preset));
+        let method = windows::core::HSTRING::from(method);
+        let params = windows::core::HSTRING::from(params);
+        if unsafe { self.core.CallDevToolsProtocolMethod(&method, &params, Some(&callback)) }.is_err() {
+            self.finish_network_commands(target, rollback, false, hwnd, tx);
         }
+    }
+
+    fn finish_network_commands(
+        &self, target: crate::diagnostics::NetworkPreset, rollback: bool, success: bool,
+        hwnd: HWND, tx: &Sender<AppEvent>,
+    ) {
+        use crate::diagnostics::NetworkPreset::Normal;
+        let mut state = self.network.get();
+        if !success && !rollback && (target != state.applied || state.dirty) {
+            state.failed = true;
+            self.network.set(state);
+            self.start_network_commands(state.applied, true, hwnd, tx);
+            return;
+        }
+        if success {
+            state.applied = target;
+        }
+        // A rollback restores this pane, but the caller still needs to see the failed request.
+        state.failed = rollback || !success;
+        state.dirty = !success;
+        state.pending = false;
+        let latest = state.requested;
+        self.network.set(state);
+        if (!state.failed && latest != target) || (state.failed && latest == Normal && target != Normal) {
+            self.set_network_preset(latest, hwnd, tx);
+        } else if !state.failed {
+            let initial_url = self.pending_navigation.borrow_mut().take();
+            if let Some(url) = initial_url {
+                self.navigate(&url);
+            }
+        }
+        post_event(hwnd, tx, AppEvent::NetworkSimulationChanged { tab_id: self.tab_id.to_string() });
     }
 
     pub fn set_bounds(&self, rect: RECT, visible: bool) {
@@ -688,6 +754,10 @@ impl TabWebView {
     }
 
     pub fn navigate(&self, url: &str) {
+        if self.network.get().pending {
+            *self.pending_navigation.borrow_mut() = Some(url.to_owned());
+            return;
+        }
         let w = windows::core::HSTRING::from(url);
         unsafe {
             let _ = self.core.Navigate(&w);
@@ -1579,7 +1649,7 @@ fn create_controller_with_env(
             params.mobile_sim.as_ref().is_some_and(|m| m.enabled && m.geo.is_overriding()),
         ));
         let twv = TabWebView::new(
-            controller.clone(), core.clone(), params.install_dev_hooks, geo_flag.clone(),
+            controller.clone(), core.clone(), params.install_dev_hooks, geo_flag.clone(), &tab_done,
         );
         twv.set_bounds(params.bounds, params.visible);
         if let Some((mw, mh, use_ua)) = params.mobile_emulation {
@@ -1605,6 +1675,7 @@ fn create_controller_with_env(
             AppEvent::WebViewCreated {
                 tab_id: tab_done.clone(),
                 pid,
+                initial_url: params.initial_url.clone(),
             },
         );
 
@@ -1623,9 +1694,6 @@ fn create_controller_with_env(
             geo_flag,
         );
 
-        if !params.initial_url.is_empty() && params.initial_url != "about:blank" {
-            twv.navigate(&params.initial_url);
-        }
         Ok(())
     }));
 

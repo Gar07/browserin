@@ -248,6 +248,38 @@ impl FloatingPopup {
         self.place_and_show(screen_x, screen_y, width_dip, h_dip);
     }
 
+    pub fn handle_menu_key(&self, key: usize) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        let content = self.inner.content.borrow();
+        let PopupContent::Menu { rows } = &*content else { return false; };
+        let choices: Vec<_> = rows.iter().enumerate().filter(|(_, row)| !row.is_separator).collect();
+        if choices.is_empty() {
+            return false;
+        }
+        let current = self.inner.hover_idx.borrow().and_then(|index| choices.iter().position(|(i, _)| *i == index));
+        match key {
+            0x0D | 0x20 => {
+                let row = choices[current.unwrap_or(0)].1;
+                post_event(self.inner.parent_hwnd, &self.inner.tx, AppEvent::MenuPicked { id: row.id.clone() });
+            }
+            0x26 | 0x28 => {
+                let count = choices.len();
+                let next = match (current, key) {
+                    (Some(index), 0x26) => (index + count - 1) % count,
+                    (Some(index), _) => (index + 1) % count,
+                    (None, 0x26) => count - 1,
+                    (None, _) => 0,
+                };
+                *self.inner.hover_idx.borrow_mut() = Some(choices[next].0);
+                unsafe { let _ = InvalidateRect(Some(self.inner.hwnd), None, false); }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn show_save_password(
         &self,
         screen_x: i32,

@@ -4,6 +4,16 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 
 ## Unreleased
 
+- Keep both Dual-View panes visible beside the Toolbox on wide Windows windows. Added repeatable package upgrade and rollback checks.
+
+## 1.1.0-rc.2 · Gar07 Preview
+
+- Moved Windows Web Diagnostics and Dual-View settings into Tool Configuration. Added Strict Offline and a choice of Desktop, Mobile, or both panes.
+- Added navigation timing to the Linux and macOS preview toolbox, and isolated their package and app data identities from official builds.
+- Verified package lifecycle and data preservation on Windows 11 x64, Ubuntu 24.04 x64, and macOS 26 Apple Silicon. [Fork prerelease and measurements](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.2)
+
+## 1.1.0-rc.1
+
 - Added native WebKitGTK and WKWebView previews for Ubuntu x64 and macOS Apple Silicon, with isolated profiles, tabs, bookmarks, history, HTTP(S) downloads, session recovery and Web Inspector.
 - Added build, packaging and install smoke tests for all three desktop systems.
 

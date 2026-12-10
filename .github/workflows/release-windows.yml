@@ -42,6 +42,8 @@ jobs:
           }
           cargo +stable test --workspace --locked @features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test -p browserin --locked @features webview_host::runtime_tests::samples_real_navigation_and_bounds_network_simulation_to_one_webview -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable build --release -p browserin --locked @features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "BROWSERIN_BUILD_VERSION=$version" >> $env:GITHUB_ENV

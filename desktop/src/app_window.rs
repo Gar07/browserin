@@ -137,6 +137,7 @@ use crate::dialog::{
     show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
     BookmarkModalOutcome, BookmarkTargetOption, TorrentConfirmChoice,
 };
+use crate::diagnostics::{self, NavigationTiming, NetworkPreset, NetworkScope};
 use crate::drawer::{
     BookmarkScopeFilter, DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind,
     MonitorSubTab,
@@ -178,8 +179,7 @@ enum HitAction {
     LockUnlockSubmit,
     UpdatePill,
     ToggleDrawer(DrawerTab),
-    SplitDropdownDesktop(LogicalRect),
-    SplitDropdownMobile(LogicalRect),
+    SplitSettings,
     SplitToggleSyncScroll,
     SplitToggleSyncInput,
     SplitToggleSyncClick,
@@ -261,20 +261,6 @@ fn compute_tab_strip_layout(
     }
 }
 
-#[derive(Clone, Copy)]
-struct SplitBarRects {
-    bar: LogicalRect,
-    desktop_lbl: Option<LogicalRect>,
-    desktop_btn: LogicalRect,
-    sync_scroll_btn: LogicalRect,
-    sync_input_btn: LogicalRect,
-    sync_click_btn: LogicalRect,
-    mobile_ua_btn: LogicalRect,
-    mobile_lbl: Option<LogicalRect>,
-    mobile_btn: LogicalRect,
-    close_btn: LogicalRect,
-}
-
 fn split_rect_to_logical(r: SplitRect) -> LogicalRect {
     LogicalRect::new(r.x, r.y, r.w, r.h)
 }
@@ -298,6 +284,20 @@ fn compute_mobile_sim_stage_container(vp: LogicalRect, drawer: Option<DrawerTab>
     }
 }
 
+fn split_layout_with_drawer(
+    vp: LogicalRect,
+    drawer: Option<DrawerTab>,
+    config: &ResponsiveSplitConfig,
+) -> SplitLayout {
+    let remaining = vp.w - DRAWER_WIDTH_DIP;
+    let width = if drawer == Some(DrawerTab::DeveloperToolbox) && remaining >= 560.0 {
+        remaining
+    } else {
+        vp.w
+    };
+    compute_split_layout(vp.x, vp.y, width, vp.h, config)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MobileSimDropdownKind {
     Device,
@@ -319,59 +319,10 @@ fn logical_to_px_rect(r: LogicalRect, dpi: u32) -> RECT {
     }
 }
 
-fn compute_split_bar_rects(bar_sr: SplitRect) -> SplitBarRects {
-    let bar = split_rect_to_logical(bar_sr);
-    let cy = bar.y + (bar.h - 24.0) * 0.5;
+fn split_bar_controls(bar: LogicalRect) -> (LogicalRect, LogicalRect) {
+    let y = bar.y + (bar.h - 24.0) * 0.5;
     let right = bar.x + bar.w;
-    let close_btn = LogicalRect::new((right - 30.0).max(bar.x + 8.0), cy, 24.0, 24.0);
-    let mobile_btn = LogicalRect::new((close_btn.x - 78.0).max(bar.x + 8.0), cy, 72.0, 24.0);
-    let show_labels = bar.w >= 860.0;
-    let mobile_lbl = if show_labels {
-        Some(LogicalRect::new(mobile_btn.x - 46.0, bar.y, 42.0, bar.h))
-    } else {
-        None
-    };
-    let right_limit = mobile_lbl.map(|r| r.x).unwrap_or(mobile_btn.x) - 6.0;
-
-    let mut x = bar.x + 10.0;
-    let desktop_lbl = if show_labels {
-        let r = LogicalRect::new(x, bar.y, 48.0, bar.h);
-        x += 50.0;
-        Some(r)
-    } else {
-        None
-    };
-    let desktop_w: f32 = if bar.w >= 540.0 { 118.0 } else { 96.0 };
-    let desktop_btn = LogicalRect::new(x, cy, desktop_w.min((right_limit - x).max(40.0)), 24.0);
-    x = desktop_btn.x + desktop_btn.w + 6.0;
-
-    let take_slot = |cur_x: &mut f32, want: f32, min_vis: f32| -> LogicalRect {
-        let w = (right_limit - *cur_x).clamp(0.0, want);
-        if w < min_vis {
-            return LogicalRect::new(*cur_x, cy, 0.0, 24.0);
-        }
-        let r = LogicalRect::new(*cur_x, cy, w, 24.0);
-        *cur_x += w + 6.0;
-        r
-    };
-
-    let sync_scroll_btn = take_slot(&mut x, 88.0, 70.0);
-    let sync_input_btn = take_slot(&mut x, 86.0, 68.0);
-    let sync_click_btn = take_slot(&mut x, 84.0, 66.0);
-    let mobile_ua_btn = take_slot(&mut x, 84.0, 66.0);
-
-    SplitBarRects {
-        bar,
-        desktop_lbl,
-        desktop_btn,
-        sync_scroll_btn,
-        sync_input_btn,
-        sync_click_btn,
-        mobile_ua_btn,
-        mobile_lbl,
-        mobile_btn,
-        close_btn,
-    }
+    (LogicalRect::new(right - 62.0, y, 24.0, 24.0), LogicalRect::new(right - 30.0, y, 24.0, 24.0))
 }
 
 /// Draws hardware-styled Monitor (left) and Smartphone (right) mockup frames around the
@@ -993,6 +944,11 @@ struct LocalTab {
     mobile_sim: MobileSimConfig,
     last_mobile_sim_sig: Option<(MobileSimConfig, u32)>,
     adblock_blocked: u64,
+    diagnostics_open: bool,
+    timing: Option<NavigationTiming>,
+    simulation: (NetworkPreset, NetworkScope),
+    last_simulation: (NetworkPreset, NetworkScope),
+    simulation_failed: bool,
 }
 
 enum MenuContext {
@@ -1259,10 +1215,6 @@ enum PendingModal {
     InfoNotice {
         title: String,
         message: String,
-    },
-    WebDiagnostics {
-        tab_id: String,
-        timing: Option<crate::diagnostics::NavigationTiming>,
     },
     ConfirmSyncClick(String),
     ConfirmDefaultBrowserUnregister,
@@ -1764,6 +1716,11 @@ impl BrowserWindow {
             mobile_sim: MobileSimConfig::default(),
             last_mobile_sim_sig: None,
             adblock_blocked: 0,
+            diagnostics_open: false,
+            timing: None,
+            simulation: Default::default(),
+            last_simulation: Default::default(),
+            simulation_failed: false,
         });
         if !activate {
             return;
@@ -2209,13 +2166,7 @@ impl BrowserWindow {
             return;
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let sl = compute_split_layout(
-            self.viewport_rect_dip.x,
-            self.viewport_rect_dip.y,
-            self.viewport_rect_dip.w,
-            self.viewport_rect_dip.h,
-            &t.split,
-        );
+        let sl = split_layout_with_drawer(self.viewport_rect_dip, self.drawer, &t.split);
         let bounds = logical_to_px_rect(split_rect_to_logical(sl.mobile), dpi);
         let mw = sl.mobile.w.round().max(240.0) as u32;
         let mh = sl.mobile.h.round().max(320.0) as u32;
@@ -2292,6 +2243,11 @@ impl BrowserWindow {
             let mut close_mobile_keys = Vec::new();
             let mut clear_sim_ids = Vec::new();
             for t in &mut self.tabs {
+                t.diagnostics_open = false;
+                t.timing = None;
+                t.simulation = Default::default();
+                t.last_simulation = Default::default();
+                t.simulation_failed = false;
                 if t.split.enabled {
                     t.split.enabled = false;
                     t.last_mobile_emulation = None;
@@ -2348,23 +2304,104 @@ impl BrowserWindow {
         if !self.is_dev_mode() || self.core.lock.is_locked() {
             return;
         }
-        let Some(tab) = self.active_tab() else { return; };
-        let tab_id = tab.entry.id.clone();
-        if !self.controllers.borrow().contains_key(&tab_id) {
+        let Some(tab) = self.active_tab_mut() else { return; };
+        tab.diagnostics_open = true;
+        self.open_tool_configuration(DevToolId::WebDiagnostics);
+        self.sample_web_timing();
+        self.drawer_win.focus_toolbox();
+    }
+
+    fn open_tool_configuration(&mut self, tool: DevToolId) {
+        self.dev_active_config_tab = tool;
+        if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+            self.sync_drawer(false);
+        } else {
+            self.toggle_drawer(DrawerTab::DeveloperToolbox);
+        }
+    }
+
+    fn sample_web_timing(&mut self) {
+        if !self.is_dev_mode() || self.core.lock.is_locked() {
             return;
         }
-        let url = url::Url::parse(&tab.entry.url).ok();
+        self.pending_web_timing = None;
+        let Some(tab) = self.active_tab_mut() else { return; };
+        if !tab.diagnostics_open {
+            return;
+        }
+        tab.timing = None;
+        let tab_id = tab.entry.id.clone();
         let can_sample = !tab.entry.is_loading
             && !tab.entry.has_cert_warning
             && tab.entry.crash_kind.is_none()
-            && url.is_some_and(|url| matches!(url.scheme(), "http" | "https"));
-        self.pending_web_timing = None;
-        if !can_sample {
-            self.pending_modal = Some(PendingModal::WebDiagnostics { tab_id, timing: None });
-        } else if let Some(view) = self.controllers.borrow().get(&tab_id) {
-            let request = uuid::Uuid::new_v4();
-            self.pending_web_timing = Some(request);
-            view.sample_web_timing(self.hwnd, &self.tx, &tab_id, request);
+            && url::Url::parse(&tab.entry.url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+        if can_sample {
+            if let Some(view) = self.controllers.borrow().get(&tab_id) {
+                let request = uuid::Uuid::new_v4();
+                self.pending_web_timing = Some(request);
+                view.sample_web_timing(self.hwnd, &self.tx, &tab_id, request);
+            }
+        }
+        self.sync_drawer(false);
+    }
+
+    fn set_active_network_simulation(&mut self, preset: Option<NetworkPreset>, scope: Option<NetworkScope>) {
+        if !self.is_dev_mode() || self.core.lock.is_locked() {
+            return;
+        }
+        let Some(tab) = self.active_tab_mut() else { return; };
+        if !tab.diagnostics_open {
+            return;
+        }
+        let id = tab.entry.id.clone();
+        if let Some(preset) = preset {
+            tab.simulation.0 = preset;
+        }
+        if let Some(scope) = scope.filter(|_| tab.split.enabled) {
+            tab.simulation.1 = scope;
+        }
+        tab.simulation_failed = false;
+        self.apply_network_simulation(&id);
+        self.on_network_simulation_changed(&id);
+    }
+
+    fn apply_network_simulation(&self, tab_id: &str) {
+        let Some(tab) = self.tabs.iter().find(|t| t.entry.id == tab_id) else { return; };
+        let (preset, scope) = tab.simulation;
+        let controllers = self.controllers.borrow();
+        if let Some(view) = controllers.get(tab_id) {
+            view.set_network_preset(scope.pane_preset(preset, false), self.hwnd, &self.tx);
+        }
+        if let Some(view) = controllers.get(&mobile_ctrl_key(tab_id)) {
+            view.set_network_preset(scope.pane_preset(preset, true), self.hwnd, &self.tx);
+        }
+    }
+
+    fn on_network_simulation_changed(&mut self, tab_id: &str) {
+        let (base_id, _) = split_ctrl_key(tab_id);
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.entry.id == base_id) else { return; };
+        let mobile_key = mobile_ctrl_key(base_id);
+        let controllers = self.controllers.borrow();
+        let status = [controllers.get(base_id), controllers.get(&mobile_key)]
+            .into_iter().flatten().map(TabWebView::network_status);
+        let (pending, failed) = status.fold((false, false), |(pending, failed), (_, busy, error)| {
+            (pending || busy, failed || error)
+        });
+        drop(controllers);
+        let rollback = !pending && failed && tab.diagnostics_open && tab.simulation != tab.last_simulation;
+        if !pending && failed {
+            tab.simulation_failed = true;
+            if rollback {
+                tab.simulation = tab.last_simulation;
+            }
+        } else if !pending {
+            tab.last_simulation = tab.simulation;
+        }
+        if rollback {
+            self.apply_network_simulation(base_id);
+        }
+        if self.active_tab_id.as_deref() == Some(base_id) && self.drawer == Some(DrawerTab::DeveloperToolbox) {
+            self.sync_drawer(false);
         }
     }
 
@@ -2430,11 +2467,9 @@ impl BrowserWindow {
         if !t.split.enabled {
             return None;
         }
-        Some(compute_split_layout(
-            self.viewport_rect_dip.x,
-            self.viewport_rect_dip.y,
-            self.viewport_rect_dip.w,
-            self.viewport_rect_dip.h,
+        Some(split_layout_with_drawer(
+            self.viewport_rect_dip,
+            self.drawer,
             &t.split,
         ))
     }
@@ -2457,6 +2492,10 @@ impl BrowserWindow {
                 return;
             }
             t.split.enabled = enable;
+            if !enable {
+                t.simulation = (t.simulation.1.pane_preset(t.simulation.0, false), NetworkScope::Desktop);
+                t.last_simulation = (t.last_simulation.1.pane_preset(t.last_simulation.0, false), NetworkScope::Desktop);
+            }
             t.last_mobile_emulation = None;
             t.sync_guard.reset();
             if enable {
@@ -2490,6 +2529,7 @@ impl BrowserWindow {
                 dc.ensure_dev_hooks(PaneRole::Desktop);
             }
         }
+        self.apply_network_simulation(&id);
         if self.drawer == Some(DrawerTab::DeveloperToolbox) {
             self.sync_drawer(false);
         }
@@ -3113,11 +3153,9 @@ impl BrowserWindow {
                 let (show_desk, show_mob, use_split) =
                     resolve_split_fullscreen_visibility(&t.entry.id, &mkey, vis, html_fs_ctrl);
                 if use_split {
-                    let sl = compute_split_layout(
-                        self.viewport_rect_dip.x,
-                        self.viewport_rect_dip.y,
-                        self.viewport_rect_dip.w,
-                        self.viewport_rect_dip.h,
+                    let sl = split_layout_with_drawer(
+                        self.viewport_rect_dip,
+                        self.drawer,
                         &t.split,
                     );
                     if let Some(ctrl) = ctrls.get(&t.entry.id) {
@@ -3350,6 +3388,17 @@ impl BrowserWindow {
                 .and_then(|t| self.active_split_layout(t))
                 .map(|sl| (sl.desktop_zoom * 100.0).round() as u32)
                 .unwrap_or(100),
+            dev_diagnostics_open: self.active_tab().is_some_and(|t| t.diagnostics_open),
+            dev_timing: self.active_tab().and_then(|t| t.timing.clone()),
+            dev_timing_pending: self.pending_web_timing.is_some(),
+            dev_simulation: self.active_tab().map(|t| t.simulation).unwrap_or_default(),
+            dev_simulation_pending: self.active_tab().is_some_and(|t| {
+                let map = self.controllers.borrow();
+                let desktop = map.get(&t.entry.id).is_some_and(|view| view.network_status().1);
+                let mobile = map.get(&mobile_ctrl_key(&t.entry.id)).is_some_and(|view| view.network_status().1);
+                desktop || mobile
+            }),
+            dev_simulation_failed: self.active_tab().is_some_and(|t| t.simulation_failed),
             dev_active_config_tab: self.dev_active_config_tab,
             dev_can_devtools: self.active_tab().is_some(),
         };
@@ -4076,102 +4125,28 @@ impl BrowserWindow {
                     .active_split_layout(t)
                     .filter(|_| self.html_fullscreen_ctrl.is_none())
                 {
-                    let sbr = compute_split_bar_rects(sl.bar);
-                    if sbr.sync_click_btn.w > 0.0 {
-                        tooltips.push(TooltipZone {
-                            rect: sbr.sync_click_btn,
-                            key: "sync_click",
-                            text: "Meniru klik ke pane kedua berisiko memicu double POST, double upload file, atau popup ganda.".into(),
-                            warning_title: Some("Peringatan Sync Click"),
-                        });
-                    }
-                    fill_rect(&rt, sbr.bar, pal.toolbar_bg);
-                    draw_line(&rt, sbr.bar.x, sbr.bar.y + sbr.bar.h, sbr.bar.x + sbr.bar.w, sbr.bar.y + sbr.bar.h, 1.0, pal.border);
-
-                    if let Some(lbl) = sbr.desktop_lbl {
-                        draw_text(&rt, &f.ui_11, "Desktop", lbl, pal.text_muted, TextAlign::Left);
-                    }
-                    let d_hov = hover.is_some_and(|(hx, hy)| sbr.desktop_btn.contains(hx, hy));
-                    fill_rounded(&rt, sbr.desktop_btn, 6.0, if d_hov { pal.hover_overlay } else { pal.surface_bg });
-                    draw_rounded(&rt, sbr.desktop_btn, 6.0, 1.0, pal.border);
-                    let d_txt = format!("{} - {}%", t.split.desktop_preset.label(), (sl.desktop_zoom * 100.0).round());
-                    draw_text(
-                        &rt,
-                        &f.ui_11,
-                        &d_txt,
-                        LogicalRect::new(sbr.desktop_btn.x + 8.0, sbr.desktop_btn.y, (sbr.desktop_btn.w - 24.0).max(20.0), sbr.desktop_btn.h),
-                        pal.text_main,
-                        TextAlign::Left,
-                    );
-                    draw_icon(
-                        f,
-                        &rt,
-                        IconKind::ChevronDown,
-                        LogicalRect::new(sbr.desktop_btn.x + sbr.desktop_btn.w - 18.0, sbr.desktop_btn.y, 14.0, sbr.desktop_btn.h),
-                        10.0,
-                        pal.text_muted,
-                    );
-                    hits.push(HitZone { rect: sbr.desktop_btn, action: HitAction::SplitDropdownDesktop(sbr.desktop_btn), in_caption_bar: false });
-
-                    for (cb_rect, checked, label, act) in [
-                        (sbr.sync_scroll_btn, t.split.sync_scroll, "Sync Scroll", HitAction::SplitToggleSyncScroll),
-                        (sbr.sync_input_btn, t.split.sync_input, "Sync Input", HitAction::SplitToggleSyncInput),
-                        (sbr.sync_click_btn, t.split.sync_click, "Sync Click", HitAction::SplitToggleSyncClick),
-                        (sbr.mobile_ua_btn, t.split.mobile_ua, "Mobile UA", HitAction::SplitToggleMobileUa),
+                    let bar = split_rect_to_logical(sl.bar);
+                    let (settings, close) = split_bar_controls(bar);
+                    fill_rect(&rt, bar, pal.toolbar_bg);
+                    draw_line(&rt, bar.x, bar.y + bar.h, bar.x + bar.w, bar.y + bar.h, 1.0, pal.border);
+                    draw_text(&rt, &f.ui_11, "Desktop | Mobile",
+                        LogicalRect::new(bar.x + 10.0, bar.y, (bar.w - 78.0).max(0.0), bar.h),
+                        pal.text_muted, TextAlign::Left);
+                    for (rect, icon, action) in [
+                        (settings, IconKind::Toolbox, HitAction::SplitSettings),
+                        (close, IconKind::Xmark, HitAction::SplitClose),
                     ] {
-                        if cb_rect.w <= 0.0 {
-                            continue;
+                        if hover.is_some_and(|(hx, hy)| rect.contains(hx, hy)) {
+                            fill_rounded(&rt, rect, 6.0, pal.hover_overlay);
                         }
-                        if hover.is_some_and(|(hx, hy)| cb_rect.contains(hx, hy)) {
-                            fill_rounded(&rt, cb_rect, 6.0, pal.hover_overlay);
-                        }
-                        let box_r = LogicalRect::new(cb_rect.x + 4.0, cb_rect.y + 5.0, 14.0, 14.0);
-                        if checked {
-                            fill_rounded(&rt, box_r, 4.0, pal.accent);
-                            draw_icon(f, &rt, IconKind::Check, box_r, 11.0, contrast_fg(pal.accent));
-                        } else {
-                            fill_rounded(&rt, box_r, 4.0, pal.omnibox_bg);
-                            draw_rounded(&rt, box_r, 4.0, 1.0, pal.border);
-                        }
-                        let lbl_r = LogicalRect::new(box_r.x + 18.0, cb_rect.y, (cb_rect.w - 22.0).max(0.0), cb_rect.h);
-                        draw_text(&rt, &f.ui_11, label, lbl_r, pal.text_main, TextAlign::Left);
-                        hits.push(HitZone { rect: cb_rect, action: act, in_caption_bar: false });
+                        draw_icon(f, &rt, icon, rect, 14.0, pal.text_main);
+                        hits.push(HitZone { rect, action, in_caption_bar: false });
                     }
-
-                    if let Some(lbl) = sbr.mobile_lbl {
-                        draw_text(&rt, &f.ui_11, "Mobile", lbl, pal.text_muted, TextAlign::Right);
-                    }
-                    let m_hov = hover.is_some_and(|(hx, hy)| sbr.mobile_btn.contains(hx, hy));
-                    fill_rounded(&rt, sbr.mobile_btn, 6.0, if m_hov { pal.hover_overlay } else { pal.surface_bg });
-                    draw_rounded(&rt, sbr.mobile_btn, 6.0, 1.0, pal.border);
-                    draw_text(
-                        &rt,
-                        &f.ui_11,
-                        t.split.mobile_preset.label(),
-                        LogicalRect::new(sbr.mobile_btn.x + 8.0, sbr.mobile_btn.y, (sbr.mobile_btn.w - 24.0).max(20.0), sbr.mobile_btn.h),
-                        pal.text_main,
-                        TextAlign::Left,
-                    );
-                    draw_icon(
-                        f,
-                        &rt,
-                        IconKind::ChevronDown,
-                        LogicalRect::new(sbr.mobile_btn.x + sbr.mobile_btn.w - 18.0, sbr.mobile_btn.y, 14.0, sbr.mobile_btn.h),
-                        10.0,
-                        pal.text_muted,
-                    );
-                    hits.push(HitZone { rect: sbr.mobile_btn, action: HitAction::SplitDropdownMobile(sbr.mobile_btn), in_caption_bar: false });
-
-                    if hover.is_some_and(|(hx, hy)| sbr.close_btn.contains(hx, hy)) {
-                        fill_rounded(&rt, sbr.close_btn, 6.0, pal.hover_overlay);
-                    }
-                    draw_icon(f, &rt, IconKind::Xmark, sbr.close_btn, 12.0, pal.text_main);
-                    hits.push(HitZone { rect: sbr.close_btn, action: HitAction::SplitClose, in_caption_bar: false });
 
                     if !is_blank_url(&t.entry.url) {
                         draw_split_device_frames(&rt, &pal, &sl);
                     } else {
-                        vp = LogicalRect::new(vp.x, sbr.bar.y + sbr.bar.h, vp.w, (vp.h - sbr.bar.h).max(40.0));
+                        vp = LogicalRect::new(vp.x, bar.y + bar.h, vp.w, (vp.h - bar.h).max(40.0));
                     }
                 }
             }
@@ -5238,6 +5213,14 @@ impl BrowserWindow {
                     opt("ppx:socks5", "SOCKS5", cur == ProxyMode::Socks5),
                 ]
             }
+            DropdownKind::DiagnosticsPreset => diagnostics::PRESETS.into_iter().map(|(id, value)| {
+                opt(id, diagnostics::preset_label(value, &prefs.language),
+                    self.active_tab().is_some_and(|tab| tab.simulation.0 == value))
+            }).collect(),
+            DropdownKind::DiagnosticsScope => diagnostics::SCOPES.into_iter().map(|(id, value)| {
+                opt(id, diagnostics::scope_label(value, &prefs.language),
+                    self.active_tab().is_some_and(|tab| tab.simulation.1 == value))
+            }).collect(),
             DropdownKind::DualViewDesktopPreset => {
                 let cur = self
                     .active_tab()
@@ -5809,6 +5792,16 @@ impl BrowserWindow {
                 "ppx:socks5" => self.handle_drawer_action(DrawerAction::ProfileEditProxy(pid, Some(ProxyMode::Socks5))),
                 _ => {}
             },
+            DropdownKind::DiagnosticsPreset => {
+                if let Some((_, preset)) = diagnostics::PRESETS.into_iter().find(|(key, _)| *key == id) {
+                    self.set_active_network_simulation(Some(preset), None);
+                }
+            }
+            DropdownKind::DiagnosticsScope => {
+                if let Some((_, scope)) = diagnostics::SCOPES.into_iter().find(|(key, _)| *key == id) {
+                    self.set_active_network_simulation(None, Some(scope));
+                }
+            }
             DropdownKind::DualViewDesktopPreset => {
                 if !self.is_dev_mode() {
                     return;
@@ -6082,34 +6075,7 @@ impl BrowserWindow {
                 self.toggle_drawer(DrawerTab::Monitor);
             }
             HitAction::ToggleDrawer(dt) => self.toggle_drawer(dt),
-            HitAction::SplitDropdownDesktop(rect) => {
-                if !self.is_dev_mode() {
-                    return;
-                }
-                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-                let mut pt = POINT {
-                    x: dip_to_px(rect.x + rect.w, dpi),
-                    y: dip_to_px(rect.y + rect.h + 2.0, dpi),
-                };
-                unsafe {
-                    let _ = ClientToScreen(self.hwnd, &mut pt);
-                }
-                self.show_drawer_dropdown_menu(DropdownKind::DualViewDesktopPreset, pt.x, pt.y);
-            }
-            HitAction::SplitDropdownMobile(rect) => {
-                if !self.is_dev_mode() {
-                    return;
-                }
-                let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-                let mut pt = POINT {
-                    x: dip_to_px(rect.x + rect.w, dpi),
-                    y: dip_to_px(rect.y + rect.h + 2.0, dpi),
-                };
-                unsafe {
-                    let _ = ClientToScreen(self.hwnd, &mut pt);
-                }
-                self.show_drawer_dropdown_menu(DropdownKind::DualViewMobilePreset, pt.x, pt.y);
-            }
+            HitAction::SplitSettings => self.open_tool_configuration(DevToolId::DualView),
             HitAction::SplitToggleSyncScroll => {
                 if !self.is_dev_mode() {
                     return;
@@ -6796,6 +6762,22 @@ impl BrowserWindow {
                     DevToolId::WebDiagnostics => self.open_web_diagnostics(),
                 }
             }
+            DrawerAction::DiagnosticsSample => self.sample_web_timing(),
+            DrawerAction::DiagnosticsClose => {
+                if let Some(tab) = self.active_tab_mut() {
+                    let id = tab.entry.id.clone();
+                    tab.diagnostics_open = false;
+                    tab.timing = None;
+                    tab.simulation = Default::default();
+                    tab.last_simulation = Default::default();
+                    self.pending_web_timing = None;
+                    self.apply_network_simulation(&id);
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::DevMobileSettings => {
+                self.toggle_drawer(DrawerTab::DeveloperToolbox);
+            }
             DrawerAction::DevSelectConfigTab(tid) => {
                 self.dev_active_config_tab = tid;
                 self.sync_drawer(false);
@@ -7020,13 +7002,28 @@ impl BrowserWindow {
     fn drain_events(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                AppEvent::WebViewCreated { tab_id, pid } => {
+                AppEvent::WebViewCreated { tab_id, pid, initial_url } => {
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     if pane == PaneRole::Desktop {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
                             t.entry.browser_pid = Some(pid);
                             t.entry.memory_mb = read_process_memory_mb(pid);
                         }
+                    }
+                    if self.active_tab_id.as_deref() == Some(base_id) {
+                        self.pending_web_timing = None;
+                    }
+                    if self.tabs.iter().any(|tab| tab.entry.id == base_id
+                        && (pane == PaneRole::Desktop || tab.split.enabled))
+                    {
+                        self.apply_network_simulation(base_id);
+                        if !is_blank_url(&initial_url) {
+                            if let Some(view) = self.controllers.borrow().get(&tab_id) {
+                                view.navigate(&initial_url);
+                            }
+                        }
+                    } else if let Some(view) = self.controllers.borrow_mut().remove(&tab_id) {
+                        view.close();
                     }
                     self.sync_universal_audio();
                     self.layout_children();
@@ -7050,6 +7047,7 @@ impl BrowserWindow {
                             self.pending_web_timing = None;
                         }
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
+                            t.timing = None;
                             t.entry.is_loading = true;
                             t.entry.has_cert_warning = false;
                             t.entry.crash_kind = None;
@@ -7109,28 +7107,18 @@ impl BrowserWindow {
                     if self.pending_web_timing == Some(request) {
                         self.pending_web_timing = None;
                         if self.active_tab_id.as_deref() == Some(tab_id.as_str())
-                            && self.is_dev_mode()
-                            && !self.core.lock.is_locked()
-                            && self.pending_modal.is_none()
+                            && self.is_dev_mode() && !self.core.lock.is_locked()
                         {
-                            self.pending_modal = Some(PendingModal::WebDiagnostics { tab_id, timing });
+                            if let Some(tab) = self.active_tab_mut().filter(|tab| tab.diagnostics_open) {
+                                tab.timing = timing;
+                            }
+                            if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                                self.sync_drawer(false);
+                            }
                         }
                     }
                 }
-                AppEvent::NetworkSimulationFailed(preset) => {
-                    if !self.core.lock.is_locked() && self.pending_modal.is_none() {
-                        let lang = &self.core.preferences.lock().unwrap().language;
-                        let message = if preset == crate::diagnostics::NetworkPreset::Normal {
-                            lang.text("Reset jaringan gagal. Tutup tab ini untuk mengakhiri simulasi.", "Network reset failed. Close the tab to end simulation.")
-                        } else {
-                            lang.text("Simulasi jaringan belum diterapkan. Coba lagi setelah perintah sebelumnya selesai.", "Network simulation was not applied. Retry after any pending command finishes.")
-                        };
-                        self.pending_modal = Some(PendingModal::InfoNotice {
-                            title: lang.text("Simulasi jaringan", "Network simulation").into(),
-                            message: message.into(),
-                        });
-                    }
-                }
+                AppEvent::NetworkSimulationChanged { tab_id } => self.on_network_simulation_changed(&tab_id),
                 AppEvent::NavCompleted { tab_id, url, can_back, can_fwd, pid, success, cert_warning } => {
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     let mut record = None;
@@ -7577,6 +7565,19 @@ impl BrowserWindow {
                 AppEvent::Accelerator { action } => self.handle_shortcut(&action),
                 AppEvent::SuggestPicked { index } => {
                     self.pick_suggestion(index);
+                }
+                AppEvent::ToolboxKey { key, hit } => {
+                    if key == 0x1B {
+                        if self.menu_ctx.take().is_some() {
+                            self.popup.hide();
+                        } else if self.drawer == Some(DrawerTab::DeveloperToolbox) {
+                            self.toggle_drawer(DrawerTab::DeveloperToolbox);
+                        }
+                    } else if !self.popup.handle_menu_key(key) && matches!(key, 0x0D | 0x20) {
+                        if let Some(hit) = hit {
+                            self.drawer_win.activate_toolbox_hit(hit);
+                        }
+                    }
                 }
                 AppEvent::MenuPicked { id } => {
                     self.popup.hide();
@@ -9675,39 +9676,6 @@ fn exec_pending_modal(bundle: &WindowBundle) {
         PendingModal::InfoNotice { title, message } => {
             let _ = show_confirm_modal(hwnd, factories, palette, &title, &message, "Tutup");
         }
-        PendingModal::WebDiagnostics { tab_id, timing } => {
-            let view = {
-                let bw = bundle.state.borrow();
-                if !bw.is_dev_mode() || bw.core.lock.is_locked()
-                    || bw.active_tab_id.as_deref() != Some(tab_id.as_str())
-                {
-                    return;
-                }
-                let view = bw.controllers.borrow().get(&tab_id).cloned();
-                view
-            };
-            if let Some(view) = view {
-                let language = core.preferences.lock().unwrap().language.clone();
-                match crate::diagnostics::show(hwnd, &language, timing.as_ref(), view.network_preset()) {
-                    Ok(Some(preset)) => {
-                        let bw = bundle.state.borrow();
-                        if bw.is_dev_mode()
-                            && !bw.core.lock.is_locked()
-                            && bw.active_tab_id.as_deref() == Some(tab_id.as_str())
-                            && bw.controllers.borrow().get(&tab_id).is_some_and(|current| current.same_instance(&view))
-                        {
-                            view.set_network_preset(preset, hwnd, &bw.tx);
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        let title = language.text("Diagnostik web", "Web diagnostics");
-                        let message = language.text("Dialog diagnostik gagal dibuka.", "The diagnostics dialog could not open.");
-                        let _ = show_confirm_modal(hwnd, factories, palette, title, message, "OK");
-                    }
-                }
-            }
-        }
         PendingModal::ConfirmSyncClick(tid) => {
             let warning_msg = concat!(
                 "Aktifkan Sync Click hanya saat menguji UI aman (tab, modal, drawer).\n\n",
@@ -10471,36 +10439,26 @@ mod tests {
 
     #[test]
     fn computes_split_bar_controls_within_bounds() {
-        let cfg = ResponsiveSplitConfig {
-            enabled: true,
-            ..Default::default()
-        };
-        for vw in [520.0, 760.0, 1280.0, 1920.0] {
-            let sl = compute_split_layout(0.0, 78.0, vw, 800.0, &cfg);
-            let rects = compute_split_bar_rects(sl.bar);
-            assert!(rects.desktop_btn.x + rects.desktop_btn.w <= rects.mobile_btn.x);
-            for slot in [
-                rects.sync_scroll_btn,
-                rects.sync_input_btn,
-                rects.sync_click_btn,
-                rects.mobile_ua_btn,
-            ] {
-                if slot.w > 0.0 {
-                    assert!(slot.x >= rects.desktop_btn.x + rects.desktop_btn.w);
-                    assert!(slot.x + slot.w <= rects.mobile_btn.x);
-                }
-            }
-            if vw >= 760.0 {
-                assert!(rects.sync_input_btn.w > 0.0);
-                assert!(rects.sync_click_btn.w > 0.0);
-                assert!(rects.mobile_ua_btn.w > 0.0);
-            }
-            assert!(rects.mobile_btn.x + rects.mobile_btn.w <= rects.close_btn.x);
-            assert!(rects.close_btn.x + rects.close_btn.w <= sl.bar.x + sl.bar.w);
-            assert!(sl.monitor.bezel.x + sl.monitor.bezel.w <= sl.divider.x + 0.1);
-            assert!(sl.divider.x + sl.divider.w <= sl.phone.chassis.x + 0.1);
-            assert!(sl.desktop.w > 120.0 && sl.mobile.w >= 240.0);
+        for width in [320.0, 540.0, 860.0, 1400.0] {
+            let bar = LogicalRect::new(10.0, 0.0, width, 32.0);
+            let (settings, close) = split_bar_controls(bar);
+            assert!(settings.x >= bar.x);
+            assert!(settings.x + settings.w <= close.x);
+            assert!(close.x + close.w <= bar.x + bar.w);
         }
+    }
+
+    #[test]
+    fn reserves_toolbox_space_for_both_panes_on_wide_windows() {
+        let config = ResponsiveSplitConfig::default();
+        let wide = LogicalRect::new(0.0, 78.0, 1200.0, 720.0);
+        let drawer = Some(DrawerTab::DeveloperToolbox);
+        let docked = split_layout_with_drawer(wide, drawer, &config);
+        assert!(docked.mobile.x + docked.mobile.w <= wide.w - DRAWER_WIDTH_DIP);
+        assert!(docked.desktop.x + docked.desktop.w <= docked.mobile.x);
+        assert_eq!(split_layout_with_drawer(wide, None, &config).bar.w, wide.w);
+        let narrow = LogicalRect::new(0.0, 78.0, 850.0, 720.0);
+        assert_eq!(split_layout_with_drawer(narrow, drawer, &config).bar.w, narrow.w);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::bookmarks::BookmarkManager;
 use roletab_core::history::HistoryManager;
+use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
 use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
 use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
@@ -66,6 +67,7 @@ enum Command {
     Bookmark,
     StopLibrary,
     DeveloperTools,
+    MeasureNavigation,
     Viewport,
     Language { language: Language },
     Search { provider: SearchProvider },
@@ -76,6 +78,7 @@ enum BrowserEvent {
     Command(Command),
     Page(u64, String, PageLoadEvent),
     Title(u64, String),
+    Timing { tab: u64, request: uuid::Uuid, result: Option<NavigationTiming> },
     Download(Result<PathBuf, String>),
 }
 
@@ -91,6 +94,7 @@ struct Tab {
     page: Page,
     title: String,
     loading: bool,
+    timing: Option<NavigationTiming>,
 }
 
 struct Browser {
@@ -110,6 +114,7 @@ struct Browser {
     next_id: u64,
     chrome_ready: bool,
     library: bool,
+    timing_request: Option<(u64, uuid::Uuid)>,
     narrow: bool,
     notice: String,
     save_at: Option<Instant>,
@@ -215,6 +220,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         next_id: 1,
         chrome_ready: false,
         library: false,
+        timing_request: None,
         narrow: false,
         notice: String::new(),
         save_at: None,
@@ -309,6 +315,7 @@ impl Browser {
             title: String::new(),
             loading: false,
             page,
+            timing: None,
         });
     }
 
@@ -436,6 +443,12 @@ impl Browser {
             BrowserEvent::Page(id, url, phase) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.loading = matches!(phase, PageLoadEvent::Started);
+                    if tab.loading {
+                        tab.timing = None;
+                        if self.timing_request.is_some_and(|(pending, _)| pending == id) {
+                            self.timing_request = None;
+                        }
+                    }
                     if let Some(url) = web_url(&url) {
                         tab.page.url = url.to_string();
                         if !tab.loading && self.prefs.save_history {
@@ -457,6 +470,14 @@ impl Browser {
                     tab.title = title;
                 }
             }
+            BrowserEvent::Timing { tab, request, result } => {
+                if self.timing_request == Some((tab, request)) {
+                    self.timing_request = None;
+                    if let Some(active) = self.tabs.get_mut(self.active).filter(|active| active.id == tab && !active.loading) {
+                        active.timing = result;
+                    }
+                }
+            }
             BrowserEvent::Download(result) => {
                 self.notice = match result {
                     Ok(path) => path.display().to_string(),
@@ -466,6 +487,9 @@ impl Browser {
                 relayout = true;
             }
         }
+        if self.timing_request.is_some_and(|(tab, _)| self.tabs[self.active].id != tab || !self.library) {
+            self.timing_request = None;
+        }
         if relayout {
             self.layout();
         }
@@ -474,6 +498,7 @@ impl Browser {
 
     fn command(&mut self, command: Command) -> Result<(), String> {
         match command {
+            Command::MeasureNavigation => self.measure_navigation()?,
             Command::Ready => {
                 self.chrome_ready = true;
                 self.window.set_visible(true);
@@ -610,6 +635,25 @@ impl Browser {
         Ok(())
     }
 
+    fn measure_navigation(&mut self) -> Result<(), String> {
+        self.timing_request = None;
+        let tab = &mut self.tabs[self.active];
+        tab.timing = None;
+        if !self.library || tab.loading || web_url(&tab.page.url).is_none() {
+            return Ok(());
+        }
+        let Some(view) = &tab.view else { return Ok(()); };
+        let id = tab.id;
+        let request = uuid::Uuid::new_v4();
+        let proxy = self.proxy.clone();
+        view.evaluate_script_with_callback(TIMING_SCRIPT, move |raw| {
+            let result = NavigationTiming::parse(&raw);
+            let _ = proxy.send_event(BrowserEvent::Timing { tab: id, request, result });
+        }).map_err(|error| error.to_string())?;
+        self.timing_request = Some((id, request));
+        Ok(())
+    }
+
     fn render(&self) {
         let active = &self.tabs[self.active];
         let tabs: Vec<Value> = self
@@ -650,6 +694,9 @@ impl Browser {
             "profiles": self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
             "defaultProfile": self.default_profile(), "language": self.prefs.language,
             "provider": self.prefs.search_provider, "restore": self.prefs.restore_session,
+            "timing": if self.library { active.timing.as_ref().map(|timing| timing.display(&self.prefs.language)) } else { None },
+            "measuring": self.timing_request.is_some_and(|(tab, _)| tab == active.id),
+            "canMeasure": active.view.is_some() && !active.loading && web_url(&active.page.url).is_some(),
             "library": self.library, "narrow": self.narrow, "notice": self.notice,
             "bookmarked": active.page.profile.is_some() && self.bookmarks.is_bookmarked(&active.page.url),
             "bookmarks": bookmarks, "history": history,

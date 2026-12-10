@@ -10,6 +10,8 @@ Buat satu profil untuk tiap akun yang ingin dipakai bersamaan. Tab baru mengguna
 
 ## Pengujian web
 
-Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, dan Web Diagnostics. Dual-View menampilkan dua pane dengan profil yang sama. Mobile Sim membantu memeriksa viewport dan lokasi uji. Web Diagnostics mengukur navigasi yang sudah terjadi dan dapat menyimulasikan kondisi jaringan. Linux dan macOS menyediakan inspektor mesin dan preset viewport pada preview saat ini. [Matriks fitur](PLATFORM.md)
+Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, dan Web Diagnostics. Dual-View menampilkan dua pane dengan profil yang sama. Mobile Sim membantu memeriksa viewport dan lokasi uji. Di Linux dan macOS, buka Konfigurasi Space melalui pustaka untuk memakai inspektor mesin, preset viewport, dan **Ukur Navigasi**. [Matriks fitur](PLATFORM.md)
+
+Tekan `Ctrl+Shift+Y` untuk membuka Web Diagnostics di Konfigurasi Space. Satu alat mengisi panel. Saat dua alat aktif, pilih tab pengaturan masing-masing. Pilih **Ukur Ulang** untuk membaca waktu navigasi terakhir. Pilih **Offline** untuk menguji akses tanpa jaringan ketika cache dan service worker masih tersedia. Pilih **Offline Ketat** untuk melewati keduanya tanpa menghapus data situs. Dalam Dual-View, pilih Desktop, Mobile, atau Keduanya. Tunggu status penerapan sebelum memuat ulang. Pilih Normal untuk reset.
 
 Kelola bookmark dan riwayat dari pustaka atau sidebar yang tersedia. Tinjau tujuan unduhan sebelum memilih berkas. Untuk menguji aplikasi sendiri, gunakan akun uji yang jelas dan buat cadangan sebelum memindahkan data ke versi lain.

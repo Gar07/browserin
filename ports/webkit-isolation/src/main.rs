@@ -72,8 +72,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let allowed_navigation = format!("{origin}/");
         let builder = builder
             .with_incognito(temporary)
-            .with_url(format!("{origin}/probe?role={role}&phase={phase}"))
-            .with_navigation_handler(move |url| url.starts_with(&allowed_navigation))
+            .with_navigation_handler(move |url| {
+                url == "about:blank" || url.starts_with(&allowed_navigation)
+            })
             .with_new_window_req_handler(move |url, _| {
                 if url == allowed_popup {
                     NewWindowResponse::Allow
@@ -116,17 +117,34 @@ fn main() -> Result<(), Box<dyn Error>> {
         #[cfg(target_os = "linux")]
         contexts.push(context);
     }
-    let mut complete = [false; 4];
+    let mut next = 0;
+    let mut started = false;
     event_loop.run(move |event, _, flow| {
-        let _keep_alive = &views;
         #[cfg(target_os = "linux")]
         let _keep_contexts_alive = &contexts;
         *flow = ControlFlow::Wait;
-        if let Event::UserEvent(index) = event {
-            complete[index] = true;
-            if complete.into_iter().all(|done| done) {
-                *flow = ControlFlow::Exit;
+        match event {
+            // Begin after the native event loop starts and keep all profiles live.
+            Event::MainEventsCleared if !started => {
+                let role = roles[next];
+                let url = format!("{origin}/probe?role={role}&phase={phase}");
+                println!("Loading {phase}/{role}");
+                started = true;
+                if let Err(error) = views[next].0.load_url(&url) {
+                    eprintln!("Could not load {phase}/{role}: {error}");
+                    *flow = ControlFlow::ExitWithCode(1);
+                }
             }
+            Event::UserEvent(index) if started && index == next => {
+                next += 1;
+                if next == views.len() {
+                    *flow = ControlFlow::Exit;
+                } else {
+                    started = false;
+                    *flow = ControlFlow::Poll;
+                }
+            }
+            _ => {}
         }
     });
 }
