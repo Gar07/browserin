@@ -99,6 +99,7 @@
           <option value="phone390">390 px</option>
           <option value="phone430">430 px</option>
         </select></label>
+        <label><span id="mobile-ua-label"></span><input id="mobile-ua" type="checkbox"></label>
         <button id="mobile-devtools" type="button"></button>
       </div>
       <div class="row"><button id="measure" type="button"></button></div>
@@ -146,7 +147,7 @@
       "profiles-title": "Profil", "profile-name": "Nama profil baru", "profile-add": "Buat profil",
       "bookmarks-title": "Bookmark", "history-title": "Riwayat profil",
       "viewport-label": "Lebar viewport", viewportDefault: "Lebar jendela",
-      "mobile-width-label": "Lebar mobile", "mobile-devtools": "Inspektor Mobile",
+      "mobile-width-label": "Lebar mobile", "mobile-ua-label": "User-Agent iPhone", "mobile-devtools": "Inspektor Mobile",
       desktopDevtools: "Inspektor Desktop", measureDesktop: "Ukur Desktop",
     },
     en: {
@@ -160,7 +161,7 @@
       "profiles-title": "Profiles", "profile-name": "New profile name", "profile-add": "Create profile",
       "bookmarks-title": "Bookmarks", "history-title": "Profile history",
       "viewport-label": "Viewport width", viewportDefault: "Window width",
-      "mobile-width-label": "Mobile width", "mobile-devtools": "Mobile Inspector",
+      "mobile-width-label": "Mobile width", "mobile-ua-label": "iPhone User Agent", "mobile-devtools": "Mobile Inspector",
       desktopDevtools: "Desktop Inspector", measureDesktop: "Measure Desktop",
     },
   };
@@ -185,7 +186,7 @@
     address.placeholder = t.address;
     byId("profile-name").placeholder = t["profile-name"];
     for (const id of ["tabs", "role", "new", "temporary", "back", "forward", "reload", "address", "bookmark", "library", "profile-name", "profile-add"]) label(byId(id), t[id]);
-    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport-label", "tool-title", "mobile-width-label", "mobile-devtools"]) byId(id).textContent = t[id];
+    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport-label", "tool-title", "mobile-width-label", "mobile-ua-label", "mobile-devtools"]) byId(id).textContent = t[id];
     const tabsState = JSON.stringify([state.selected, state.language, state.tabs]);
     if (tabsKey !== tabsState) {
       tabsKey = tabsState;
@@ -239,6 +240,7 @@
     byId("pane-names").hidden = !dual || state.library;
     if (dual) {
       byId("mobile-width").value = state.dualView.preset;
+      byId("mobile-ua").checked = state.dualView.mobileUserAgent;
       byId("pane-names").style.setProperty("--mobile-width", `${state.dualView.width}px`);
     }
     byId("devtools").textContent = dual ? t.desktopDevtools : "DevTools";
@@ -269,6 +271,7 @@
   byId("viewport").onchange = event => send("viewport", {tab: state.selected, preset: event.target.value || null});
   byId("dual-view").onchange = event => send("dual_view", {tab: state.selected, enabled: event.target.checked});
   byId("mobile-width").onchange = event => send("mobile_width", {tab: state.selected, preset: event.target.value});
+  byId("mobile-ua").onchange = event => send("mobile_user_agent", {tab: state.selected, enabled: event.target.checked});
   byId("mobile-devtools").onclick = () => { send("stop_library"); send("mobile_developer_tools", {tab: state.selected}); };
   byId("measure").onclick = () => send("measure_navigation");
   byId("new").onclick = () => send("new", {profile: roles.value});

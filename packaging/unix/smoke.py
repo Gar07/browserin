@@ -36,7 +36,7 @@ class Page(BaseHTTPRequestHandler):
                     localStorage.setItem('browserin-pane', 'primary');
                     document.cookie = 'browserin-pane=primary; Path=/; SameSite=Lax';
                     const report = () => fetch('/pane?' + new URLSearchParams({
-                        inherited, ipc: typeof window.ipc, width: innerWidth
+                        inherited, ipc: typeof window.ipc, width: innerWidth, ua: navigator.userAgent
                     }));
                     report();
                     addEventListener('resize', report);
@@ -50,6 +50,7 @@ class Page(BaseHTTPRequestHandler):
                 Page.report.set()
             elif self.path.startswith("/pane?"):
                 params = parse_qs(urlsplit(self.path).query)
+                params["http_ua"] = [self.headers.get("User-Agent")]
                 with Page.panes:
                     Page.pane_reports.append(params)
                     Page.panes.notify_all()
@@ -129,6 +130,36 @@ def check_dual_view(app):
         if not any(entry.get("inherited") == ["true"] and entry["width"] == ["390"] for entry in Page.pane_reports):
             raise RuntimeError("The mobile pane did not share cookie and local storage with its opener")
     print("Installed Dual-View exposed two viewport sizes and shared the profile without site IPC", flush=True)
+
+    def last_ua(pane, after=0):
+        return next((row for row in reversed(Page.pane_reports[after:]) if row["width"] == [str(pane)]), {})
+
+    desktop, mobile = width - 6 - 390, 390
+    with Page.panes:
+        desktop_default = last_ua(desktop)["http_ua"]
+        mobile_default = last_ua(mobile)["http_ua"]
+        if any("iPhone" in ua for ua in (*desktop_default, *mobile_default)):
+            raise RuntimeError("Dual-View overrode the user agent before the setting was enabled")
+
+    for enabled in (True, False):
+        x11("mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
+        x11("key", "--delay", "150", "Tab", "Tab", "Tab", "Tab", "Tab", "space", "Escape")
+        with Page.panes:
+            observed = len(Page.pane_reports)
+        x11("mousemove", "--window", main_window, "105", "64", "click", "1")
+
+        def user_agents_match():
+            mobile_info = last_ua(mobile, observed)
+            desktop_info = last_ua(desktop, observed)
+            desktop_passed = desktop_info.get("ua") == desktop_info.get("http_ua") == desktop_default
+            mobile_ua = mobile_info.get("ua", [])
+            return (desktop_passed and mobile_ua and mobile_ua == mobile_info.get("http_ua")
+                    and ("iPhone" in mobile_ua[0] if enabled else mobile_ua == mobile_default))
+
+        with Page.panes:
+            if not Page.panes.wait_for(user_agents_match, timeout=30):
+                raise RuntimeError(f"Incorrect pane user agents after toggle={enabled}: {Page.pane_reports[observed:]}")
+    print("Dual-View changed and reset the user agent in the Mobile pane only", flush=True)
 
 
 def main():

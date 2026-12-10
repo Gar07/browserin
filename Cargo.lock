@@ -414,6 +414,7 @@ dependencies = [
  "dirs",
  "gtk",
  "libc",
+ "objc2-foundation",
  "roletab_core",
  "serde",
  "serde_json",
