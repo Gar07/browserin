@@ -8,4 +8,4 @@ For a bug, record the Browserin version, OS, WebView runtime version, and steps 
 4. Run the relevant tests and `cargo clippy --workspace --all-targets --locked` on Windows. Format new Rust code. Keep existing formatting cleanup in separate commits.
 5. Open a pull request against upstream `main`. Include the user-facing change, test results, supported platforms, and any effects on saved data or packaging.
 
-See the [architecture notes](docs/ARCHITECTURE.md), [release guide](docs/RELEASE.md), [code of conduct](CODE_OF_CONDUCT.md), and [security policy](SECURITY.md).
+See the [project guide](PROJECTS.md), [architecture notes](docs/ARCHITECTURE.md), [release guide](docs/RELEASE.md), [project rules](AGENTS.md), [code of conduct](CODE_OF_CONDUCT.md), and [security policy](SECURITY.md).

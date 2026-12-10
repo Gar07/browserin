@@ -1,0 +1,15 @@
+# Panduan pengguna
+
+[English](../USER_GUIDE.md) | [Dukungan platform](PLATFORM.md)
+
+## Memulai
+
+Pilih paket yang sesuai dengan arsitektur dan versi OS. Windows menyediakan installer per pengguna dan ZIP portabel. Di Ubuntu 24.04 x64 pasang `.deb` dengan `sudo apt install ./Browserin-linux-x64.deb`. Di Mac Apple Silicon buka `.dmg` dan salin aplikasi ke Applications. Cocokkan nilai SHA-256 dengan manifest di rilis sebelum membuka paket. [Paket rilis](https://github.com/insansimple/browserin/releases) | [Verifikasi dan rollback](RILIS.md)
+
+Buat satu profil untuk tiap akun yang ingin dipakai bersamaan. Tab baru menggunakan profil yang dipilih. Buka tab Ephemeral untuk sesi sementara. Di Windows, tekan `Ctrl+Shift+T` untuk membuka kembali tab reguler, `Ctrl+Shift+A` untuk mencari tab, dan `Ctrl+L` untuk fokus ke kolom alamat. Aktifkan pemulihan sesi dari pengaturan jika ingin membuka kembali tab reguler setelah restart.
+
+## Pengujian web
+
+Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, dan Web Diagnostics. Dual-View menampilkan dua pane dengan profil yang sama. Mobile Sim membantu memeriksa viewport dan lokasi uji. Web Diagnostics mengukur navigasi yang sudah terjadi dan dapat menyimulasikan kondisi jaringan. Linux dan macOS menyediakan inspektor mesin dan preset viewport pada preview saat ini. [Matriks fitur](PLATFORM.md)
+
+Kelola bookmark dan riwayat dari pustaka atau sidebar yang tersedia. Tinjau tujuan unduhan sebelum memilih berkas. Untuk menguji aplikasi sendiri, gunakan akun uji yang jelas dan buat cadangan sebelum memindahkan data ke versi lain.

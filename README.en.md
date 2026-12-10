@@ -1,6 +1,6 @@
 # Browserin
 
-[Bahasa Indonesia](README.md) · [User guide](docs/USER_GUIDE.md) · [Platform support](docs/PLATFORMS.md) · [Contributing](CONTRIBUTING.md)
+[Bahasa Indonesia](README.md) | [User guide](docs/USER_GUIDE.md) | [Platform support](docs/PLATFORMS.md) | [Architecture](docs/PROJECTS.en.md) | [Build and release](docs/RELEASE.md) | [Contributing](CONTRIBUTING.md)
 
 Browserin is a Rust desktop browser for people who work with several accounts or test several roles in the same web app. Tabs for different roles can share a window while using separate WebView2 profile data. Developer mode provides Dual-View and Mobile Sim for inspecting desktop and mobile layouts.
 
@@ -23,3 +23,7 @@ cargo run -p browserin --locked
 ```
 
 See the [release guide](docs/RELEASE.md) for installer builds, package verification, and rollbacks. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+
+## Project and community
+
+[Development roadmap](docs/ROADMAP.md) | [Repository audit](docs/REPOSITORY_AUDIT.md) | [Contributors](https://github.com/insansimple/browserin/graphs/contributors) | [Star history](https://www.star-history.com/#insansimple/browserin&Date)
