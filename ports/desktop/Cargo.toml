@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[features]
+gar07-preview = []
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 dirs = "7"
 libc = "0.2"
