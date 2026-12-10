@@ -9,7 +9,7 @@ Browserin is a Rust desktop browser for people who work with several accounts or
 1. Download the package for your OS. Use the installer or portable ZIP on Windows, the Debian package on Ubuntu 24.04 x64, or the disk image on Apple Silicon Macs. [Browserin releases](https://github.com/insansimple/browserin/releases)
 2. Windows uses the system Microsoft Edge WebView2 Runtime. Ubuntu installs WebKitGTK through APT. macOS uses the system WKWebView. [Platform and feature support](docs/PLATFORMS.md)
 3. Create profiles for your roles, then open the same site in each profile. Use an Ephemeral tab for a temporary session.
-4. On Windows, enable Developer mode to access Dual-View, Mobile Sim, F12 DevTools, and Web Diagnostics. On Ubuntu and macOS, open the library menu for Web Inspector and a narrow viewport. [Developer tools guide](docs/USER_GUIDE.md#developer-tools)
+4. On Windows, enable Developer mode to access Dual-View, Mobile Sim, F12 DevTools, and Web Diagnostics. On Ubuntu and macOS, open the library menu for Web Inspector and per-tab viewport width presets. [Developer tools guide](docs/USER_GUIDE.md#developer-tools)
 
 Browserin also includes role-aware bookmarks, local history, workspaces, offline ad and tracker filters, tab sleep, local media viewing, downloads, and a Windows-protected password vault. See the [platform matrix](docs/PLATFORMS.md) for availability and [architecture notes](docs/ARCHITECTURE.md) for how data is stored.
 

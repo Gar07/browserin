@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::bookmarks::BookmarkManager;
 use roletab_core::history::HistoryManager;
+use roletab_core::mobile_sim::{profile_for_preset, DevicePresetId, MOBILE_DEVICE_CATALOG};
 use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
 use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
@@ -42,6 +43,13 @@ fn web_url(raw: &str) -> Option<Url> {
     .then_some(url)
 }
 
+fn viewport_width(available: u32, preset: Option<DevicePresetId>) -> u32 {
+    let requested = preset
+        .and_then(profile_for_preset)
+        .map_or(available, |device| device.width);
+    requested.min(available).max(1)
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -67,7 +75,7 @@ enum Command {
     StopLibrary,
     DeveloperTools,
     MeasureNavigation,
-    Viewport,
+    Viewport { tab: u64, preset: Option<DevicePresetId> },
     Language { language: Language },
     Search { provider: SearchProvider },
     Restore { enabled: bool },
@@ -94,6 +102,7 @@ struct Tab {
     title: String,
     loading: bool,
     timing: Option<NavigationTiming>,
+    viewport: Option<DevicePresetId>,
 }
 
 struct Browser {
@@ -113,7 +122,6 @@ struct Browser {
     chrome_ready: bool,
     library: bool,
     timing_request: Option<(u64, uuid::Uuid)>,
-    narrow: bool,
     notice: String,
     save_at: Option<Instant>,
     session_dirty: bool,
@@ -218,7 +226,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         chrome_ready: false,
         library: false,
         timing_request: None,
-        narrow: false,
         notice: String::new(),
         save_at: None,
         session_dirty: false,
@@ -313,6 +320,7 @@ impl Browser {
             loading: false,
             page,
             timing: None,
+            viewport: None,
         });
     }
 
@@ -397,12 +405,7 @@ impl Browser {
         let _ = self
             .chrome
             .set_bounds(rect(0, 0, size.width.max(1), chrome_height.max(1)));
-        let width = if self.narrow {
-            size.width.min(390)
-        } else {
-            size.width
-        }
-        .max(1);
+        let width = viewport_width(size.width, active.viewport);
         for (index, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
                 let visible = index == self.active && !self.library;
@@ -570,7 +573,12 @@ impl Browser {
                     view.open_devtools();
                 }
             }
-            Command::Viewport => self.narrow = !self.narrow,
+            Command::Viewport { tab, preset } => {
+                let active = &mut self.tabs[self.active];
+                if active.id == tab && preset.is_none_or(|id| profile_for_preset(id).is_some()) {
+                    active.viewport = preset;
+                }
+            }
             Command::Library { open } => self.library = open,
             Command::StopLibrary => self.library = false,
             Command::CreateProfile { name } => {
@@ -689,7 +697,12 @@ impl Browser {
             "timing": if self.library { active.timing.as_ref().map(|timing| timing.display(&self.prefs.language)) } else { None },
             "measuring": self.timing_request.is_some_and(|(tab, _)| tab == active.id),
             "canMeasure": active.view.is_some() && !active.loading && web_url(&active.page.url).is_some(),
-            "library": self.library, "narrow": self.narrow, "notice": self.notice,
+            "library": self.library, "viewport": active.viewport, "notice": self.notice,
+            "viewportPresets": if self.library {
+                MOBILE_DEVICE_CATALOG.iter().map(|device| json!({
+                    "id": device.id, "label": device.label, "width": device.width,
+                })).collect::<Vec<_>>()
+            } else { Vec::new() },
             "bookmarked": active.page.profile.is_some() && self.bookmarks.is_bookmarked(&active.page.url),
             "bookmarks": bookmarks, "history": history,
         });
@@ -745,7 +758,36 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::web_url;
+    use super::{viewport_width, web_url, Command, DevicePresetId};
+
+    #[test]
+    fn viewport_presets_use_catalog_width_and_fit_the_window() {
+        let phone = Some(DevicePresetId::IphoneSe);
+        let tablet = Some(DevicePresetId::IpadMini);
+        assert_eq!(viewport_width(1120, None), 1120);
+        assert_eq!(viewport_width(1120, phone), 375);
+        assert_eq!(viewport_width(1120, tablet), 744);
+        assert_eq!(viewport_width(440, tablet), 440);
+        assert_eq!(viewport_width(0, phone), 1);
+        assert_eq!(viewport_width(1120, Some(DevicePresetId::Custom)), 1120);
+    }
+
+    #[test]
+    fn viewport_command_carries_the_tab_and_selected_preset() {
+        let command = serde_json::from_str::<Command>(
+            r#"{"action":"viewport","tab":6,"preset":"pixel8"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            command,
+            Command::Viewport {
+                tab: 6,
+                preset: Some(DevicePresetId::Pixel8)
+            }
+        ));
+        assert!(serde_json::from_str::<Command>(r#"{"action":"viewport","preset":"pixel8"}"#).is_err());
+        assert!(serde_json::from_str::<Command>(r#"{"action":"viewport","tab":6,"preset":"999px"}"#).is_err());
+    }
 
     #[test]
     fn site_views_only_accept_web_urls_without_credentials() {

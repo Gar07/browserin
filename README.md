@@ -113,7 +113,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 1. Unduh paket untuk sistem Anda. Di Windows x64, pilih installer per pengguna atau ZIP portable. Di Ubuntu 24.04 x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis Browserin](https://github.com/insansimple/browserin/releases)
 2. Jalankan **Browserin**, buat profil peran pertama Anda (misal `Admin` dan `User`), lalu buka tab berdampingan tanpa bentrok login.
-3. Aktifkan **Mode Developer** di Windows untuk membuka Developer Toolbox dan DevTools. Di Linux dan macOS, buka menu pustaka untuk Web Inspector dan viewport 390 px. [Matriks fitur](docs/PLATFORMS.md)
+3. Aktifkan **Mode Developer** di Windows untuk membuka Developer Toolbox dan DevTools. Di Linux dan macOS, buka menu pustaka untuk Web Inspector dan pilihan lebar viewport per tab. [Matriks fitur](docs/PLATFORMS.md)
 
 ## Pengembangan proyek
 
