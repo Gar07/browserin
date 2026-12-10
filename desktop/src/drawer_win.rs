@@ -16,10 +16,12 @@ use windows::Win32::Graphics::Gdi::{
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FONT_OUTPUT_PRECISION,
     HBRUSH, HDC, HFONT, PAINTSTRUCT,
 };
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Accessibility::{IAccPropServices, NotifyWinEvent, CLSID_AccPropServices, PROPID_ACC_NAME};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,11 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
     WM_PARENTNOTIFY, WM_SETCURSOR, WM_SETFONT, WM_SIZE, HWND_TOP, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT,
 };
 
 use crate::d2d::{
-    arrow_cursor, dip_to_px, px_to_dip, set_pointer_cursor, D2dFactorySet, LogicalRect,
+    arrow_cursor, draw_rounded, dip_to_px, px_to_dip, set_pointer_cursor, D2dFactorySet, LogicalRect,
 };
 use crate::drawer::{
     clamp_drawer_scroll, has_pinned_subbar, paint_drawer, DrawerAction, DrawerHit, DrawerSnapshot,
@@ -67,6 +69,7 @@ struct DrawerInner {
     split_y: Cell<Option<f32>>,
     hover_pt: Cell<Option<(f32, f32)>>,
     hits: RefCell<Vec<DrawerHit>>,
+    tool_focus: Cell<Option<usize>>,
     tooltips: RefCell<Vec<DrawerTooltip>>,
     tooltip_key: RefCell<Option<String>>,
     visible: Cell<bool>,
@@ -132,6 +135,7 @@ impl FloatingDrawer {
             split_y: Cell::new(None),
             hover_pt: Cell::new(None),
             hits: RefCell::new(Vec::new()),
+            tool_focus: Cell::new(None),
             tooltips: RefCell::new(Vec::new()),
             tooltip_key: RefCell::new(None),
             visible: Cell::new(false),
@@ -202,6 +206,13 @@ impl FloatingDrawer {
         }
     }
 
+    pub fn activate_toolbox_hit(&self, hit: DrawerHit) { self.inner.post_hit(hit); }
+
+    pub fn focus_toolbox(&self) {
+        unsafe { let _ = SetFocus(Some(self.inner.hwnd)); }
+        self.inner.move_tool_focus(false);
+    }
+
     pub fn clear_edit(&self) {
         self.inner.suppress_edit.set(true);
         unsafe {
@@ -253,6 +264,7 @@ impl FloatingDrawer {
         if reset_scroll || tab_changed || sub_changed {
             self.inner.scroll_y.set(0.0);
             self.inner.bottom_scroll_y.set(0.0);
+            self.inner.tool_focus.set(None);
         }
         if tab_changed {
             self.clear_edit();
@@ -410,6 +422,11 @@ impl DrawerInner {
         self.max_scroll.set(out.max_scroll);
         self.bottom_max_scroll.set(out.bottom_max_scroll);
         self.split_y.set(out.split_y);
+        if snap.active == DrawerTab::DeveloperToolbox && unsafe { GetFocus() } == self.hwnd {
+            if let Some(hit) = self.tool_focus.get().and_then(|index| out.hits.get(index)) {
+                draw_rounded(&rt, hit.rect, 4.0, 2.0, self.palette.get().accent);
+            }
+        }
         *self.hits.borrow_mut() = out.hits;
         *self.tooltips.borrow_mut() = out.tooltips;
 
@@ -432,6 +449,68 @@ impl DrawerInner {
             }
         }
         self.sync_hover_tooltip();
+    }
+
+    fn move_tool_focus(&self, backwards: bool) {
+        let snapshot = self.snapshot.borrow();
+        let Some(snap) = snapshot.as_ref().filter(|snap| snap.active == DrawerTab::DeveloperToolbox) else { return; };
+        let hits = self.hits.borrow();
+        let count = hits.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.tool_focus.get().filter(|index| *index < count);
+        let next = match (current, backwards) {
+            (Some(index), true) => (index + count - 1) % count,
+            (Some(index), false) => (index + 1) % count,
+            (None, true) => count - 1,
+            (None, false) => 0,
+        };
+        self.tool_focus.set(Some(next));
+        let lang = &snap.prefs.language;
+        let name = match &hits[next].action {
+            DrawerAction::DevToggleTool(tool) | DrawerAction::DevSelectConfigTab(tool) =>
+                roletab_core::state::DEV_TOOL_CATALOG.iter().find(|item| item.id == *tool).map_or("Toolbox", |tool| tool.title),
+            DrawerAction::DiagnosticsSample => lang.text("Ukur Ulang", "Measure Again"),
+            DrawerAction::DiagnosticsClose => lang.text("Matikan Diagnostik", "Turn Off Diagnostics"),
+            DrawerAction::DevMobileSettings => lang.text("Setelan Mobile", "Mobile Settings"),
+            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DiagnosticsPreset) => lang.text("Preset Jaringan", "Network Preset"),
+            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DiagnosticsScope) => lang.text("Cakupan Panel", "Pane Scope"),
+            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DualViewDesktopPreset) => "Viewport Desktop",
+            DrawerAction::OpenDropdown(crate::drawer::DropdownKind::DualViewMobilePreset) => "Viewport Mobile",
+            DrawerAction::DevSplitToggleSyncScroll => "Sync Scroll",
+            DrawerAction::DevSplitToggleSyncInput => "Sync Input",
+            DrawerAction::DevSplitToggleSyncClick => "Sync Click",
+            DrawerAction::DevSplitToggleMobileUa => "Mobile UA",
+            DrawerAction::DevOpenDevTools => lang.text("Buka DevTools", "Open DevTools"),
+            DrawerAction::DevClearQuery => lang.text("Hapus Pencarian", "Clear Search"),
+            DrawerAction::Close => lang.text("Tutup Toolbox", "Close Toolbox"),
+            _ => "Developer Toolbox",
+        };
+        unsafe {
+            if let Ok(properties) = CoCreateInstance::<_, IAccPropServices>(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) {
+                let _ = properties.SetHwndPropStr(self.hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, PROPID_ACC_NAME, &HSTRING::from(name));
+                NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, self.hwnd, OBJID_CLIENT.0, CHILDID_SELF as i32);
+            }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn post_hit(&self, hit: DrawerHit) {
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let x = match &hit.action {
+            DrawerAction::ProfileMenu(_) | DrawerAction::DownloadItemMenu { .. } =>
+                (hit.rect.x + hit.rect.w - 190.0).max(8.0),
+            DrawerAction::OpenDropdown(_) => hit.rect.x + hit.rect.w,
+            _ => hit.rect.x,
+        };
+        let mut point = POINT { x: dip_to_px(x, dpi), y: dip_to_px(hit.rect.y + hit.rect.h + 2.0, dpi) };
+        unsafe { let _ = ClientToScreen(self.hwnd, &mut point); }
+        post_event(self.parent_hwnd, &self.tx, AppEvent::DrawerAction {
+            action: hit.action,
+            anchor_x: point.x,
+            anchor_y: point.y,
+        });
     }
 
     fn sync_hover_tooltip(&self) {
@@ -666,29 +745,8 @@ unsafe extern "system" fn drawer_wnd_proc(
                 .cloned();
             if let Some(h) = hit {
                 *inner.tooltip_key.borrow_mut() = None;
-                let mut pt = POINT {
-                    x: dip_to_px(h.rect.x, dpi),
-                    y: dip_to_px(h.rect.y + h.rect.h + 2.0, dpi),
-                };
-                match &h.action {
-                    DrawerAction::ProfileMenu(_) | DrawerAction::DownloadItemMenu { .. } => {
-                        pt.x = dip_to_px((h.rect.x + h.rect.w - 190.0).max(8.0), dpi);
-                    }
-                    DrawerAction::OpenDropdown(_) => {
-                        pt.x = dip_to_px(h.rect.x + h.rect.w, dpi);
-                    }
-                    _ => {}
-                }
-                let _ = ClientToScreen(hwnd, &mut pt);
-                post_event(
-                    inner.parent_hwnd,
-                    &inner.tx,
-                    AppEvent::DrawerAction {
-                        action: h.action,
-                        anchor_x: pt.x,
-                        anchor_y: pt.y,
-                    },
-                );
+                inner.tool_focus.set(None);
+                inner.post_hit(h);
             } else {
                 post_event(inner.parent_hwnd, &inner.tx, AppEvent::PopupDismissed);
             }
@@ -697,6 +755,24 @@ unsafe extern "system" fn drawer_wnd_proc(
             LRESULT(0)
         }
         WM_KEYDOWN => {
+            if inner.snapshot.borrow().as_ref().is_some_and(|snap| snap.active == DrawerTab::DeveloperToolbox) {
+                match wparam.0 {
+                    0x09 => inner.move_tool_focus(GetKeyState(VK_SHIFT.0 as i32) < 0),
+                    0x21 | 0x22 => {
+                        let delta = if wparam.0 == 0x21 { -96.0 } else { 96.0 };
+                        let next = (inner.bottom_scroll_y.get() + delta).clamp(0.0, inner.bottom_max_scroll.get());
+                        inner.bottom_scroll_y.set(next);
+                        inner.tool_focus.set(None);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    0x0D | 0x20 | 0x26 | 0x28 | 0x1B => {
+                        let hit = inner.tool_focus.get().and_then(|index| inner.hits.borrow().get(index).cloned());
+                        post_event(inner.parent_hwnd, &inner.tx, AppEvent::ToolboxKey { key: wparam.0, hit });
+                    }
+                    _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+                return LRESULT(0);
+            }
             if wparam.0 == 0x1B {
                 post_event(
                     inner.parent_hwnd,

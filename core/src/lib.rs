@@ -9,6 +9,8 @@ pub mod ffi;
 pub mod history;
 pub mod media_viewer;
 pub mod mobile_sim;
+pub mod navigation_timing;
+pub mod network_simulation;
 pub mod omnibox;
 pub mod passwords;
 pub mod profile;

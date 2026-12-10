@@ -20,6 +20,7 @@ use roletab_core::updater::UpdateCheckResult;
 use roletab_core::workspace::WorkspacePreset;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 
+use crate::diagnostics::{self, NavigationTiming, NetworkPreset, NetworkScope};
 use crate::d2d::{
     draw_line, draw_rounded, draw_text, fill_rect, fill_rounded, measure_text_width,
     D2dFactorySet, LogicalRect, TextAlign,
@@ -126,6 +127,8 @@ pub enum DropdownKind {
     NetworkProfile,
     ProfileDns(String),
     ProfileProxy(String),
+    DiagnosticsPreset,
+    DiagnosticsScope,
     DualViewDesktopPreset,
     DualViewMobilePreset,
 }
@@ -198,6 +201,9 @@ pub enum DrawerAction {
     DevClearQuery,
     DevToggleTool(DevToolId),
     DevSelectConfigTab(DevToolId),
+    DiagnosticsSample,
+    DiagnosticsClose,
+    DevMobileSettings,
     DevSplitToggleSyncScroll,
     DevSplitToggleSyncInput,
     DevSplitToggleSyncClick,
@@ -214,7 +220,7 @@ pub struct DrawerTooltip {
     pub text: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DrawerHit {
     pub rect: LogicalRect,
     pub action: DrawerAction,
@@ -265,6 +271,12 @@ pub struct DrawerSnapshot {
     pub dev_split_config: ResponsiveSplitConfig,
     pub dev_desktop_zoom_pct: u32,
     pub dev_active_config_tab: DevToolId,
+    pub dev_diagnostics_open: bool,
+    pub dev_timing: Option<NavigationTiming>,
+    pub dev_timing_pending: bool,
+    pub dev_simulation: (NetworkPreset, NetworkScope),
+    pub dev_simulation_pending: bool,
+    pub dev_simulation_failed: bool,
     pub dev_can_devtools: bool,
 }
 
@@ -436,10 +448,10 @@ pub fn compute_toolbox_split_geometry(
     area_w: f32,
     scroll_top: f32,
     body_bottom: f32,
-    has_active_config_tools: bool,
+    config_tools: usize,
 ) -> ToolboxSplitGeometry {
     let body_h = (body_bottom - scroll_top).max(1.0);
-    if !has_active_config_tools {
+    if config_tools == 0 {
         return ToolboxSplitGeometry {
             top_clip: LogicalRect::new(area_x, scroll_top, area_w, body_h),
             split_y: None,
@@ -455,13 +467,13 @@ pub fn compute_toolbox_split_geometry(
     let bot_hdr = LogicalRect::new(area_x + 1.0, split_y + 1.0, (area_w - 1.0).max(1.0), 26.0);
     let bot_tab_y = split_y + 27.0;
     let bot_tab = LogicalRect::new(area_x, bot_tab_y, area_w, 34.0);
-    let bot_content_top = bot_tab_y + 34.0;
+    let bot_content_top = if config_tools > 1 { bot_tab_y + bot_tab.h } else { bot_tab_y };
     let bot_content_h = (body_bottom - bot_content_top).max(1.0);
     ToolboxSplitGeometry {
         top_clip: LogicalRect::new(area_x, scroll_top, area_w, (split_y - scroll_top).max(1.0)),
         split_y: Some(split_y),
         bot_header: Some(bot_hdr),
-        bot_tab_strip: Some(bot_tab),
+        bot_tab_strip: (config_tools > 1).then_some(bot_tab),
         bot_clip: Some(LogicalRect::new(area_x, bot_content_top, area_w, bot_content_h)),
     }
 }
@@ -3733,12 +3745,18 @@ pub fn paint_drawer(
             if data.dev_dual_view_active {
                 active_config_tools.push(DevToolId::DualView);
             }
+            if data.dev_mobile_sim_active {
+                active_config_tools.push(DevToolId::MobileSimulator);
+            }
+            if data.dev_diagnostics_open {
+                active_config_tools.push(DevToolId::WebDiagnostics);
+            }
             let geom = compute_toolbox_split_geometry(
                 area.x,
                 area.w,
                 scroll_top,
                 body_bottom,
-                !active_config_tools.is_empty(),
+                active_config_tools.len(),
             );
             out_split_y = geom.split_y;
 
@@ -3786,7 +3804,8 @@ pub fn paint_drawer(
                     let is_active = match tool.id {
                         DevToolId::DualView => data.dev_dual_view_active,
                         DevToolId::MobileSimulator => data.dev_mobile_sim_active,
-                        DevToolId::DevTools | DevToolId::WebDiagnostics => false,
+                        DevToolId::WebDiagnostics => data.dev_diagnostics_open,
+                        DevToolId::DevTools => false,
                     };
                     if tr.y + tr.h >= top_clip.y && tr.y <= top_clip_bottom {
                         let hovered = top_hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
@@ -3866,8 +3885,8 @@ pub fn paint_drawer(
                 rt.PopAxisAlignedClip();
             }
 
-            if let (Some(split_y), Some(bot_hdr), Some(bot_tab_r), Some(bot_clip)) =
-                (geom.split_y, geom.bot_header, geom.bot_tab_strip, geom.bot_clip)
+            if let (Some(split_y), Some(bot_hdr), Some(bot_clip)) =
+                (geom.split_y, geom.bot_header, geom.bot_clip)
             {
                 top_max_scroll_override = Some(top_max);
                 unscroll_h = 0.0;
@@ -3877,7 +3896,7 @@ pub fn paint_drawer(
                 draw_text(
                     rt,
                     &f.ui_12_bold,
-                    "Konfigurasi Space",
+                    data.prefs.language.text("Konfigurasi Space", "Tool Configuration"),
                     LogicalRect::new(bot_hdr.x + 12.0, bot_hdr.y, bot_hdr.w - 24.0, bot_hdr.h),
                     pal.text_muted,
                     TextAlign::Left,
@@ -3892,68 +3911,71 @@ pub fn paint_drawer(
                     pal.border,
                 );
 
-                // Horizontal configuration tabs matching Unduhan subtab style
-                let tab_rects = compute_subtab_rects_dyn(
-                    bot_tab_r.x,
-                    bot_tab_r.w,
-                    bot_tab_r.y,
-                    bot_tab_r.h,
-                    active_config_tools.len(),
-                );
-                fill_rect(
-                    rt,
-                    LogicalRect::new(bot_tab_r.x + 1.0, bot_tab_r.y, (bot_tab_r.w - 1.0).max(1.0), bot_tab_r.h),
-                    pal.surface_bg,
-                );
-                let tab_hover = hover.filter(|&(_, hy)| hy >= bot_tab_r.y && hy <= bot_tab_r.y + bot_tab_r.h);
                 let selected_tool = if active_config_tools.contains(&data.dev_active_config_tab) {
                     data.dev_active_config_tab
                 } else {
                     active_config_tools[0]
                 };
-                let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-                    a: 0.35,
-                    ..pal.text_muted
-                };
-                for (idx, (tid, tr)) in active_config_tools.iter().zip(tab_rects.iter()).enumerate() {
-                    let active = *tid == selected_tool;
-                    let hovered = tab_hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
-                    if active {
-                        fill_rect(rt, *tr, pal.panel_bg);
-                        fill_rect(rt, LogicalRect::new(tr.x, bot_tab_r.y, tr.w, 2.5), pal.accent);
-                        if idx > 0 {
-                            draw_line(rt, tr.x + 0.5, bot_tab_r.y, tr.x + 0.5, bot_tab_r.y + bot_tab_r.h, 1.0, pal.border);
-                        }
-                        if idx + 1 < tab_rects.len() {
-                            draw_line(rt, tr.x + tr.w - 0.5, bot_tab_r.y, tr.x + tr.w - 0.5, bot_tab_r.y + bot_tab_r.h, 1.0, pal.border);
-                        }
-                    } else {
-                        if hovered {
-                            fill_rect(rt, LogicalRect::new(tr.x, bot_tab_r.y, tr.w, bot_tab_r.h - 1.0), pal.hover_overlay);
-                        }
-                        draw_line(rt, tr.x, bot_tab_r.y + bot_tab_r.h - 0.5, tr.x + tr.w, bot_tab_r.y + bot_tab_r.h - 0.5, 1.0, pal.border);
-                        if idx + 1 < tab_rects.len() && active_config_tools[idx + 1] != selected_tool {
-                            draw_line(rt, tr.x + tr.w - 0.5, bot_tab_r.y + 8.0, tr.x + tr.w - 0.5, bot_tab_r.y + bot_tab_r.h - 8.0, 1.0, sep_col);
-                        }
-                    }
-                    let lbl = match tid {
-                        DevToolId::DualView => "Dual-View",
-                        DevToolId::MobileSimulator => "Mobile Sim",
-                        DevToolId::DevTools => "DevTools",
-                        DevToolId::WebDiagnostics => "Web Diagnostics",
-                    };
-                    draw_text(
-                        rt,
-                        if active { &f.ui_12_bold } else { &f.ui_12 },
-                        lbl,
-                        *tr,
-                        if active { pal.text_main } else { pal.text_muted },
-                        TextAlign::Center,
+                if let Some(bot_tab_r) = geom.bot_tab_strip {
+                    // Horizontal configuration tabs matching Unduhan subtab style
+                    let tab_rects = compute_subtab_rects_dyn(
+                        bot_tab_r.x,
+                        bot_tab_r.w,
+                        bot_tab_r.y,
+                        bot_tab_r.h,
+                        active_config_tools.len(),
                     );
-                    hits.push(DrawerHit {
-                        rect: *tr,
-                        action: DrawerAction::DevSelectConfigTab(*tid),
-                    });
+                    fill_rect(
+                        rt,
+                        LogicalRect::new(bot_tab_r.x + 1.0, bot_tab_r.y, (bot_tab_r.w - 1.0).max(1.0), bot_tab_r.h),
+                        pal.surface_bg,
+                    );
+                    let tab_hover = hover.filter(|&(_, hy)| hy >= bot_tab_r.y && hy <= bot_tab_r.y + bot_tab_r.h);
+                    let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                        a: 0.35,
+                        ..pal.text_muted
+                    };
+                    for (idx, (tid, tr)) in active_config_tools.iter().zip(tab_rects.iter()).enumerate() {
+                        let active = *tid == selected_tool;
+                        let hovered = tab_hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
+                        if active {
+                            fill_rect(rt, *tr, pal.panel_bg);
+                            fill_rect(rt, LogicalRect::new(tr.x, bot_tab_r.y, tr.w, 2.5), pal.accent);
+                            if idx > 0 {
+                                draw_line(rt, tr.x + 0.5, bot_tab_r.y, tr.x + 0.5, bot_tab_r.y + bot_tab_r.h, 1.0, pal.border);
+                            }
+                            if idx + 1 < tab_rects.len() {
+                                draw_line(rt, tr.x + tr.w - 0.5, bot_tab_r.y, tr.x + tr.w - 0.5, bot_tab_r.y + bot_tab_r.h, 1.0, pal.border);
+                            }
+                        } else {
+                            if hovered {
+                                fill_rect(rt, LogicalRect::new(tr.x, bot_tab_r.y, tr.w, bot_tab_r.h - 1.0), pal.hover_overlay);
+                            }
+                            draw_line(rt, tr.x, bot_tab_r.y + bot_tab_r.h - 0.5, tr.x + tr.w, bot_tab_r.y + bot_tab_r.h - 0.5, 1.0, pal.border);
+                            if idx + 1 < tab_rects.len() && active_config_tools[idx + 1] != selected_tool {
+                                draw_line(rt, tr.x + tr.w - 0.5, bot_tab_r.y + 8.0, tr.x + tr.w - 0.5, bot_tab_r.y + bot_tab_r.h - 8.0, 1.0, sep_col);
+                            }
+                        }
+                        let lbl = match tid {
+                            DevToolId::DualView => "Dual-View",
+                            DevToolId::MobileSimulator => "Mobile Sim",
+                            DevToolId::DevTools => "DevTools",
+                            DevToolId::WebDiagnostics => "Web Diagnostics",
+                        };
+                        draw_text(
+                            rt,
+                            if active { &f.ui_12_bold } else { &f.ui_12 },
+                            lbl,
+                            *tr,
+                            if active { pal.text_main } else { pal.text_muted },
+                            TextAlign::Center,
+                        );
+                        hits.push(DrawerHit {
+                            rect: *tr,
+                            action: DrawerAction::DevSelectConfigTab(*tid),
+                        });
+                    }
+
                 }
 
                 // Bottom pane clipped scrollable config body
@@ -4090,6 +4112,80 @@ pub fn paint_drawer(
                         );
                     }
                     bot_unscroll += act_h;
+                } else if selected_tool == DevToolId::WebDiagnostics {
+                    let lang = &data.prefs.language;
+                    let (preset, scope) = data.dev_simulation;
+                    let mut rows = vec![SettingGroupRow {
+                        label: lang.text("Jaringan", "Network"),
+                        tooltip_key: "diagnostics_network",
+                        tooltip: lang.text(
+                            "Offline mengizinkan cache dan service worker. Offline Ketat melewati keduanya.",
+                            "Offline permits cache and service worker responses. Strict Offline bypasses both.",
+                        ).into(),
+                        value: diagnostics::preset_label(preset, lang).into(),
+                        badge_color: None,
+                        dropdown: DropdownKind::DiagnosticsPreset,
+                    }];
+                    if data.dev_dual_view_active {
+                        rows.push(SettingGroupRow {
+                            label: lang.text("Panel", "Pane"),
+                            tooltip_key: "diagnostics_scope",
+                            tooltip: lang.text("Pilih panel Dual-View yang diuji.", "Choose which Dual-View panes to test.").into(),
+                            value: diagnostics::scope_label(scope, lang).into(),
+                            badge_color: None,
+                            dropdown: DropdownKind::DiagnosticsScope,
+                        });
+                    }
+                    let height = draw_setting_group_card(rt, f, pal, x, by, card_w,
+                        lang.text("Simulasi Jaringan", "Network Simulation"), None, rows,
+                        bot_clip.y, bot_clip_bottom, bot_hover, &mut hits, &mut tooltips);
+                    by += height + 8.0;
+                    bot_unscroll += height + 8.0;
+                    let status = if data.dev_simulation_pending {
+                        lang.text("Menerapkan simulasi…", "Applying simulation…")
+                    } else if data.dev_simulation_failed {
+                        lang.text("Simulasi gagal. Pilih ulang preset atau Normal.", "Simulation failed. Select a preset or Normal to retry.")
+                    } else {
+                        match preset {
+                            NetworkPreset::Offline => lang.text("Cache situs dapat melayani halaman.", "Site cache can still serve pages."),
+                            NetworkPreset::StrictOffline => lang.text("Cache dan service worker dilewati.", "Cache and service workers are bypassed."),
+                            _ => lang.text("Preset siap. Muat ulang untuk menguji.", "Preset ready. Reload to test."),
+                        }
+                    };
+                    let status_rect = LogicalRect::new(x + 6.0, by, card_w - 12.0, 40.0);
+                    draw_text(rt, &f.ui_12_wrap, status, status_rect, pal.text_muted, TextAlign::Left);
+                    by += 44.0;
+                    bot_unscroll += 44.0;
+
+                    let half = (card_w - 8.0) * 0.5;
+                    let sample = LogicalRect::new(x, by, half, 32.0);
+                    let close = LogicalRect::new(x + half + 8.0, by, half, 32.0);
+                    draw_btn(rt, f, pal, sample, lang.text("Ukur Ulang", "Measure Again"), false, false, bot_hover);
+                    draw_btn(rt, f, pal, close, lang.text("Matikan", "Turn Off"), false, false, bot_hover);
+                    push_clipped_hit(&mut hits, sample, DrawerAction::DiagnosticsSample, bot_clip.y, bot_clip_bottom);
+                    push_clipped_hit(&mut hits, close, DrawerAction::DiagnosticsClose, bot_clip.y, bot_clip_bottom);
+                    by += 38.0;
+                    bot_unscroll += 38.0;
+                    let metrics = if data.dev_timing_pending {
+                        lang.text("Mengukur…", "Measuring…").to_owned()
+                    } else if let Some(timing) = &data.dev_timing {
+                        timing.display(lang)
+                    } else {
+                        lang.text("Buka halaman HTTP(S) lalu pilih Ukur Ulang.", "Open an HTTP(S) page and choose Measure Again.").to_owned()
+                    };
+                    for line in metrics.lines() {
+                        let height = if line.chars().count() > 45 { 48.0 } else { 22.0 };
+                        draw_text(rt, &f.ui_12_wrap, line, LogicalRect::new(x + 6.0, by, card_w - 12.0, height),
+                            pal.text_main, TextAlign::Left);
+                        by += height;
+                        bot_unscroll += height;
+                    }
+                } else if selected_tool == DevToolId::MobileSimulator {
+                    let lang = &data.prefs.language;
+                    let button = LogicalRect::new(x, by, card_w, 32.0);
+                    draw_btn(rt, f, pal, button, lang.text("Setelan Mobile", "Mobile Settings"), false, false, bot_hover);
+                    push_clipped_hit(&mut hits, button, DrawerAction::DevMobileSettings, bot_clip.y, bot_clip_bottom);
+                    bot_unscroll += 32.0;
                 }
 
                 bottom_max_scroll = (bot_unscroll - bot_clip.h).max(0.0);
@@ -4378,13 +4474,17 @@ mod tests {
 
     #[test]
     fn computes_toolbox_full_and_split_vertical_geometry_within_bounds() {
-        let full = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, false);
+        let full = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, 0);
         assert_eq!(full.split_y, None);
         assert!(full.bot_clip.is_none());
         assert_eq!(full.top_clip.y, 94.0);
         assert_eq!(full.top_clip.h, 626.0);
 
-        let split = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, true);
+        let panel = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, 1);
+        assert!(panel.bot_tab_strip.is_none());
+        assert!(panel.bot_clip.is_some());
+
+        let split = super::compute_toolbox_split_geometry(0.0, 390.0, 94.0, 720.0, 2);
         let sy = split.split_y.expect("split divider expected");
         let hdr = split.bot_header.expect("bottom header expected");
         let tabs = split.bot_tab_strip.expect("bottom tab strip expected");
