@@ -41,6 +41,7 @@ impl Surface {
         window: &Window,
         profile: Option<&str>,
         data: &Path,
+        on_download: Option<super::downloads::Completion>,
         configure: impl for<'a> FnOnce(WebViewBuilder<'a>) -> WebViewBuilder<'a>,
     ) -> wry::Result<WebView> {
         #[cfg(target_os = "linux")]
@@ -48,15 +49,23 @@ impl Surface {
             use roletab_core::profile::profile_data_dir;
             use wry::WebViewBuilderExtUnix;
             let _ = window;
-            let builder = if let Some(profile) = profile {
-                let context = self.contexts.entry(profile.into()).or_insert_with(|| {
-                    wry::WebContext::new(Some(profile_data_dir(&data.join("profiles"), profile)))
-                });
-                WebViewBuilder::new_with_web_context(context)
+            if let Some(profile) = profile {
+                if let Some(context) = self.contexts.get_mut(profile) {
+                    return configure(WebViewBuilder::new_with_web_context(context))
+                        .build_gtk(&self.container);
+                }
+                let mut context =
+                    wry::WebContext::new(Some(profile_data_dir(&data.join("profiles"), profile)));
+                let view = configure(WebViewBuilder::new_with_web_context(&mut context))
+                    .build_gtk(&self.container)?;
+                attach_downloads(&view, on_download)?;
+                self.contexts.insert(profile.into(), context);
+                Ok(view)
             } else {
-                WebViewBuilder::new()
-            };
-            configure(builder).build_gtk(&self.container)
+                let view = configure(WebViewBuilder::new()).build_gtk(&self.container)?;
+                attach_downloads(&view, on_download)?;
+                Ok(view)
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -68,9 +77,30 @@ impl Surface {
                     .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
                 builder = builder.with_data_store_identifier(*id.as_bytes());
             }
+            if let Some(on_download) = on_download {
+                builder = super::downloads::attach_macos(builder, on_download);
+            }
             configure(builder).build_as_child(window)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn attach_downloads(
+    view: &WebView,
+    on_download: Option<super::downloads::Completion>,
+) -> wry::Result<()> {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+
+    if let Some(on_download) = on_download {
+        let context = view
+            .webview()
+            .context()
+            .ok_or_else(|| std::io::Error::other("Missing WebKit download context"))?;
+        super::downloads::attach_linux(&context, on_download);
+    }
+    Ok(())
 }
 
 pub fn navigate(view: &WebView, command: Command) {

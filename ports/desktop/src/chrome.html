@@ -49,6 +49,8 @@
   .item { width: 100%; text-align: left; margin: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status { overflow-wrap: anywhere; }
   #tool-configuration { margin: 0 0 16px; }
+  #tool-configuration .row { flex-wrap: wrap; }
+  #viewport { min-width: 0; max-width: 100%; }
   #load-timing { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: pre-line; }
   p, .meta { color: var(--muted); }
 </style>
@@ -77,7 +79,10 @@
     <p id="status" role="status" hidden></p>
     <section id="tool-configuration" aria-labelledby="tool-title">
       <h2 id="tool-title"></h2>
-      <div class="row"><button id="devtools" type="button">DevTools</button><button id="viewport" type="button"></button></div>
+      <div class="row">
+        <button id="devtools" type="button">DevTools</button>
+        <label><span id="viewport-label"></span><select id="viewport"></select></label>
+      </div>
       <div class="row"><button id="measure" type="button"></button></div>
       <output id="load-timing" role="status"></output>
     </section>
@@ -121,7 +126,8 @@
       "start-hint": "Masukkan alamat atau cari dari bilah di atas.", "preferences-title": "Pengaturan",
       "language-label": "Bahasa", "provider-label": "Mesin pencari", "restore-label": "Pulihkan sesi",
       "profiles-title": "Profil", "profile-name": "Nama profil baru", "profile-add": "Buat profil",
-      "bookmarks-title": "Bookmark", "history-title": "Riwayat profil", viewport: "Viewport 390 px",
+      "bookmarks-title": "Bookmark", "history-title": "Riwayat profil",
+      "viewport-label": "Lebar viewport", viewportDefault: "Lebar jendela",
     },
     en: {
       "tool-title": "Tool Configuration", measure: "Measure Navigation", measuring: "Measuring…",
@@ -132,7 +138,8 @@
       "start-hint": "Enter an address or search from the bar above.", "preferences-title": "Settings",
       "language-label": "Language", "provider-label": "Search engine", "restore-label": "Restore session",
       "profiles-title": "Profiles", "profile-name": "New profile name", "profile-add": "Create profile",
-      "bookmarks-title": "Bookmarks", "history-title": "Profile history", viewport: "390 px viewport",
+      "bookmarks-title": "Bookmarks", "history-title": "Profile history",
+      "viewport-label": "Viewport width", viewportDefault: "Window width",
     },
   };
   let state = {};
@@ -156,7 +163,7 @@
     address.placeholder = t.address;
     byId("profile-name").placeholder = t["profile-name"];
     for (const id of ["tabs", "role", "new", "temporary", "back", "forward", "reload", "address", "bookmark", "library", "profile-name", "profile-add"]) label(byId(id), t[id]);
-    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport", "tool-title", "measure"]) byId(id).textContent = t[id];
+    for (const id of ["start-hint", "preferences-title", "language-label", "provider-label", "restore-label", "profiles-title", "bookmarks-title", "history-title", "viewport-label", "tool-title", "measure"]) byId(id).textContent = t[id];
     const tabsState = JSON.stringify([state.selected, state.language, state.tabs]);
     if (tabsKey !== tabsState) {
       tabsKey = tabsState;
@@ -196,7 +203,13 @@
     byId("bookmark").disabled = !active.url || !active.profile;
     byId("bookmark").setAttribute("aria-pressed", state.bookmarked);
     byId("library").setAttribute("aria-expanded", state.library);
-    byId("viewport").setAttribute("aria-pressed", state.narrow);
+    const viewport = byId("viewport");
+    if (state.library && (!previous.library || previous.language !== state.language)) {
+      viewport.replaceChildren(new Option(t.viewportDefault, ""), ...state.viewportPresets.map(device =>
+        new Option(`${device.label} (${device.width} px)`, device.id)));
+    }
+    if (state.library) viewport.value = state.viewport || "";
+    viewport.disabled = state.initial;
     byId("devtools").disabled = state.initial;
     byId("measure").disabled = !state.canMeasure || state.measuring;
     const timing = state.measuring ? t.measuring : state.timing || t.timingUnavailable;
@@ -219,7 +232,8 @@
     event.preventDefault();
     send("create_profile", {name:byId("profile-name").value});
   };
-  for (const action of ["back", "forward", "reload", "bookmark", "viewport"]) byId(action).onclick = () => send(action);
+  for (const action of ["back", "forward", "reload", "bookmark"]) byId(action).onclick = () => send(action);
+  byId("viewport").onchange = event => send("viewport", {tab: state.selected, preset: event.target.value || null});
   byId("measure").onclick = () => send("measure_navigation");
   byId("new").onclick = () => send("new", {profile: roles.value});
   byId("temporary").onclick = () => send("new", {profile: null});

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,11 +16,17 @@ class Page(BaseHTTPRequestHandler):
     navigation_timing = False
 
     def do_GET(self):
-        if self.path == "/":
+        attachment = self.path == "/browserin-smoke.txt"
+        if attachment:
+            content = b"Browserin download fixture\n"
+        elif self.path in {"/", "/?download=1"}:
             content = b"""<!doctype html><title>Browserin package smoke</title>
                 <script>
                 const timing = performance.getEntriesByType('navigation')[0];
-                fetch('/report?ipc=' + typeof window.ipc + '&timing=' + Boolean(timing));
+                fetch('/report?ipc=' + typeof window.ipc + '&timing=' + Boolean(timing))
+                    .then(() => {
+                        if (location.search === '?download=1') location.href = '/browserin-smoke.txt';
+                    });
                 </script>"""
         else:
             content = b"ok"
@@ -28,7 +35,11 @@ class Page(BaseHTTPRequestHandler):
                 Page.navigation_timing = self.path.endswith("&timing=true")
                 Page.report.set()
         self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        if attachment:
+            self.send_header("Content-Disposition", 'attachment; filename="browserin-smoke.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+        else:
+            self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
@@ -88,10 +99,20 @@ def main():
     ):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         environment = {**os.environ, "XDG_DATA_HOME": data}
+        site = f"http://127.0.0.1:{server.server_port}/"
         if os.name == "nt":
             environment.update(APPDATA=str(Path(data) / "roaming"), LOCALAPPDATA=str(Path(data) / "local"))
+        else:
+            home = Path(data) / "home"
+            config = Path(data) / "config"
+            download = home / "Downloads"
+            download.mkdir(parents=True)
+            config.mkdir()
+            (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n', encoding="utf-8")
+            environment.update(HOME=str(home), XDG_CONFIG_HOME=str(config))
+            site += "?download=1"
         with subprocess.Popen(
-            [binary, f"http://127.0.0.1:{server.server_port}/"],
+            [binary, site],
             env=environment,
         ) as app:
             try:
@@ -102,6 +123,22 @@ def main():
                 if not Page.navigation_timing:
                     raise RuntimeError("The site WebView did not expose navigation timing")
                 print("Installed Browserin exposed navigation timing in the site WebView without a host bridge", flush=True)
+                if os.name != "nt":
+                    deadline = time.monotonic() + 30
+                    pattern = "browserin-smoke.txt" if sys.platform == "linux" else "*/browserin-smoke.txt"
+                    expected = b"Browserin download fixture\n"
+                    while True:
+                        files = list(download.glob(pattern))
+                        if len(files) == 1 and files[0].read_bytes() == expected:
+                            break
+                        if time.monotonic() >= deadline or app.poll() is not None:
+                            observed = sorted(str(path.relative_to(download)) for path in download.rglob("*"))
+                            raise RuntimeError(
+                                f"Browserin did not publish the native download; "
+                                f"exit status {app.poll()}, download directory entries: {observed}"
+                            )
+                        time.sleep(0.1)
+                    print("Installed Browserin published the complete native download", flush=True)
             finally:
                 stop(app)
                 server.shutdown()

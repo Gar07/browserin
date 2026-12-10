@@ -30,7 +30,7 @@ Choose **Offline** to test a disconnected network while site caches and service 
 
 Native downloads and other tabs keep their own network conditions. Returning to Casual mode resets Browserin's simulations across windows.
 
-On Linux and macOS, Tool Configuration in the library offers Web Inspector, a 390 px viewport, and **Measure Navigation** for the current tab. Select a profile next to the new-tab button to open a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
+On Linux and macOS, Tool Configuration in the library offers Web Inspector, **Measure Navigation**, and a **Viewport width** dropdown. Choose a device width or **Window width**, then close the library to see the site. The selection follows the current tab until it closes. The viewport fits within the available window width. Select a profile next to the new-tab button for a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
 
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 

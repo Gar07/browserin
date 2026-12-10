@@ -44,7 +44,7 @@ Section: web
 Priority: optional
 Architecture: amd64
 Maintainer: Browserin contributors <https://github.com/insansimple/browserin>
-Depends: libgtk-3-0t64, libwebkit2gtk-4.1-0
+Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
 Homepage: $website
 Description: Browserin multi-profile web browser
  Browserin uses the system WebKitGTK runtime for isolated regular and ephemeral tabs.

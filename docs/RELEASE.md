@@ -25,13 +25,14 @@ Use stable Rust. On Ubuntu 24.04, install `libgtk-3-dev libwebkit2gtk-4.1-dev li
 
 ```sh
 cargo test --locked -p roletab_core -p browserin-webkit
+cargo clippy --locked -p browserin-webkit --all-targets
 cargo build --release --locked -p browserin-webkit
 bash packaging/unix/package.sh 1.1.0-rc.1
 ```
 
 The fork workflow builds with `browserin-webkit/gar07-preview` and passes the `preview` channel to `package.sh`. It installs as `browserin-preview` on Linux or `Browserin Preview.app` on macOS and uses the separate `com.gar07.browserin.preview` data directory. The default build and package command select the official identity.
 
-The package job installs and removes the Debian package on Ubuntu and mounts and copies the app out of the disk image on macOS. Both installed apps run a same-origin HTTP fixture that verifies the system WebView can execute site JavaScript and that site WebViews have no host IPC object. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart on both OSes.
+The package job installs and removes the same Debian artifact on Ubuntu 24.04 and 22.04. On macOS it mounts the disk image and copies out the app. The installed apps run an HTTP fixture that verifies site JavaScript, downloading an attachment, and absence of the host bridge inside site WebViews. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart.
 
 The macOS app uses an ad-hoc signature. Public prerelease notes must identify the Gatekeeper implications and the tested hardware. Developer ID signing and notarization require the publisher's Apple identity.
 
@@ -43,7 +44,9 @@ The macOS app uses an ad-hoc signature. Public prerelease notes must identify th
 4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
 5. Collect all three platform artifacts from one successful packaging run. Verify their digests and notices, write a single SHA-256 manifest, and attach the five packages and manifest to a GitHub draft. Confirm the tag points at the same commit the workflow tested. Publish the candidate as a prerelease and retain the last good release.
 
-For developer tools, use a local HTTP page with a known delayed response. Verify TTFB and load samples, the absence of transport timing for cached phases, and the display of unavailable data for a blank tab. Apply 3G and measure a reload, then test offline failures against an uncached URL. Check that another tab and the Dual-View companion can still load the fixture. Reset to Normal and repeat the request. Repeat with two windows, leaving Developer mode from the window that did not apply the simulation. Confirm that keyboard navigation opens the dialog, the radio options are read aloud, and inactive tabs or stale navigation results do not change the selected tab.
+For Windows Developer QA, use a local HTTP fixture with a known response delay, a cacheable document, and a service worker that can serve another document. Record navigation timing and server request counts. Verify 3G latency, Offline behavior with an uncached URL and a primed service worker, and Strict Offline against the cached document and the worker. After selecting Normal, confirm the fixture and its worker still work. Exercise Desktop, Mobile, and Both in Dual-View, including a newly created pane. Repeat the reset by leaving Developer mode from another window.
+
+Open Web Diagnostics with the Toolbox card and with `Ctrl+Shift+Y`. Both paths should focus Tool Configuration. Check keyboard focus, dropdown labels with Narrator, configuration tabs when two tools are active, and readability in a narrow or high-contrast window. Switch browser tabs and navigate during measurement to confirm late samples stay out of the current panel.
 
 Run the WebView2 runtime smoke test on a Windows desktop with WebView2 installed. It opens two WebViews with the same temporary profile and uses a local server to verify a real sample, added latency, offline isolation, and reset.
 
