@@ -44,6 +44,14 @@ The macOS app uses an ad-hoc signature. Public prerelease notes must identify th
 4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
 5. Collect all three platform artifacts from one successful packaging run. Verify their digests and notices, write a single SHA-256 manifest, and attach the five packages and manifest to a GitHub draft. Confirm the tag points at the same commit the workflow tested. Publish the candidate as a prerelease and retain the last good release.
 
+On a Windows desktop with Python 3.10+ and `psutil` installed, compare two extracted executables. Use `--preview` when both builds use the Gar07 identity.
+
+```powershell
+python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5 --preview
+```
+
+The benchmark alternates build order and uses a fresh data directory and the same loopback site for each run. It records startup until the enabled omnibox shows the restored address, first and warm tab switches until the displayed address changes, private resident memory for the browser and its process tree with two tabs, and the raw EXE size. The summary includes the OS build and the observed WebView2 runtime. Record one-tab, ten-tab, and post-sleep memory separately.
+
 For Windows Developer QA, use a local HTTP fixture with a known response delay, a cacheable document, and a service worker that can serve another document. Record navigation timing and server request counts. Verify 3G latency, Offline behavior with an uncached URL and a primed service worker, and Strict Offline against the cached document and the worker. After selecting Normal, confirm the fixture and its worker still work. Exercise Desktop, Mobile, and Both in Dual-View, including a newly created pane. Repeat the reset by leaving Developer mode from another window.
 
 Open Web Diagnostics with the Toolbox card and with `Ctrl+Shift+Y`. Both paths should focus Tool Configuration. Check keyboard focus, dropdown labels with Narrator, configuration tabs when two tools are active, and readability in a narrow or high-contrast window. Switch browser tabs and navigate during measurement to confirm late samples stay out of the current panel.

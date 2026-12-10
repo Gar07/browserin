@@ -32,6 +32,10 @@ class Fixture(BaseHTTPRequestHandler):
             body = self.probe(role, phase)
         elif url.path == "/popup":
             body = self.popup(role, phase)
+        elif url.path == "/companion":
+            body = self.script(role, phase, """
+report("companion").then(() => { document.title = "Browserin companion complete"; });
+""")
         else:
             self.send_error(404)
             return
@@ -93,9 +97,11 @@ def verify(phase):
         expected_before = (role, f"isolation={role}") if persisted else ("", "")
         actual_before = REPORTS.get((phase, role, "before"))
         actual_popup = REPORTS.get((phase, role, "popup"))
-        print(f"{phase} {role} before={actual_before!r} popup={actual_popup!r}")
+        actual_companion = REPORTS.get((phase, role, "companion"))
+        print(f"{phase} {role} before={actual_before!r} popup={actual_popup!r} companion={actual_companion!r}")
         assert actual_before == expected_before, f"storage mismatch for {phase}/{role}"
         assert actual_popup == (role, f"isolation={role}"), f"popup lost {role} storage"
+        assert actual_companion == (role, f"isolation={role}"), f"companion lost {role} storage"
 
 
 def main():
@@ -109,7 +115,7 @@ def main():
         stores = [str(uuid.uuid4()), str(uuid.uuid4())]
         try:
             for phase in ("seed", "reopen"):
-                subprocess.run([exe, origin, phase, data, *stores], check=True, timeout=50)
+                subprocess.run([exe, origin, phase, data, *stores], check=True, timeout=65)
                 verify(phase)
         except (subprocess.SubprocessError, AssertionError):
             print(f"Observed WebKit reports: {REPORTS!r}", file=sys.stderr)

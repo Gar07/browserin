@@ -83,6 +83,33 @@ impl Surface {
             configure(builder).build_as_child(window)
         }
     }
+
+    pub fn build_companion<'a>(
+        &'a self,
+        window: &'a Window,
+        primary: &WebView,
+        builder: WebViewBuilder<'a>,
+        on_download: super::downloads::Completion,
+    ) -> wry::Result<WebView> {
+        #[cfg(target_os = "linux")]
+        {
+            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+            let _ = (window, on_download);
+            // The primary view already registered the handler on this context.
+            builder
+                .with_related_view(primary.webview())
+                .build_gtk(&self.container)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use wry::{WebViewBuilderExtMacos, WebViewExtMacOS};
+            // The primary is a site view. Its configuration carries the tab's data store.
+            let configuration = unsafe { primary.webview().configuration() };
+            super::downloads::attach_macos(builder, on_download)
+                .with_webview_configuration(configuration)
+                .build_as_child(window)
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -103,7 +130,34 @@ fn attach_downloads(
     Ok(())
 }
 
-pub fn navigate(view: &WebView, command: Command) {
+pub fn set_user_agent(view: &WebView, user_agent: Option<&str>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        use wry::WebViewExtUnix;
+
+        let Some(settings) = view.webview().settings() else {
+            return false;
+        };
+        settings.set_user_agent(user_agent);
+        user_agent.is_none_or(|expected| settings.user_agent().as_deref() == Some(expected))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::NSString;
+        use wry::WebViewExtMacOS;
+
+        let user_agent = user_agent.map(NSString::from_str);
+        let view = view.webview();
+        // Tao calls this adapter on the same UI thread that owns the WKWebView.
+        unsafe {
+            view.setCustomUserAgent(user_agent.as_deref());
+            view.customUserAgent().as_deref() == user_agent.as_deref()
+        }
+    }
+}
+
+pub fn navigate(view: &WebView, command: &Command) {
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::WebViewExt;

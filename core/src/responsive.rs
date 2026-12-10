@@ -42,6 +42,14 @@ impl MobilePreset {
     }
 }
 
+/// Shares a native content area between the desktop and mobile WebViews.
+pub fn compact_split_widths(available: u32, preset: MobilePreset) -> (u32, u32, u32) {
+    let divider = (SPLIT_DIVIDER_WIDTH_DIP as u32).min(available.saturating_sub(2));
+    let content = available - divider;
+    let mobile = (preset.width_dip() as u32).min(content / 2);
+    (content - mobile, divider, mobile)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DesktopTargetPreset {
@@ -690,6 +698,13 @@ if (typeof el.click === 'function') {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_split_keeps_both_views_inside_the_window() {
+        assert_eq!(compact_split_widths(1120, MobilePreset::Phone390), (724, 6, 390));
+        assert_eq!(compact_split_widths(440, MobilePreset::Phone430), (217, 6, 217));
+        assert_eq!(compact_split_widths(1, MobilePreset::Phone360), (1, 0, 0));
+    }
 
     #[test]
     fn computes_split_layout_with_proportional_desktop_zoom_and_mobile_scale() {
