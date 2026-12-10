@@ -40,6 +40,20 @@ pub enum DrawerTab {
     DeveloperToolbox,
 }
 
+impl DrawerTab {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Bookmarks => "Bookmark",
+            Self::History => "Riwayat",
+            Self::Profiles => "Kelola Profil",
+            Self::Downloads => "Unduhan",
+            Self::Workspaces => "Workspace",
+            Self::Monitor => "Monitor & Setelan",
+            Self::DeveloperToolbox => "Developer Toolbox",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum BookmarkScopeFilter {
     #[default]
@@ -1110,15 +1124,7 @@ pub fn paint_drawer(
         pal.border,
     );
 
-    let title = match data.active {
-        DrawerTab::Bookmarks => "Bookmark",
-        DrawerTab::History => "Riwayat",
-        DrawerTab::Profiles => "Kelola Profil",
-        DrawerTab::Downloads => "Unduhan",
-        DrawerTab::Workspaces => "Workspace",
-        DrawerTab::Monitor => "Monitor & Setelan",
-        DrawerTab::DeveloperToolbox => "Developer Toolbox",
-    };
+    let title = data.active.title();
     let close_r = LogicalRect::new(area.x + area.w - 38.0, area.y + 7.0, 30.0, 30.0);
     let title_w = if data.active == DrawerTab::Bookmarks {
         let meas_w = measure_text_width(&f.dwrite, &f.ui_11, "Ekspor");
