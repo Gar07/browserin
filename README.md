@@ -6,7 +6,7 @@
 
 **Satu jendela browser, banyak identitas role secara bersamaan tanpa bentrok sesi.**
 
-[English](README.en.md) · [Panduan pengguna](docs/USER_GUIDE.md) · [Dukungan platform](docs/PLATFORMS.md) · [Kontribusi](CONTRIBUTING.md)
+[English](README.en.md) | [Panduan pengguna](docs/id/PENGGUNAAN.md) | [Dukungan platform](docs/id/PLATFORM.md) | [Arsitektur](PROJECTS.md) | [Build dan rilis](docs/id/RILIS.md) | [Kontribusi](CONTRIBUTING.md)
 
 <a href="https://github.com/insansimple/browserin/releases/latest"><img src="https://badgen.net/github/release/insansimple/browserin?icon=github&label=Releases&color=0f766e&scale=1.15" alt="Halaman Releases" /></a>
 &nbsp;
@@ -105,11 +105,15 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ---
 
-## Cara Mulai Cepat
+## Mulai cepat
 
 1. Unduh paket untuk sistem Anda. Di Windows x64, pilih installer per pengguna atau ZIP portable. Di Ubuntu 24.04 x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis Browserin](https://github.com/insansimple/browserin/releases)
 2. Jalankan **Browserin**, buat profil peran pertama Anda (misal `Admin` dan `User`), lalu buka tab berdampingan tanpa bentrok login.
 3. Aktifkan **Mode Developer** di Windows untuk membuka Developer Toolbox dan DevTools. Di Linux dan macOS, buka menu pustaka untuk Web Inspector dan viewport 390 px. [Matriks fitur](docs/PLATFORMS.md)
+
+## Pengembangan proyek
+
+Lihat pembagian tanggung jawab komponen, pemisahan data profil, dan alur fork ke upstream di [PROJECTS.md](PROJECTS.md). Perkembangan fitur dari rancangan pemilik dicatat dalam [roadmap](docs/ROADMAP.md). Siapkan perubahan melalui [panduan kontribusi](CONTRIBUTING.md) dan gunakan [kanal privat](SECURITY.md) untuk melaporkan kerentanan.
 
 ---
 
