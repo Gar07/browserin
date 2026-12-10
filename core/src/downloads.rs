@@ -1971,7 +1971,13 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(70));
         let paused = mgr.pause_segmented(&dl_id);
-        assert!(paused || mgr.list()[0].status == DownloadStatus::Completed);
+        let snapshot = mgr.list();
+        assert!(
+            paused || snapshot[0].status == DownloadStatus::Completed,
+            "{:?}: {:?}",
+            snapshot[0].status,
+            snapshot[0].error
+        );
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while mgr.list()[0].status == DownloadStatus::InProgress && Instant::now() < deadline {
@@ -1987,7 +1993,7 @@ mod tests {
         }
 
         let entries = mgr.list();
-        assert_eq!(entries[0].status, DownloadStatus::Completed);
+        assert_eq!(entries[0].status, DownloadStatus::Completed, "{:?}", entries[0].error);
         assert_eq!(entries[0].file_name, "bundle.bin");
         assert_eq!(entries[0].received_bytes, payload_len as u64);
         assert_eq!(fs::read(&entries[0].path).unwrap(), payload);

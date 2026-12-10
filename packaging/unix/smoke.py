@@ -127,7 +127,11 @@ def main():
                     deadline = time.monotonic() + 30
                     while not (files := list(download.glob("*/browserin-smoke.txt"))):
                         if time.monotonic() >= deadline or app.poll() is not None:
-                            raise RuntimeError("Browserin did not publish the native download")
+                            observed = sorted(str(path.relative_to(download)) for path in download.rglob("*"))
+                            raise RuntimeError(
+                                f"Browserin did not publish the native download; "
+                                f"exit status {app.poll()}, download directory entries: {observed}"
+                            )
                         time.sleep(0.1)
                     if len(files) != 1 or files[0].read_bytes() != b"Browserin download fixture\n":
                         raise RuntimeError("Native download has an unexpected destination or contents")

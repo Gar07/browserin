@@ -19,7 +19,9 @@ struct Transfer {
 impl Transfer {
     fn prepare(url: &str, name: &Path) -> Option<Self> {
         web_url(url)?;
-        let target = dirs::download_dir()?.join(super::APP_NAME);
+        let target = dirs::download_dir()
+            .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))?
+            .join(super::APP_NAME);
         Self::stage(target, name).ok()
     }
 
@@ -83,20 +85,23 @@ pub fn attach_linux(
     context.connect_download_started(move |_, download| {
         let pending = Rc::new(RefCell::new(None::<Transfer>));
         let start = Rc::clone(&pending);
+        let on_start_error = Rc::clone(&on_complete);
         download.connect_decide_destination(move |download, name| {
             let uri = download.request().and_then(|request| request.uri());
             let Some(transfer) = uri.and_then(|uri| Transfer::prepare(&uri, Path::new(name)))
             else {
+                on_start_error(Err("Download destination is unavailable".into()));
                 download.cancel();
                 return true;
             };
-            let Ok(destination) = url::Url::from_file_path(&transfer.stage) else {
+            let Some(destination) = transfer.stage.to_str().map(str::to_owned) else {
                 let _ = transfer.finish(false);
+                on_start_error(Err("Download destination is unavailable".into()));
                 download.cancel();
                 return true;
             };
             *start.borrow_mut() = Some(transfer);
-            download.set_destination(destination.as_str());
+            download.set_destination(&destination);
             true
         });
         let interrupted = Rc::clone(&pending);
