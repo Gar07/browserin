@@ -1,6 +1,6 @@
 use super::*;
 use crate::diagnostics::NetworkPreset;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -34,29 +34,56 @@ fn pump_until<T>(mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 fn navigate(view: &TabWebView, url: &str) -> bool {
-    let (tx, rx) = mpsc::channel();
-    let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-        let mut success = BOOL::default();
+    let current = Rc::new(Cell::new(None));
+    let expected_url = url.to_owned();
+    let pending = Rc::clone(&current);
+    let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| unsafe {
         if let Some(args) = args {
-            unsafe {
-                args.IsSuccess(&mut success)?;
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            if take_pwstr(uri) == expected_url {
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                pending.set(Some(id));
             }
         }
-        let _ = tx.send(success.as_bool());
         Ok(())
     }));
-    let mut token = 0;
+    let (tx, rx) = mpsc::channel();
+    let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| unsafe {
+        if let Some(args) = args {
+            let mut id = 0;
+            args.NavigationId(&mut id)?;
+            if Some(id) == current.get() {
+                let mut success = BOOL::default();
+                let mut error = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                args.IsSuccess(&mut success)?;
+                args.WebErrorStatus(&mut error)?;
+                let _ = tx.send((success.as_bool(), error.0));
+            }
+        }
+        Ok(())
+    }));
+    let mut start_token = 0;
+    let mut finish_token = 0;
     unsafe {
         view.core
-            .add_NavigationCompleted(&handler, &mut token)
+            .add_NavigationStarting(&starting, &mut start_token)
+            .unwrap();
+        view.core
+            .add_NavigationCompleted(&completed, &mut finish_token)
             .unwrap();
     }
     view.navigate(url);
-    let result = pump_until(|| rx.try_recv().ok());
+    let (success, status) = pump_until(|| rx.try_recv().ok());
     unsafe {
-        view.core.remove_NavigationCompleted(token).unwrap();
+        view.core.remove_NavigationStarting(start_token).unwrap();
+        view.core.remove_NavigationCompleted(finish_token).unwrap();
     }
-    result
+    if !success {
+        eprintln!("{url}: WebView2 navigation status {status}");
+    }
+    success
 }
 
 fn script_value(view: &TabWebView, script: &str) -> String {
@@ -86,10 +113,17 @@ fn samples_real_navigation_and_bounds_network_simulation_to_one_webview() {
                 connection
                     .set_read_timeout(Some(Duration::from_millis(500)))
                     .unwrap();
-                let mut request = [0; 2048];
-                if let Ok(len) = connection.read(&mut request) {
-                    let request = String::from_utf8_lossy(&request[..len]);
+                let mut request = String::new();
+                let mut headers = BufReader::new(&mut connection);
+                if headers.read_line(&mut request).is_ok() {
                     let Some(path) = request.split_ascii_whitespace().nth(1) else { continue; };
+                    let mut header = String::new();
+                    loop {
+                        header.clear();
+                        if headers.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                            break;
+                        }
+                    }
                     *fixture_requests.lock().unwrap().entry(path.to_owned()).or_default() += 1;
                     let (mime, cache, content) = match path {
                         "/prime-worker" => ("text/html", "no-store", r#"<script>
