@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::bookmarks::BookmarkManager;
@@ -168,7 +169,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut surface = platform::Surface::new(&window)?;
     let proxy = event_loop.create_proxy();
     let commands = proxy.clone();
-    let chrome = surface.build(&window, None, &data, move |builder| {
+    let chrome = surface.build(&window, None, &data, None, move |builder| {
         builder
             .with_incognito(true)
             .with_url(CHROME_URL)
@@ -350,8 +351,9 @@ impl Browser {
             &self.window,
             tab.page.profile.as_deref(),
             &self.data,
+            Some(Rc::new(on_download)),
             move |builder| {
-                let builder = builder
+                builder
                     .with_visible(false)
                     .with_incognito(ephemeral)
                     .with_devtools(true)
@@ -369,14 +371,9 @@ impl Browser {
                     })
                     .with_on_page_load_handler(move |phase, url| {
                         let _ = load_events.send_event(BrowserEvent::Page(id, url, phase));
-                    });
-                #[cfg(target_os = "macos")]
-                let builder = downloads::attach_macos(builder, on_download);
-                builder
+                    })
             },
         )?;
-        #[cfg(target_os = "linux")]
-        self.platform.attach_downloads(&view, tab.page.profile.as_deref(), on_download)?;
         view.load_url(&url)?;
         tab.view = Some(view);
         Ok(())

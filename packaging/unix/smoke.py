@@ -110,6 +110,8 @@ def main():
             config.mkdir()
             (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n', encoding="utf-8")
             environment.update(HOME=str(home), XDG_CONFIG_HOME=str(config))
+            if sys.platform == "linux":
+                environment["G_MESSAGES_DEBUG"] = "Browserin"
             site += "?download=1"
         with subprocess.Popen(
             [binary, site],

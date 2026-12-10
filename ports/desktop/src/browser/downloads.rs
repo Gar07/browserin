@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use super::web_url;
 
+pub type Completion = Rc<dyn Fn(Result<PathBuf, String>)>;
+
 struct Transfer {
     stage: PathBuf,
     target: PathBuf,
@@ -75,34 +77,44 @@ impl Transfer {
 }
 
 #[cfg(target_os = "linux")]
-pub fn attach_linux(
-    context: &webkit2gtk::WebContext,
-    on_complete: impl Fn(Result<PathBuf, String>) + 'static,
-) {
-    use webkit2gtk::{DownloadExt, URIRequestExt, WebContextExt};
+pub fn attach_linux(context: &webkit2gtk::WebContext, on_complete: Completion) {
+    use webkit2gtk::{DownloadExt, URIRequestExt, URIResponseExt, WebContextExt};
 
-    let on_complete = Rc::new(on_complete);
+    gtk::glib::g_debug!("Browserin", "Registered WebKitGTK download handler");
     context.connect_download_started(move |_, download| {
+        gtk::glib::g_debug!("Browserin", "WebKitGTK announced a download");
         let pending = Rc::new(RefCell::new(None::<Transfer>));
         let start = Rc::clone(&pending);
         let on_start_error = Rc::clone(&on_complete);
-        download.connect_decide_destination(move |download, name| {
+        download.connect_response_notify(move |download| {
+            if start.borrow().is_some() {
+                return;
+            }
+            let Some(response) = download.response() else {
+                return;
+            };
+            gtk::glib::g_debug!("Browserin", "WebKitGTK received a download response");
             let uri = download.request().and_then(|request| request.uri());
-            let Some(transfer) = uri.and_then(|uri| Transfer::prepare(&uri, Path::new(name)))
-            else {
+            let suggested = response.suggested_filename();
+            let Some(transfer) = uri.and_then(|uri| {
+                let name = suggested
+                    .as_deref()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| roletab_core::downloads::infer_filename_from_url(&uri));
+                Transfer::prepare(&uri, Path::new(&name))
+            }) else {
                 on_start_error(Err("Download destination is unavailable".into()));
                 download.cancel();
-                return true;
+                return;
             };
             let Some(destination) = transfer.stage.to_str().map(str::to_owned) else {
                 let _ = transfer.finish(false);
                 on_start_error(Err("Download destination is unavailable".into()));
                 download.cancel();
-                return true;
+                return;
             };
             *start.borrow_mut() = Some(transfer);
             download.set_destination(&destination);
-            true
         });
         let interrupted = Rc::clone(&pending);
         let on_failure = Rc::clone(&on_complete);
@@ -123,7 +135,7 @@ pub fn attach_linux(
 #[cfg(target_os = "macos")]
 pub fn attach_macos(
     builder: wry::WebViewBuilder<'_>,
-    on_complete: impl Fn(Result<PathBuf, String>) + 'static,
+    on_complete: Completion,
 ) -> wry::WebViewBuilder<'_> {
     let pending = Rc::new(RefCell::new(std::collections::HashMap::new()));
     let started = Rc::clone(&pending);
