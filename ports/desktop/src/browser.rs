@@ -22,7 +22,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use url::Url;
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
 
 mod downloads;
 mod platform;
