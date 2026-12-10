@@ -8,18 +8,21 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
 class Page(BaseHTTPRequestHandler):
     report = threading.Event()
     isolated = False
     navigation_timing = False
+    pane_reports = []
+    panes = threading.Condition()
 
     def do_GET(self):
         attachment = self.path == "/browserin-smoke.txt"
         if attachment:
             content = b"Browserin download fixture\n"
-        elif self.path in {"/", "/?download=1"}:
+        elif self.path in {"/", "/?download=1", "/?dual=1"}:
             content = b"""<!doctype html><title>Browserin package smoke</title>
                 <script>
                 const timing = performance.getEntriesByType('navigation')[0];
@@ -27,6 +30,17 @@ class Page(BaseHTTPRequestHandler):
                     .then(() => {
                         if (location.search === '?download=1') location.href = '/browserin-smoke.txt';
                     });
+                if (location.search === '?dual=1') {
+                    const inherited = localStorage.getItem('browserin-pane') === 'primary' &&
+                        document.cookie.includes('browserin-pane=primary');
+                    localStorage.setItem('browserin-pane', 'primary');
+                    document.cookie = 'browserin-pane=primary; Path=/; SameSite=Lax';
+                    const report = () => fetch('/pane?' + new URLSearchParams({
+                        inherited, ipc: typeof window.ipc, width: innerWidth
+                    }));
+                    report();
+                    addEventListener('resize', report);
+                }
                 </script>"""
         else:
             content = b"ok"
@@ -34,6 +48,11 @@ class Page(BaseHTTPRequestHandler):
                 Page.isolated = self.path.startswith("/report?ipc=undefined&")
                 Page.navigation_timing = self.path.endswith("&timing=true")
                 Page.report.set()
+            elif self.path.startswith("/pane?"):
+                params = parse_qs(urlsplit(self.path).query)
+                with Page.panes:
+                    Page.pane_reports.append(params)
+                    Page.panes.notify_all()
         self.send_response(200)
         if attachment:
             self.send_header("Content-Disposition", 'attachment; filename="browserin-smoke.txt"')
@@ -88,8 +107,33 @@ def stop(app):
             raise RuntimeError("Browserin did not close its test window")
 
 
+def check_dual_view(app):
+    def x11(*args):
+        return subprocess.check_output(["xdotool", *args], text=True, timeout=10)
+
+    main_window = x11("search", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
+    geometry = x11("getwindowgeometry", "--shell", main_window)
+    width = int(next(line.split("=")[1] for line in geometry.splitlines() if line.startswith("WIDTH=")))
+    x11("windowfocus", "--sync", main_window, "mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
+    x11("key", "--delay", "180", "Tab", "Tab", "Tab", "space", "Escape")
+
+    def observed_widths():
+        return {int(entry["width"][0]) for entry in Page.pane_reports}
+
+    with Page.panes:
+        expected = {width - 6 - 390, 390}
+        if not Page.panes.wait_for(lambda: expected <= observed_widths(), timeout=35):
+            raise RuntimeError(f"Expected Dual-View widths {expected}, observed {Page.pane_reports}")
+        if any(entry.get("ipc") != ["undefined"] for entry in Page.pane_reports):
+            raise RuntimeError("A Dual-View pane exposed a host bridge")
+        if not any(entry.get("inherited") == ["true"] and entry["width"] == ["390"] for entry in Page.pane_reports):
+            raise RuntimeError("The mobile pane did not share cookie and local storage with its opener")
+    print("Installed Dual-View exposed two viewport sizes and shared the profile without site IPC", flush=True)
+
+
 def main():
     binary = str(Path(sys.argv[1]).resolve(strict=True))
+    dual_view = sys.argv[2:] == ["--dual-view"]
     # WebView2 children can hold handles briefly after the app exits on Windows.
     with (
         tempfile.TemporaryDirectory(
@@ -110,7 +154,7 @@ def main():
             config.mkdir()
             (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n', encoding="utf-8")
             environment.update(HOME=str(home), XDG_CONFIG_HOME=str(config))
-            site += "?download=1"
+            site += "?dual=1" if dual_view else "?download=1"
         with subprocess.Popen(
             [binary, site],
             env=environment,
@@ -123,7 +167,9 @@ def main():
                 if not Page.navigation_timing:
                     raise RuntimeError("The site WebView did not expose navigation timing")
                 print("Installed Browserin exposed navigation timing in the site WebView without a host bridge", flush=True)
-                if os.name != "nt":
+                if dual_view:
+                    check_dual_view(app)
+                elif os.name != "nt":
                     deadline = time.monotonic() + 30
                     pattern = "browserin-smoke.txt" if sys.platform == "linux" else "*/browserin-smoke.txt"
                     expected = b"Browserin download fixture\n"

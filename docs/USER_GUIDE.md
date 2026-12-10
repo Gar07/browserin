@@ -32,6 +32,8 @@ Native downloads and other tabs keep their own network conditions. Returning to 
 
 On Linux and macOS, Tool Configuration in the library offers Web Inspector, **Measure Navigation**, and a **Viewport width** dropdown. Choose a device width or **Window width**, then close the library to see the site. The selection follows the current tab until it closes. The viewport fits within the available window width. Select a profile next to the new-tab button for a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
 
+Enable **Dual-View** there to compare Desktop and Mobile panes with the same site session. The address bar and navigation buttons operate on both panes. Links and forms operate within the selected page. Choose **Desktop Inspector** or **Mobile Inspector** to inspect each view. Navigation measurement samples the Desktop pane.
+
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 
 ## Backup and recovery

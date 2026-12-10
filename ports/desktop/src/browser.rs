@@ -12,6 +12,7 @@ use roletab_core::mobile_sim::{profile_for_preset, DevicePresetId, MOBILE_DEVICE
 use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
 use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
+use roletab_core::responsive::{compact_split_widths, MobilePreset};
 use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
 use roletab_core::state::{load_preferences, save_preferences, AppPreferences, Language};
 use serde::Deserialize;
@@ -29,6 +30,7 @@ mod platform;
 const CHROME_URL: &str = "browserin://app/";
 const CHROME_HTML: &str = include_str!("chrome.html");
 const CHROME_HEIGHT: u32 = 88;
+const CHROME_WITH_PANES_HEIGHT: u32 = 112;
 const MAX_TABS: usize = 64;
 
 fn web_url(raw: &str) -> Option<Url> {
@@ -48,6 +50,27 @@ fn viewport_width(available: u32, preset: Option<DevicePresetId>) -> u32 {
         .and_then(profile_for_preset)
         .map_or(available, |device| device.width);
     requested.min(available).max(1)
+}
+
+fn site_webview(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    builder
+        .with_visible(false)
+        .with_devtools(true)
+        .with_navigation_handler(|url| url == "about:blank" || web_url(&url).is_some())
+        .with_new_window_req_handler(|url, _| {
+            if url == "about:blank" || web_url(&url).is_some() {
+                NewWindowResponse::Allow
+            } else {
+                NewWindowResponse::Deny
+            }
+        })
+}
+
+fn download_completion(proxy: &EventLoopProxy<BrowserEvent>) -> downloads::Completion {
+    let proxy = proxy.clone();
+    Rc::new(move |result| {
+        let _ = proxy.send_event(BrowserEvent::Download(result));
+    })
 }
 
 fn now_ms() -> u64 {
@@ -74,8 +97,11 @@ enum Command {
     Bookmark,
     StopLibrary,
     DeveloperTools,
+    MobileDeveloperTools { tab: u64 },
     MeasureNavigation,
     Viewport { tab: u64, preset: Option<DevicePresetId> },
+    DualView { tab: u64, enabled: bool },
+    MobileWidth { tab: u64, preset: MobilePreset },
     Language { language: Language },
     Search { provider: SearchProvider },
     Restore { enabled: bool },
@@ -103,6 +129,12 @@ struct Tab {
     loading: bool,
     timing: Option<NavigationTiming>,
     viewport: Option<DevicePresetId>,
+    dual_view: Option<DualView>,
+}
+
+struct DualView {
+    mobile: WebView,
+    preset: MobilePreset,
 }
 
 struct Browser {
@@ -321,6 +353,7 @@ impl Browser {
             page,
             timing: None,
             viewport: None,
+            dual_view: None,
         });
     }
 
@@ -349,30 +382,17 @@ impl Browser {
         let id = tab.id;
         let title_events = self.proxy.clone();
         let load_events = self.proxy.clone();
-        let download_events = self.proxy.clone();
-        let on_download = move |result| {
-            let _ = download_events.send_event(BrowserEvent::Download(result));
-        };
+        let on_download = download_completion(&self.proxy);
         let url = tab.page.url.clone();
         let ephemeral = tab.page.profile.is_none();
         let view = self.platform.build(
             &self.window,
             tab.page.profile.as_deref(),
             &self.data,
-            Some(Rc::new(on_download)),
+            Some(on_download),
             move |builder| {
-                builder
-                    .with_visible(false)
+                site_webview(builder)
                     .with_incognito(ephemeral)
-                    .with_devtools(true)
-                    .with_navigation_handler(|url| url == "about:blank" || web_url(&url).is_some())
-                    .with_new_window_req_handler(|url, _| {
-                        if url == "about:blank" || web_url(&url).is_some() {
-                            NewWindowResponse::Allow
-                        } else {
-                            NewWindowResponse::Deny
-                        }
-                    })
                     .with_document_title_changed_handler(move |title| {
                         let _ = title_events
                             .send_event(BrowserEvent::Title(id, title.chars().take(256).collect()));
@@ -399,22 +419,40 @@ impl Browser {
         let active = &self.tabs[self.active];
         let chrome_height = if self.library || active.view.is_none() {
             size.height
+        } else if active.dual_view.is_some() {
+            CHROME_WITH_PANES_HEIGHT
         } else {
             CHROME_HEIGHT
         };
         let _ = self
             .chrome
             .set_bounds(rect(0, 0, size.width.max(1), chrome_height.max(1)));
-        let width = viewport_width(size.width, active.viewport);
+        let total_width = size.width.max(1);
+        let content_height = size.height.saturating_sub(chrome_height).max(1);
         for (index, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
                 let visible = index == self.active && !self.library;
-                if visible {
+                if let Some(dual) = &tab.dual_view {
+                    let (desktop, divider, mobile) = compact_split_widths(total_width, dual.preset);
+                    if visible {
+                        let _ = view.set_bounds(rect(0, chrome_height, desktop, content_height));
+                        if mobile > 0 {
+                            let _ = dual.mobile.set_bounds(rect(
+                                desktop + divider,
+                                chrome_height,
+                                mobile,
+                                content_height,
+                            ));
+                        }
+                    }
+                    let _ = dual.mobile.set_visible(visible && mobile > 0);
+                } else if visible {
+                    let width = viewport_width(total_width, tab.viewport);
                     let _ = view.set_bounds(rect(
-                        size.width.saturating_sub(width) / 2,
-                        CHROME_HEIGHT,
+                        total_width.saturating_sub(width) / 2,
+                        chrome_height,
                         width,
-                        size.height.saturating_sub(CHROME_HEIGHT).max(1),
+                        content_height,
                     ));
                 }
                 let _ = view.set_visible(visible);
@@ -560,12 +598,22 @@ impl Browser {
                 if let Some(view) = &tab.view {
                     view.load_url(url.as_str()).map_err(|e| e.to_string())?;
                 }
+                let mobile = tab
+                    .dual_view
+                    .as_ref()
+                    .map(|dual| dual.mobile.load_url(url.as_str()))
+                    .transpose();
                 tab.page.url = url.into();
                 self.mark_session();
+                mobile.map_err(|error| error.to_string())?;
             }
             Command::Back | Command::Forward | Command::Reload => {
-                if let Some(view) = &self.tabs[self.active].view {
-                    platform::navigate(view, command);
+                let active = &self.tabs[self.active];
+                if let Some(view) = &active.view {
+                    platform::navigate(view, &command);
+                }
+                if let Some(dual) = &active.dual_view {
+                    platform::navigate(&dual.mobile, &command);
                 }
             }
             Command::DeveloperTools => {
@@ -573,9 +621,29 @@ impl Browser {
                     view.open_devtools();
                 }
             }
+            Command::MobileDeveloperTools { tab } => {
+                let active = &self.tabs[self.active];
+                if active.id == tab {
+                    if let Some(dual) = &active.dual_view {
+                        dual.mobile.open_devtools();
+                    }
+                }
+            }
+            Command::DualView { tab, enabled } => self.set_dual_view(tab, enabled)?,
+            Command::MobileWidth { tab, preset } => {
+                let active = &mut self.tabs[self.active];
+                if active.id == tab {
+                    if let Some(dual) = &mut active.dual_view {
+                        dual.preset = preset;
+                    }
+                }
+            }
             Command::Viewport { tab, preset } => {
                 let active = &mut self.tabs[self.active];
-                if active.id == tab && preset.is_none_or(|id| profile_for_preset(id).is_some()) {
+                if active.id == tab
+                    && active.dual_view.is_none()
+                    && preset.is_none_or(|id| profile_for_preset(id).is_some())
+                {
                     active.viewport = preset;
                 }
             }
@@ -632,6 +700,45 @@ impl Browser {
                 self.mark_session();
             }
         }
+        Ok(())
+    }
+
+    fn set_dual_view(&mut self, id: u64, enabled: bool) -> Result<(), String> {
+        let tab = &mut self.tabs[self.active];
+        if tab.id != id || tab.dual_view.is_some() == enabled {
+            return Ok(());
+        }
+        if !enabled {
+            tab.dual_view = None;
+            return Ok(());
+        }
+        let Some((primary, url)) = tab.view.as_ref().zip(web_url(&tab.page.url)) else {
+            return Err(self
+                .prefs
+                .language
+                .text(
+                    "Buka halaman untuk memakai Dual-View.",
+                    "Open a page to use Dual-View.",
+                )
+                .into());
+        };
+        let mobile = self
+            .platform
+            .build_companion(
+                &self.window,
+                primary,
+                site_webview(WebViewBuilder::new()),
+                download_completion(&self.proxy),
+            )
+            .map_err(|error| error.to_string())?;
+        mobile
+            .load_url(url.as_str())
+            .map_err(|error| error.to_string())?;
+        tab.viewport = None;
+        tab.dual_view = Some(DualView {
+            mobile,
+            preset: MobilePreset::default(),
+        });
         Ok(())
     }
 
@@ -698,6 +805,9 @@ impl Browser {
             "measuring": self.timing_request.is_some_and(|(tab, _)| tab == active.id),
             "canMeasure": active.view.is_some() && !active.loading && web_url(&active.page.url).is_some(),
             "library": self.library, "viewport": active.viewport, "notice": self.notice,
+            "dualView": active.dual_view.as_ref().map(|dual| json!({
+                "preset": dual.preset, "width": dual.preset.width_dip(),
+            })),
             "viewportPresets": if self.library {
                 MOBILE_DEVICE_CATALOG.iter().map(|device| json!({
                     "id": device.id, "label": device.label, "width": device.width,
