@@ -38,6 +38,8 @@ Turn on **iPhone User Agent** and reload to test how a site responds to that use
 
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 
+On Linux and macOS development builds, open the address bar shield to see filter status and settings. **Exclude Site** pauses the bundled third-party domain filter for that domain and its subdomains. Open the domain where you added the exception, select **Enable Filter**, and reload to restore protection. Local development hosts are excluded automatically.
+
 ## Backup and recovery
 
 Close Browserin and back up the local and roaming app directories before testing an upgrade. A profile archive may include sensitive site state. Store it privately. Cookies and password vault data can be tied to the original device and Windows account. Use a separate test profile when rehearsing a restore.

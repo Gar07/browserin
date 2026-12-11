@@ -149,6 +149,8 @@ jobs:
             printf '%s\n' 'BROWSERIN_PACKAGE=browserin' 'BROWSERIN_APP=Browserin' 'BROWSERIN_BUNDLE_ID=com.browserin.browser' >> "$GITHUB_ENV"
           fi
           bash packaging/unix/package.sh "$version" "$channel"
+      - name: Route fixture hosts to loopback
+        run: printf '\n127.0.0.1 page.browserin.test loopback.doubleclick.net loopback.doubleclick.net.browserin.test\n' | sudo tee -a /etc/hosts
       - if: runner.os == 'Linux'
         name: Install, launch, and remove the Debian package
         run: |
@@ -157,6 +159,7 @@ jobs:
           test -f "/usr/share/applications/$BROWSERIN_PACKAGE.desktop"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --dual-view
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/$BROWSERIN_PACKAGE"
           sudo dpkg -r "$BROWSERIN_PACKAGE"
           test ! -x "/usr/bin/$BROWSERIN_PACKAGE"
       - if: runner.os == 'macOS'
@@ -171,6 +174,7 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$BROWSERIN_BUNDLE_ID"
           codesign --verify --strict "$app"
           python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
+          python3 packaging/unix/check_content_filter.py "$app/Contents/MacOS/Browserin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset }}
@@ -187,16 +191,21 @@ jobs:
         with:
           name: Browserin-linux-x64.deb
           path: dist
+      - name: Route fixture hosts to loopback
+        run: printf '\n127.0.0.1 page.browserin.test loopback.doubleclick.net loopback.doubleclick.net.browserin.test\n' | sudo tee -a /etc/hosts
       - name: Install, launch, and remove the Ubuntu 24.04 build on Ubuntu 22.04
         run: |
           expected=browserin
+          export BROWSERIN_BUNDLE_ID=com.browserin.browser
           if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
             expected=browserin-preview
+            export BROWSERIN_BUNDLE_ID=com.gar07.browserin.preview
           fi
           test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$expected"
           sudo apt-get update
           sudo apt-get install -y xvfb xauth xdotool ./dist/Browserin-linux-x64.deb
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --dual-view
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/$expected"
           sudo dpkg -r "$expected"
           test ! -x "/usr/bin/$expected"

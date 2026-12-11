@@ -4,6 +4,8 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 
 ## Unreleased
 
+- Add native WebKit filtering for bundled third-party ad and tracker domains on Linux and macOS, with site exceptions and a status control beside the address bar.
+
 - Add native Dual-View with one profile session, per-pane Web Inspector, mobile width presets, and an optional iPhone user agent on Linux and macOS.
 - Measure Desktop and Mobile navigation separately in the Linux and macOS Toolbox.
 - Add per-tab viewport width presets to the native Linux and macOS Toolbox.
