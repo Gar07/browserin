@@ -157,6 +157,7 @@ jobs:
           test -f "/usr/share/applications/$BROWSERIN_PACKAGE.desktop"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --dual-view
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --workspaces
           sudo dpkg -r "$BROWSERIN_PACKAGE"
           test ! -x "/usr/bin/$BROWSERIN_PACKAGE"
       - if: runner.os == 'macOS'
@@ -198,5 +199,6 @@ jobs:
           sudo apt-get install -y xvfb xauth xdotool ./dist/Browserin-linux-x64.deb
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --dual-view
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --workspaces
           sudo dpkg -r "$expected"
           test ! -x "/usr/bin/$expected"

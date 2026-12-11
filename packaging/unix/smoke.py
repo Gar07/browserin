@@ -1,5 +1,6 @@
 """Open the installed browser and verify its live site WebView on loopback."""
 
+import json
 import os
 import subprocess
 import sys
@@ -23,7 +24,7 @@ class Page(BaseHTTPRequestHandler):
         attachment = self.path == "/browserin-smoke.txt"
         if attachment:
             content = b"Browserin download fixture\n"
-        elif self.path in {"/", "/?download=1", "/?dual=1"}:
+        elif self.path in {"/", "/?download=1", "/?dual=1", "/?workspace=1"}:
             content = b"""<!doctype html><title>Browserin package smoke</title>
                 <script>
                 const timing = performance.getEntriesByType('navigation')[0];
@@ -125,13 +126,19 @@ def stop(app):
             raise RuntimeError("Browserin did not close its test window")
 
 
-def check_dual_view(app):
-    def x11(*args):
-        return subprocess.check_output(["xdotool", *args], text=True, timeout=10)
+def x11(*args):
+    return subprocess.check_output(["xdotool", *args], text=True, timeout=10)
 
+
+def window_bounds(app):
     main_window = x11("search", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
     geometry = x11("getwindowgeometry", "--shell", main_window)
     width = int(next(line.split("=")[1] for line in geometry.splitlines() if line.startswith("WIDTH=")))
+    return main_window, width
+
+
+def check_dual_view(app):
+    main_window, width = window_bounds(app)
     x11("windowfocus", "--sync", main_window, "mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
     x11("key", "--delay", "180", "Tab", "Tab", "Tab", "space", "Escape")
 
@@ -196,9 +203,51 @@ def check_dual_view(app):
     print("Installed Dual-View sampled Desktop and Mobile navigation separately", flush=True)
 
 
+def check_workspaces(app, path, site):
+    def workspaces():
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+    def wait_until(check):
+        deadline = time.monotonic() + 15
+        while not check():
+            if time.monotonic() >= deadline or app.poll() is not None:
+                raise RuntimeError(f"Expected workspace change, observed {workspaces()}")
+            time.sleep(0.1)
+
+    main_window, width = window_bounds(app)
+    library_button = ("mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
+    x11("windowfocus", "--sync", main_window, *library_button)
+    # The Toolbox and default profile controls precede the workspace form.
+    x11("key", "--delay", "130", *("Tab",) * 11)
+    x11("type", "Fixture Workspace")
+    x11("key", "Return")
+    wait_until(workspaces)
+    saved = workspaces()[0]
+    if saved["name"] != "Fixture Workspace" or len(saved["tabs"]) != 1:
+        raise RuntimeError(f"Unexpected workspace content {saved}")
+    tab = saved["tabs"][0]
+    if tab["url"] != site or tab["isEphemeral"] or not tab["profileId"]:
+        raise RuntimeError(f"Workspace did not preserve the regular tab {tab}")
+
+    Page.report.clear()
+    x11("key", "--delay", "150", "Tab", "Tab", "space")
+    if not Page.report.wait(20) or not Page.isolated:
+        raise RuntimeError("The saved workspace did not open its site tab")
+
+    x11(*library_button)
+    x11("key", "--delay", "130", *("Tab",) * 14)
+    x11("key", "--delay", "150", "space", "Escape")
+    if workspaces() != [saved]:
+        raise RuntimeError("Cancel removed the workspace")
+    x11("key", "--delay", "150", "space", "Tab", "space")
+    wait_until(lambda: path.exists() and not workspaces())
+    print("Installed Browserin saved, opened, and removed a profile workspace", flush=True)
+
+
 def main():
     binary = str(Path(sys.argv[1]).resolve(strict=True))
     dual_view = sys.argv[2:] == ["--dual-view"]
+    workspaces = sys.argv[2:] == ["--workspaces"]
     # WebView2 children can hold handles briefly after the app exits on Windows.
     with (
         tempfile.TemporaryDirectory(
@@ -219,7 +268,7 @@ def main():
             config.mkdir()
             (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n', encoding="utf-8")
             environment.update(HOME=str(home), XDG_CONFIG_HOME=str(config))
-            site += "?dual=1" if dual_view else "?download=1"
+            site += "?dual=1" if dual_view else "?workspace=1" if workspaces else "?download=1"
         with subprocess.Popen(
             [binary, site],
             env=environment,
@@ -234,6 +283,9 @@ def main():
                 print("Installed Browserin exposed navigation timing in the site WebView without a host bridge", flush=True)
                 if dual_view:
                     check_dual_view(app)
+                elif workspaces:
+                    app_id = "com.gar07.browserin.preview" if Path(binary).name.endswith("-preview") else "com.browserin.browser"
+                    check_workspaces(app, Path(data) / app_id / "workspaces.json", site)
                 elif os.name != "nt":
                     deadline = time.monotonic() + 30
                     pattern = "browserin-smoke.txt" if sys.platform == "linux" else "*/browserin-smoke.txt"

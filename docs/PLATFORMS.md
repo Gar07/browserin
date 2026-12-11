@@ -13,8 +13,9 @@
 | Tabs, recently closed tabs, session restoration | Available | Available |
 | Bookmark and history | Browser library and omnibox suggestions | Browser library and profile history |
 | HTTP(S) downloads | Download manager and segmented downloads | Linux uses the WebKitGTK system download folder. macOS saves to `Downloads/Browserin` or `Downloads/Browserin Preview`. |
+| Workspaces | Save and open tab groups by profile | Save and open HTTP(S) tab groups by profile, with optional Ephemeral addresses |
 | Developer tools | WebView2 DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Web Inspector, navigation timings, per-tab width presets, and Dual-View with shared toolbar navigation and a Mobile pane user-agent toggle |
-| Ad blocking, Proxy/DoH, vault, App Lock, workspaces, torrent, default-browser registration | Available | Windows only for this release |
+| Ad blocking, Proxy/DoH, vault, App Lock, torrent, default-browser registration | Available | Windows only for this release |
 
 Native previews use system light and dark themes and offer Indonesian and English controls. PDF and media behavior depends on the installed WebKit runtime and media codecs. Linux and macOS use separate local data directories for the official and Gar07 channels. The cookie and local storage format follows the OS engine. [Gar07 rc.4](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.4) | [Package lifecycle results](https://github.com/Gar07/browserin/actions/runs/48698555699)
 

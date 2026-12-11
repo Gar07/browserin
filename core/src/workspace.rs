@@ -18,7 +18,7 @@ pub struct WorkspaceTabSpec {
     pub url: String,
 }
 
-/// Named multi-role preset stored locally in `%APPDATA%\com.roletab.browser\workspaces.json`.
+/// Named multi-role preset stored alongside the profile list in `workspaces.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePreset {
@@ -39,19 +39,21 @@ fn unix_now_secs() -> u64 {
 
 /// Loads saved Workspace presets from disk, returning empty list if missing or invalid.
 pub fn load_workspaces(path: &Path) -> Vec<WorkspacePreset> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    read_workspaces(path).unwrap_or_default()
+}
+
+fn read_workspaces(path: &Path) -> Result<Vec<WorkspacePreset>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Persists Workspace presets cleanly to disk.
 pub fn save_workspaces(path: &Path, presets: &[WorkspacePreset]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(presets).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(presets).map_err(|e| e.to_string())?;
+    crate::storage::write_atomic(path, &json).map_err(|e| e.to_string())
 }
 
 /// Converts currently open `TabEntry` items into normalized `WorkspaceTabSpec` entries.
@@ -90,7 +92,7 @@ pub fn create_workspace_preset(
         return Err("Workspace minimal memiliki 1 tab".to_string());
     }
 
-    let mut presets = load_workspaces(workspaces_path);
+    let mut presets = read_workspaces(workspaces_path)?;
     if presets.iter().any(|w| w.name.eq_ignore_ascii_case(&name)) {
         return Err(format!("Workspace \"{name}\" sudah ada"));
     }
@@ -113,7 +115,7 @@ pub fn create_workspace_preset(
 
 /// Deletes a Workspace preset by `workspace_id`.
 pub fn delete_workspace_preset(workspaces_path: &Path, workspace_id: &str) -> Result<(), String> {
-    let mut presets = load_workspaces(workspaces_path);
+    let mut presets = read_workspaces(workspaces_path)?;
     let before = presets.len();
     presets.retain(|w| w.id != workspace_id);
     if presets.len() == before {
@@ -165,6 +167,12 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].name, "Staging RBAC Flow");
 
+        std::fs::write(&ws_path, "{invalid").unwrap();
+        assert!(create_workspace_preset(&ws_path, "Second", created.tabs.clone(), None).is_err());
+        assert!(delete_workspace_preset(&ws_path, &created.id).is_err());
+        assert_eq!(std::fs::read_to_string(&ws_path).unwrap(), "{invalid");
+
+        save_workspaces(&ws_path, &loaded).unwrap();
         delete_workspace_preset(&ws_path, &created.id).unwrap();
         assert!(load_workspaces(&ws_path).is_empty());
 
