@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
@@ -132,7 +133,14 @@ enum BrowserEvent {
     },
     Timing(TimingRequest, Option<NavigationTiming>),
     Download(Result<PathBuf, String>),
-    FilterCompiled(Result<content_filter::Rule, String>),
+    FilterCompiled,
+}
+
+type FilterResult = Result<content_filter::Rule, String>;
+
+struct PendingFilter {
+    prefs: AdblockPreferences,
+    result: Rc<Cell<Option<FilterResult>>>,
 }
 
 #[derive(Clone)]
@@ -203,7 +211,7 @@ struct Browser {
     profiles: Vec<ProfileRecord>,
     prefs: AppPreferences,
     filter: Option<content_filter::Rule>,
-    pending_filter: Option<AdblockPreferences>,
+    pending_filter: Option<PendingFilter>,
     bookmarks: BookmarkManager,
     history: HistoryManager,
     closed: Vec<Page>,
@@ -613,9 +621,13 @@ impl Browser {
                 self.library = true;
                 relayout = true;
             }
-            BrowserEvent::FilterCompiled(result) => {
-                if let Some(prefs) = self.pending_filter.take() {
-                    match result.and_then(|rule| self.install_filter(prefs, Some(rule))) {
+            BrowserEvent::FilterCompiled => {
+                if let Some(pending) = self.pending_filter.take() {
+                    let result = pending.result.take();
+                    let applied = result
+                        .unwrap_or_else(|| Err("Missing compiled content filter".into()))
+                        .and_then(|rule| self.install_filter(pending.prefs, Some(rule)));
+                    match applied {
                         Ok(()) => {
                             if let Err(error) = self.load_active() {
                                 self.notice = error.to_string();
@@ -880,10 +892,14 @@ impl Browser {
         }
         let proxy = self.proxy.clone();
         let rules = webkit_filter::rules(&prefs).to_string();
+        let result = Rc::new(Cell::new(None));
+        let completed = Rc::clone(&result);
         match content_filter::compile(&self.data.join("content-rules"), rules, move |result| {
-            let _ = proxy.send_event(BrowserEvent::FilterCompiled(result));
+            // Native handles stay on the UI thread. The event only wakes the browser loop.
+            completed.set(Some(result));
+            let _ = proxy.send_event(BrowserEvent::FilterCompiled);
         }) {
-            Ok(()) => self.pending_filter = Some(prefs),
+            Ok(()) => self.pending_filter = Some(PendingFilter { prefs, result }),
             Err(error) => self.filter_failed(&error.to_string()),
         }
     }

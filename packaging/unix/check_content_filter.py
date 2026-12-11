@@ -16,7 +16,7 @@ from smoke import stop
 
 PAGE = "page.browserin.test"
 TRACKER = "loopback.doubleclick.net"
-LOOKALIKE = "loopback.doubleclick.net.browserin.test"
+LOOKALIKE = "loopback.doubleclick.net.not-browserin.test"
 
 
 class Fixture(BaseHTTPRequestHandler):
