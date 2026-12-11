@@ -1,5 +1,6 @@
 """Verify clean install, upgrade and rollback with a real profile on loopback."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -57,6 +58,7 @@ class InstalledBrowser:
         self.package_name = "browserin-preview" if preview else "browserin"
         self.app_id = APP_ID if preview else "com.browserin.browser"
         self.registry_key = "Gar07BrowserinPreview" if preview else "Browserin"
+        self.program_id = "Gar07BrowserinPreviewHTML" if preview else "BrowserinHTML"
         if sys.platform == "linux":
             self.binary = Path("/usr/bin") / self.package_name
         elif sys.platform == "darwin":
@@ -73,11 +75,12 @@ class InstalledBrowser:
         if os.name == "nt":
             import winreg
 
-            try:
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\{self.registry_key}"):
-                    raise RuntimeError(f"{self.name} is already registered in this user session")
-            except FileNotFoundError:
-                pass
+            for key in (f"Software\\{self.registry_key}", f"Software\\Classes\\{self.program_id}"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key):
+                        raise RuntimeError(f"{self.name} is already registered in this user session")
+                except FileNotFoundError:
+                    pass
 
     def install(self, package):
         if sys.platform == "linux":
@@ -124,13 +127,13 @@ class InstalledBrowser:
             raise RuntimeError(f"{self.name} executable survived uninstall")
 
 
-def environment(root):
+def environment(root, app_id):
     data = root / "data"
     home = root / "home"
     env = {**os.environ, "XDG_DATA_HOME": str(data), "HOME": str(home)}
     if os.name == "nt":
-        roaming = data / "roaming" / APP_ID
-        local = data / "local" / APP_ID
+        roaming = data / "roaming" / app_id
+        local = data / "local" / app_id
         profile = "663aa5d5-0593-4c2b-92fb-475ad4dca743"
         roaming.mkdir(parents=True)
         (local / "profiles" / profile).mkdir(parents=True)
@@ -158,26 +161,32 @@ def check_site(binary, server, env, stage):
 
 
 def main():
-    baseline, candidate = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--official", action="store_true", help="Test two official-channel packages")
+    args = parser.parse_args()
+    baseline = args.baseline.resolve(strict=True)
+    candidate = args.candidate.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="browserin-lifecycle-", ignore_cleanup_errors=True) as temporary:
         root = Path(temporary).resolve()
-        preview = InstalledBrowser(root)
-        preview.assert_clear()
-        env = environment(root)
+        browser = InstalledBrowser(root, preview=not args.official)
+        browser.assert_clear()
+        env = environment(root, browser.app_id)
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             server.report = threading.Event()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                preview.install(baseline)
-                check_site(preview.binary, server, env, "seed")
-                preview.install(candidate)
-                check_site(preview.binary, server, env, "upgrade")
-                preview.uninstall()
-                preview.install(baseline)
-                check_site(preview.binary, server, env, "rollback")
+                browser.install(baseline)
+                check_site(browser.binary, server, env, "seed")
+                browser.install(candidate)
+                check_site(browser.binary, server, env, "upgrade")
+                browser.uninstall()
+                browser.install(baseline)
+                check_site(browser.binary, server, env, "rollback")
             finally:
                 try:
-                    preview.uninstall()
+                    browser.uninstall()
                 finally:
                     server.shutdown()
 

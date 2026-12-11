@@ -63,3 +63,9 @@ cargo test -p browserin --locked webview_host::runtime_tests::samples_real_navig
 ```
 
 For rollback, close the application, back up both app data directories, reinstall the previous package, and restore a matching data backup if its schema differs. Confirm role isolation and bookmarks with a disposable copy before using a real profile.
+
+To qualify Windows upgrades from the official channel, put each verified installer beside its portable executable in separate directories. Run the lifecycle fixture on a disposable Windows user without an existing official installation.
+
+```powershell
+python packaging/unix/lifecycle.py .\baseline\Browserin-win-x64-setup.exe .\candidate\Browserin-win-x64-setup.exe --official
+```
