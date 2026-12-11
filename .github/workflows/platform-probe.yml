@@ -55,8 +55,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: windows-latest
+            artifact: Browserin-win-x64-artifacts
+            package: Browserin-win-x64-setup.exe
+          - os: ubuntu-22.04
+            package: Browserin-linux-x64.deb
           - os: ubuntu-24.04
             package: Browserin-linux-x64.deb
+          - os: macos-15
+            package: Browserin-macos-arm64.dmg
           - os: macos-26
             package: Browserin-macos-arm64.dmg
     runs-on: ${{ matrix.os }}
@@ -65,10 +72,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       BASELINE_RUN: ${{ inputs.preview_baseline_run }}
       CANDIDATE_RUN: ${{ inputs.preview_candidate_run }}
+      ARTIFACT: ${{ matrix.artifact || matrix.package }}
       PACKAGE: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Download verified preview builds
+        shell: bash
         run: |
           [[ "$BASELINE_RUN" =~ ^[0-9]+$ && "$CANDIDATE_RUN" =~ ^[0-9]+$ ]]
           for entry in "baseline:$BASELINE_RUN" "candidate:$CANDIDATE_RUN"; do
@@ -77,13 +86,18 @@ jobs:
             result=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion,workflowName --jq '[.workflowName,.conclusion] | join("|")')
             test "$result" = 'Package Browserin|success'
             gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n "$PACKAGE" -D "$dir"
-            shasum -a 256 "$dir/$PACKAGE"
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D "$dir"
+            if [ "$RUNNER_OS" = Windows ]; then
+              (cd "$dir" && tr -d '\r' < SHA256SUMS.txt | sha256sum --check -)
+            else
+              shasum -a 256 "$dir/$PACKAGE"
+            fi
           done
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/lifecycle.py "baseline/$PACKAGE" "candidate/$PACKAGE"
-      - if: runner.os == 'macOS'
-        run: python3 packaging/unix/lifecycle.py "baseline/$PACKAGE" "candidate/$PACKAGE"
+      - if: runner.os != 'Linux'
+        shell: bash
+        run: python packaging/unix/lifecycle.py "baseline/$PACKAGE" "candidate/$PACKAGE"
