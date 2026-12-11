@@ -913,6 +913,9 @@ pub fn build_device_metrics_cdp_json(cfg: &MobileSimConfig, scale: f32) -> Strin
     .to_string()
 }
 
+pub const IPHONE_USER_AGENT: &str =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
 pub fn build_user_agent_cdp_json(cfg: &MobileSimConfig) -> Option<ResolvedUaOverride> {
     let ua_mode = cfg.resolved_ua_mode();
     let model = profile_for_preset(cfg.preset)
@@ -959,7 +962,7 @@ pub fn build_user_agent_cdp_json(cfg: &MobileSimConfig) -> Option<ResolvedUaOver
                 )
             } else {
                 (
-                    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1".to_string(),
+                    IPHONE_USER_AGENT.to_string(),
                     "iPhone",
                     "iPhone",
                 )

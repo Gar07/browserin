@@ -130,6 +130,33 @@ fn attach_downloads(
     Ok(())
 }
 
+pub fn set_user_agent(view: &WebView, user_agent: Option<&str>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        use wry::WebViewExtUnix;
+
+        let Some(settings) = view.webview().settings() else {
+            return false;
+        };
+        settings.set_user_agent(user_agent);
+        user_agent.is_none_or(|expected| settings.user_agent().as_deref() == Some(expected))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::NSString;
+        use wry::WebViewExtMacOS;
+
+        let user_agent = user_agent.map(NSString::from_str);
+        let view = view.webview();
+        // Tao calls this adapter on the same UI thread that owns the WKWebView.
+        unsafe {
+            view.setCustomUserAgent(user_agent.as_deref());
+            view.customUserAgent().as_deref() == user_agent.as_deref()
+        }
+    }
+}
+
 pub fn navigate(view: &WebView, command: &Command) {
     #[cfg(target_os = "linux")]
     {

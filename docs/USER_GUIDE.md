@@ -34,6 +34,8 @@ On Linux and macOS, Tool Configuration in the library offers Web Inspector, **Me
 
 Enable **Dual-View** there to compare Desktop and Mobile panes with the same site session. The address bar and navigation buttons operate on both panes. Links and forms operate within the selected page. Choose **Desktop Inspector** or **Mobile Inspector** to inspect each view. Navigation measurement samples the Desktop pane.
 
+Turn on **iPhone User Agent** and reload to test how a site responds to that user agent in the Mobile pane. Turn it off and reload to restore the WebKit default. The Mobile pane still runs on the system WebKit engine, with its existing device and input capabilities.
+
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 
 ## Backup and recovery

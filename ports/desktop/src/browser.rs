@@ -8,7 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::bookmarks::BookmarkManager;
 use roletab_core::history::HistoryManager;
-use roletab_core::mobile_sim::{profile_for_preset, DevicePresetId, MOBILE_DEVICE_CATALOG};
+use roletab_core::mobile_sim::{
+    profile_for_preset, DevicePresetId, IPHONE_USER_AGENT, MOBILE_DEVICE_CATALOG,
+};
 use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
 use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
@@ -102,6 +104,7 @@ enum Command {
     Viewport { tab: u64, preset: Option<DevicePresetId> },
     DualView { tab: u64, enabled: bool },
     MobileWidth { tab: u64, preset: MobilePreset },
+    MobileUserAgent { tab: u64, enabled: bool },
     Language { language: Language },
     Search { provider: SearchProvider },
     Restore { enabled: bool },
@@ -135,6 +138,7 @@ struct Tab {
 struct DualView {
     mobile: WebView,
     preset: MobilePreset,
+    mobile_user_agent: bool,
 }
 
 struct Browser {
@@ -638,6 +642,30 @@ impl Browser {
                     }
                 }
             }
+            Command::MobileUserAgent { tab, enabled } => {
+                let active = &mut self.tabs[self.active];
+                if let Some(dual) = active.dual_view.as_mut().filter(|_| active.id == tab) {
+                    if !platform::set_user_agent(&dual.mobile, enabled.then_some(IPHONE_USER_AGENT)) {
+                        return Err(self
+                            .prefs
+                            .language
+                            .text(
+                                "User-Agent pane Mobile gagal diubah.",
+                                "Could not change the Mobile pane user agent.",
+                            )
+                            .into());
+                    }
+                    dual.mobile_user_agent = enabled;
+                    self.notice = self
+                        .prefs
+                        .language
+                        .text(
+                            "Muat ulang halaman untuk menguji User-Agent.",
+                            "Reload the page to test the user agent.",
+                        )
+                        .into();
+                }
+            }
             Command::Viewport { tab, preset } => {
                 let active = &mut self.tabs[self.active];
                 if active.id == tab
@@ -738,6 +766,7 @@ impl Browser {
         tab.dual_view = Some(DualView {
             mobile,
             preset: MobilePreset::default(),
+            mobile_user_agent: false,
         });
         if self.library {
             let _ = self.chrome.focus();
@@ -810,6 +839,7 @@ impl Browser {
             "library": self.library, "viewport": active.viewport, "notice": self.notice,
             "dualView": active.dual_view.as_ref().map(|dual| json!({
                 "preset": dual.preset, "width": dual.preset.width_dip(),
+                "mobileUserAgent": dual.mobile_user_agent,
             })),
             "viewportPresets": if self.library {
                 MOBILE_DEVICE_CATALOG.iter().map(|device| json!({
