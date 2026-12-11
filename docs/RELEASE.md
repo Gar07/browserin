@@ -13,7 +13,7 @@ iscc packaging/windows/browserin.iss
 
 The portable executable is at `target/release/browserin.exe`. Inno Setup puts its installer in `dist/`. Run the same tag-to-package build used by the release workflow when reproducing a published installer.
 
-Record the raw EXE, portable ZIP, and installer sizes in bytes. The raw EXE budget is 10,000,000 bytes and the preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
+Record the raw EXE, portable ZIP, and installer sizes in bytes. The Windows packaging job fails above the raw EXE budget of 10,000,000 bytes. The preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
 
 For the Gar07 Windows preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select its install, registry, and app data identity. Push a `release/*` branch to build the release candidate for review. The Windows job builds one executable for the installer and portable packages, tests both installer languages, and writes Windows checksums. Check a manually downloaded package against the published manifest with `Get-FileHash -Algorithm SHA256`.
 
