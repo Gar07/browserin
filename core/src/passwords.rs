@@ -7,7 +7,7 @@ use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use serde::{Deserialize, Serialize};
 use std::collections::{hash_map::Entry, HashMap};
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -231,6 +231,12 @@ fn decrypt_vault_v2(key: &VaultKeyGuard, blob: &[u8]) -> Result<Vec<u8>, String>
         .map_err(|_| "Gagal membuka atau memverifikasi integritas brankas kata sandi.".to_string())
 }
 
+fn decode_vault_json(mut plain: Vec<u8>) -> Result<ProfilePasswordVault, String> {
+    let vault = serde_json::from_slice(&plain);
+    plain.zeroize();
+    vault.map_err(|_| "Format isi brankas kata sandi tidak valid.".to_string())
+}
+
 fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
     let key_path = dir.join("vault.key");
     match fs::read(&key_path) {
@@ -238,7 +244,7 @@ fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => (),
         Err(error) => return Err(error.to_string()),
     }
-    // Legacy DPAPI vaults can be migrated without an existing master key. BRV2 files cannot.
+    // Only verified legacy DPAPI vaults can be migrated without the original master key.
     match fs::read_dir(dir) {
         Ok(entries) => {
             for entry in entries {
@@ -246,18 +252,13 @@ fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
                 if path.extension().and_then(|ext| ext.to_str()) != Some("vault") {
                     continue;
                 }
-                let mut header = [0; VAULT_V2_MAGIC.len()];
-                let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
-                match file.read_exact(&mut header) {
-                    Ok(()) if &header == VAULT_V2_MAGIC => {
-                        return Err(
-                            "Kunci brankas tidak ditemukan. Pulihkan vault.key dari cadangan."
-                                .into(),
-                        );
-                    }
-                    Ok(()) => (),
-                    Err(error) if error.kind() == ErrorKind::UnexpectedEof => (),
-                    Err(error) => return Err(error.to_string()),
+                let cipher = fs::read(path).map_err(|error| error.to_string())?;
+                if cipher.starts_with(VAULT_V2_MAGIC)
+                    || dpapi_unprotect(&cipher).and_then(decode_vault_json).is_err()
+                {
+                    return Err(
+                        "Kunci brankas tidak ditemukan. Pulihkan vault.key dari cadangan.".into(),
+                    );
                 }
             }
         }
@@ -284,14 +285,12 @@ fn load_vault(path: &Path, key: &VaultKeyGuard) -> Result<ProfilePasswordVault, 
         Err(error) => return Err(error.to_string()),
     };
     let legacy = !cipher.starts_with(VAULT_V2_MAGIC);
-    let mut plain = if legacy {
+    let plain = if legacy {
         dpapi_unprotect(&cipher)?
     } else {
         decrypt_vault_v2(key, &cipher)?
     };
-    let parsed = serde_json::from_slice(&plain);
-    plain.zeroize();
-    let vault = parsed.map_err(|_| "Format isi brankas kata sandi tidak valid.".to_string())?;
+    let vault = decode_vault_json(plain)?;
     if legacy {
         let _ = save_vault(path, key, &vault);
     }
@@ -870,6 +869,14 @@ mod tests {
             .is_err());
         assert!(!key_path.exists());
         assert_eq!(fs::read(&path).unwrap(), original);
+
+        corrupt[0] ^= 1;
+        fs::write(&path, &corrupt).unwrap();
+        assert!(manager.inspect_profile("another", None).is_err());
+        assert!(!key_path.exists());
+        assert_eq!(fs::read(&path).unwrap(), corrupt);
+
+        fs::write(&path, &original).unwrap();
         fs::write(&key_path, key_backup).unwrap();
         assert_eq!(manager.list_for_profile("first")[0].password, "original");
         fs::remove_dir_all(base).unwrap();
