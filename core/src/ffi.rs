@@ -438,13 +438,11 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
                 return Err("Browser sedang terkunci.".to_string());
             }
             let pid = payload["profileId"].as_str().unwrap_or_default();
-            let entries = match payload["origin"].as_str().filter(|s| !s.trim().is_empty()) {
-                Some(orig) => core.passwords.list_for_origin(pid, orig),
-                None => core.passwords.list_for_profile(pid),
-            };
+            let origin = payload["origin"].as_str().filter(|s| !s.trim().is_empty());
+            let (entries, never_count) = core.passwords.inspect_profile(pid, origin)?;
             Ok(json!({
                 "entries": entries,
-                "neverCount": core.passwords.never_count(pid),
+                "neverCount": never_count,
                 "vaultFormat": core.passwords.vault_format_label(),
             }))
         }
