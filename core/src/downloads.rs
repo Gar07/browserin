@@ -679,24 +679,7 @@ impl DownloadManager {
     }
 
     fn persist_entries(&self) {
-        let list: Vec<DownloadEntry> = {
-            let guard = self.entries.lock().unwrap();
-            guard
-                .iter()
-                .filter(|d| !d.is_ephemeral)
-                .take(200)
-                .cloned()
-                .collect()
-        };
-        if let Some(parent) = self.store_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = self.store_path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(&list) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, &self.store_path);
-            }
-        }
+        Self::persist_snapshot(&self.store_path, &self.entries.lock().unwrap());
     }
 
     pub fn list(&self) -> Vec<DownloadEntry> {
@@ -768,8 +751,8 @@ impl DownloadManager {
                     item.finished_at = Some(unix_now_secs());
                 }
             }
+            Self::persist_snapshot(&self.store_path, &guard);
         }
-        self.persist_entries();
     }
 
     /// Writes already-fetched bytes directly to `target_dir` and records a completed download entry.
@@ -942,8 +925,8 @@ impl DownloadManager {
                         item.speed_bps = 0;
                         item.active_threads = 0;
                     }
+                    Self::persist_snapshot(&store_path, &guard);
                 }
-                Self::persist_snapshot(&store_path, &entries);
                 on_update();
                 return;
             }
@@ -994,7 +977,7 @@ impl DownloadManager {
                         .to_string();
                 }
             }
-            Self::persist_snapshot(&store_path, &entries);
+            Self::persist_snapshot(&store_path, &entries.lock().unwrap());
             on_update();
 
             run_segmented_workers(
@@ -1114,7 +1097,7 @@ impl DownloadManager {
                         item.segments = seg_cnt;
                     }
                 }
-                Self::persist_snapshot(&store_path, &entries);
+                Self::persist_snapshot(&store_path, &entries.lock().unwrap());
                 on_update();
                 (info.final_url, info.total_bytes, info.supports_range, segs)
             };
@@ -1225,18 +1208,12 @@ impl DownloadManager {
         self.persist_entries();
     }
 
-    fn persist_snapshot(store_path: &Path, entries: &Arc<Mutex<Vec<DownloadEntry>>>) {
-        let list: Vec<DownloadEntry> = {
-            let guard = entries.lock().unwrap();
-            guard.iter().filter(|d| !d.is_ephemeral).take(200).cloned().collect()
-        };
-        if let Some(parent) = store_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = store_path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(&list) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, store_path);
+    // The caller holds the entries lock until the snapshot has been published.
+    fn persist_snapshot(store_path: &Path, entries: &[DownloadEntry]) {
+        let list: Vec<_> = entries.iter().filter(|item| !item.is_ephemeral).take(200).collect();
+        if let Ok(json) = serde_json::to_vec_pretty(&list) {
+            if let Err(error) = crate::storage::write_atomic(store_path, &json) {
+                eprintln!("Browserin download history: {error}");
             }
         }
     }
@@ -1265,8 +1242,8 @@ impl DownloadManager {
                     .to_string();
                 item.finished_at = Some(unix_now_secs());
             }
+            Self::persist_snapshot(store_path, &guard);
         }
-        Self::persist_snapshot(store_path, entries);
     }
 
     fn finish_entry_cancelled(
@@ -1283,8 +1260,8 @@ impl DownloadManager {
                 item.error = None;
                 item.finished_at = Some(unix_now_secs());
             }
+            Self::persist_snapshot(store_path, &guard);
         }
-        Self::persist_snapshot(store_path, entries);
     }
 
     fn finish_entry_error(
@@ -1302,8 +1279,8 @@ impl DownloadManager {
                 item.error = Some(err);
                 item.finished_at = Some(unix_now_secs());
             }
+            Self::persist_snapshot(store_path, &guard);
         }
-        Self::persist_snapshot(store_path, entries);
     }
 }
 
@@ -1668,8 +1645,8 @@ fn run_segmented_workers(
                 item.speed_bps = 0;
                 item.active_threads = 0;
             }
+            DownloadManager::persist_snapshot(&store_path, &guard);
         }
-        DownloadManager::persist_snapshot(&store_path, &entries);
         on_update();
         return;
     }
@@ -2013,7 +1990,9 @@ mod tests {
         // Persisted to downloads.json
         let reloaded = DownloadManager::new(store_path.clone());
         assert_eq!(reloaded.list().len(), 1);
-        assert_eq!(reloaded.list()[0].status, DownloadStatus::Completed);
+        let persisted = reloaded.list().remove(0);
+        assert_eq!(persisted.status, DownloadStatus::Completed, "{:?}", persisted.error);
+        assert_eq!(persisted.received_bytes, payload_len as u64);
 
         // B. Single-stream fallback + Ephemeral isolation (not persisted)
         let _dl_eph = mgr.start_segmented_download(
