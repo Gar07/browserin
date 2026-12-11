@@ -7,7 +7,7 @@ Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Too
 Di fork Gar07, jalankan **WebKit isolation probe** dengan dua ID run **Package Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
 
 1. Jalankan workflow paket pada commit kandidat dan simpan hasil uji tiga platform. Gunakan profil sekali pakai untuk menguji popup login, Ephemeral, pemasangan bersih, upgrade dan uninstall.
-2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Ukur EXE mentah terhadap batas 10 MB.
+2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Workflow menghentikan pembuatan paket jika EXE mentah melebihi 10.000.000 byte.
 3. Cocokkan tag, commit, artefak dan `SHA256SUMS.txt`. Gunakan `Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256` sesuai sistem. Tandai versi `-rc.N` sebagai prarilis di GitHub. Catat status tanda tangan penerbit dan hasil uji platform pada catatan rilis.
 
 Pada desktop Windows, jalankan benchmark berikut dengan Python 3.10 ke atas dan `psutil`. Gunakan `--preview` apabila kedua build memakai identitas Gar07.
