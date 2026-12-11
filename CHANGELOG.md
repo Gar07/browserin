@@ -6,6 +6,7 @@ Release versions use Semantic Versioning. See [GitHub Releases](https://github.c
 
 - Save and reopen workspaces with shared profile IDs on native Linux and macOS.
 - Add native Dual-View with one profile session, per-pane Web Inspector, mobile width presets, and an optional iPhone user agent on Linux and macOS.
+- Measure Desktop and Mobile navigation separately in the Linux and macOS Toolbox.
 - Add per-tab viewport width presets to the native Linux and macOS Toolbox.
 - Keep both Dual-View panes visible beside the Toolbox on wide Windows windows. Added repeatable package upgrade and rollback checks.
 

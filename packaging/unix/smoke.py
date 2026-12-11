@@ -17,6 +17,7 @@ class Page(BaseHTTPRequestHandler):
     isolated = False
     navigation_timing = False
     pane_reports = []
+    timing_reports = []
     panes = threading.Condition()
 
     def do_GET(self):
@@ -32,13 +33,22 @@ class Page(BaseHTTPRequestHandler):
                         if (location.search === '?download=1') location.href = '/browserin-smoke.txt';
                     });
                 if (location.search === '?dual=1') {
+                    let lastWidth = innerWidth;
+                    const getEntriesByType = performance.getEntriesByType.bind(performance);
+                    performance.getEntriesByType = type => {
+                        if (type === 'resource') fetch('/timing-pane?width=' + lastWidth);
+                        return getEntriesByType(type);
+                    };
                     const inherited = localStorage.getItem('browserin-pane') === 'primary' &&
                         document.cookie.includes('browserin-pane=primary');
                     localStorage.setItem('browserin-pane', 'primary');
                     document.cookie = 'browserin-pane=primary; Path=/; SameSite=Lax';
-                    const report = () => fetch('/pane?' + new URLSearchParams({
-                        inherited, ipc: typeof window.ipc, width: innerWidth, ua: navigator.userAgent
-                    }));
+                    const report = () => {
+                        if (innerWidth > 0) lastWidth = innerWidth;
+                        return fetch('/pane?' + new URLSearchParams({
+                            inherited, ipc: typeof window.ipc, width: innerWidth, ua: navigator.userAgent
+                        }));
+                    };
                     report();
                     addEventListener('resize', report);
                 }
@@ -55,6 +65,13 @@ class Page(BaseHTTPRequestHandler):
                 with Page.panes:
                     Page.pane_reports.append(params)
                     Page.panes.notify_all()
+            elif self.path.startswith("/timing-pane?"):
+                params = parse_qs(urlsplit(self.path).query)
+                observed = params.get("width", [""])[0]
+                if observed.isdecimal():
+                    with Page.panes:
+                        Page.timing_reports.append(int(observed))
+                        Page.panes.notify_all()
         self.send_response(200)
         if attachment:
             self.send_header("Content-Disposition", 'attachment; filename="browserin-smoke.txt"')
@@ -168,6 +185,22 @@ def check_dual_view(app):
             if not Page.panes.wait_for(user_agents_match, timeout=30):
                 raise RuntimeError(f"Incorrect pane user agents after toggle={enabled}: {Page.pane_reports[observed:]}")
     print("Dual-View changed and reset the user agent in the Mobile pane only", flush=True)
+
+    for target in (desktop, mobile):
+        x11("mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
+        # Focus the pane selector after the inspectors, Dual-View, width and user agent.
+        x11("key", "--delay", "150", *("Tab",) * 6)
+        if target == mobile:
+            x11("key", "--delay", "150", "space", "End", "Return")
+        x11("key", "--delay", "150", "Tab", "space")
+        wanted = [desktop] if target == desktop else [desktop, mobile]
+        with Page.panes:
+            if not Page.panes.wait_for(lambda: len(Page.timing_reports) >= len(wanted), timeout=25):
+                raise RuntimeError(f"No navigation measurement from width {target}: {Page.timing_reports}")
+            if Page.timing_reports != wanted:
+                raise RuntimeError(f"Expected timing measurements from {wanted}, observed {Page.timing_reports}")
+        x11("mousemove", "--window", main_window, str(width - 25), "64", "click", "1")
+    print("Installed Dual-View sampled Desktop and Mobile navigation separately", flush=True)
 
 
 def check_workspaces(app, path, site):

@@ -112,7 +112,13 @@
         <label><span id="mobile-ua-label"></span><input id="mobile-ua" type="checkbox"></label>
         <button id="mobile-devtools" type="button"></button>
       </div>
-      <div class="row"><button id="measure" type="button"></button></div>
+      <div class="row">
+        <label id="timing-scope" hidden><span id="timing-pane-label"></span><select id="timing-pane">
+          <option value="desktop">Desktop</option>
+          <option value="mobile">Mobile</option>
+        </select></label>
+        <button id="measure" type="button"></button>
+      </div>
       <output id="load-timing" role="status"></output>
     </section>
     <div class="sections">
@@ -172,7 +178,7 @@
   const roles = byId("role");
   const copy = {
     id: {
-      "tool-title": "Konfigurasi Space", measure: "Ukur Navigasi", measuring: "Mengukur…",
+      "tool-title": "Konfigurasi Space", measure: "Ukur Ulang", measuring: "Mengukur…",
       timingUnavailable: "Data belum tersedia. Ukur setelah halaman selesai dimuat.",
       tabs: "Tab", role: "Profil tab baru", new: "Tab baru", temporary: "Tab Ephemeral", back: "Kembali",
       forward: "Maju", reload: "Muat ulang", address: "Cari atau masukkan alamat", bookmark: "Simpan bookmark",
@@ -188,10 +194,10 @@
       noWorkspaces: "Belum ada Workspace.", openWorkspace: "Buka Workspace", removeWorkspace: "Hapus Workspace",
       "viewport-label": "Lebar viewport", viewportDefault: "Lebar jendela",
       "mobile-width-label": "Lebar mobile", "mobile-ua-label": "User-Agent iPhone", "mobile-devtools": "Inspektor Mobile",
-      desktopDevtools: "Inspektor Desktop", measureDesktop: "Ukur Desktop",
+      desktopDevtools: "Inspektor Desktop", "timing-pane-label": "Pane pengukuran",
     },
     en: {
-      "tool-title": "Tool Configuration", measure: "Measure Navigation", measuring: "Measuring…",
+      "tool-title": "Tool Configuration", measure: "Measure Again", measuring: "Measuring…",
       timingUnavailable: "No timing data yet. Measure after the page has loaded.",
       tabs: "Tabs", role: "New tab profile", new: "New tab", temporary: "Ephemeral tab", back: "Back",
       forward: "Forward", reload: "Reload", address: "Search or enter an address", bookmark: "Save bookmark",
@@ -207,7 +213,7 @@
       noWorkspaces: "No saved workspaces.", openWorkspace: "Open Workspace", removeWorkspace: "Delete Workspace",
       "viewport-label": "Viewport width", viewportDefault: "Window width",
       "mobile-width-label": "Mobile width", "mobile-ua-label": "iPhone User Agent", "mobile-devtools": "Mobile Inspector",
-      desktopDevtools: "Desktop Inspector", measureDesktop: "Measure Desktop",
+      desktopDevtools: "Desktop Inspector", "timing-pane-label": "Measurement pane",
     },
   };
   let state = {};
@@ -289,9 +295,12 @@
       byId("pane-names").style.setProperty("--mobile-width", `${state.dualView.width}px`);
     }
     byId("devtools").textContent = dual ? t.desktopDevtools : "DevTools";
-    byId("measure").textContent = dual ? t.measureDesktop : t.measure;
+    byId("timing-scope").hidden = !dual;
+    byId("timing-pane-label").textContent = t["timing-pane-label"];
+    byId("timing-pane").value = state.timingPane;
+    byId("measure").textContent = t.measure;
     byId("devtools").disabled = state.initial;
-    byId("measure").disabled = !state.canMeasure || state.measuring;
+    byId("measure").disabled = !state.canMeasure;
     const timing = state.measuring ? t.measuring : state.timing || t.timingUnavailable;
     const output = byId("load-timing");
     if (output.textContent !== timing) output.textContent = timing;
@@ -366,7 +375,8 @@
   byId("mobile-width").onchange = event => send("mobile_width", {tab: state.selected, preset: event.target.value});
   byId("mobile-ua").onchange = event => send("mobile_user_agent", {tab: state.selected, enabled: event.target.checked});
   byId("mobile-devtools").onclick = () => { send("stop_library"); send("mobile_developer_tools", {tab: state.selected}); };
-  byId("measure").onclick = () => send("measure_navigation");
+  byId("timing-pane").onchange = event => send("timing_pane", {tab: state.selected, pane: event.target.value});
+  byId("measure").onclick = () => send("measure_navigation", {tab: state.selected});
   byId("new").onclick = () => send("new", {profile: roles.value});
   byId("temporary").onclick = () => send("new", {profile: null});
   byId("library").onclick = () => send("library", {open: !state.library});

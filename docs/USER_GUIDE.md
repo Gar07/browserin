@@ -30,9 +30,9 @@ Choose **Offline** to test a disconnected network while site caches and service 
 
 Native downloads and other tabs keep their own network conditions. Returning to Casual mode resets Browserin's simulations across windows.
 
-On Linux and macOS, Tool Configuration in the library offers Web Inspector, **Measure Navigation**, and a **Viewport width** dropdown. Choose a device width or **Window width**, then close the library to see the site. The selection follows the current tab until it closes. The viewport fits within the available window width. Select a profile next to the new-tab button for a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
+On Linux and macOS, Tool Configuration in the library offers Web Inspector, **Measure Again**, and a **Viewport width** dropdown. Choose a device width or **Window width**, then close the library to see the site. The selection follows the current tab until it closes. The viewport fits within the available window width. Select a profile next to the new-tab button for a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
 
-Enable **Dual-View** there to compare Desktop and Mobile panes with the same site session. The address bar and navigation buttons operate on both panes. Links and forms operate within the selected page. Choose **Desktop Inspector** or **Mobile Inspector** to inspect each view. Navigation measurement samples the Desktop pane.
+Enable **Dual-View** there to compare Desktop and Mobile panes with the same site session. The address bar and navigation buttons operate on both panes. Links and forms operate within the selected page. Choose **Desktop Inspector** or **Mobile Inspector** to inspect each view. Choose Desktop or Mobile in **Measurement pane**, then select **Measure Again**. Each pane retains its own sample until its next navigation.
 
 Turn on **iPhone User Agent** and reload to test how a site responds to that user agent in the Mobile pane. Turn it off and reload to restore the WebKit default. The Mobile pane still runs on the system WebKit engine, with its existing device and input capabilities.
 

@@ -34,6 +34,8 @@ The fork workflow builds with `browserin-webkit/gar07-preview` and passes the `p
 
 The package job installs and removes the same Debian artifact on Ubuntu 24.04 and 22.04. On macOS it mounts the disk image and copies out the app. The installed apps run an HTTP fixture that verifies site JavaScript, downloading an attachment, and absence of the host bridge inside site WebViews. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart.
 
+In the Gar07 fork, run **WebKit isolation probe** with the two successful **Package Browserin** run IDs to test an upgrade and rollback. The hosted matrix includes Windows, Ubuntu 22.04 and 24.04, and macOS 15 and 26. Record separate results on each Windows desktop version claimed for the release.
+
 The macOS app uses an ad-hoc signature. Public prerelease notes must identify the Gatekeeper implications and the tested hardware. Developer ID signing and notarization require the publisher's Apple identity.
 
 ## Before publishing
