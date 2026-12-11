@@ -150,7 +150,7 @@ jobs:
           fi
           bash packaging/unix/package.sh "$version" "$channel"
       - name: Route fixture hosts to loopback
-        run: printf '\n127.0.0.1 page.browserin.test loopback.doubleclick.net loopback.doubleclick.net.not-browserin.test\n' | sudo tee -a /etc/hosts
+        run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
       - if: runner.os == 'Linux'
         name: Install, launch, and remove the Debian package
         run: |
@@ -175,7 +175,28 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$BROWSERIN_BUNDLE_ID"
           codesign --verify --strict "$app"
           python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
-          python3 packaging/unix/check_content_filter.py "$app/Contents/MacOS/Browserin"
+          fixture_tls=$(mktemp -d)
+          cat > "$fixture_tls/tls.conf" <<'EOF'
+          [req]
+          distinguished_name = name
+          x509_extensions = extensions
+          prompt = no
+          [name]
+          CN = Browserin loopback fixture
+          [extensions]
+          basicConstraints = critical,CA:FALSE
+          keyUsage = critical,digitalSignature,keyEncipherment
+          extendedKeyUsage = serverAuth
+          subjectAltName = DNS:page.browserin.test,DNS:loopback.popmyads.net,DNS:loopback.popmyads.net.not-browserin.test
+          EOF
+          openssl req -x509 -sha256 -nodes -newkey rsa:2048 -days 1 -config "$fixture_tls/tls.conf" \
+            -keyout "$fixture_tls/key.pem" -out "$fixture_tls/cert.pem"
+          fingerprint=$(openssl x509 -in "$fixture_tls/cert.pem" -noout -sha1 -fingerprint | cut -d= -f2 | tr -d :)
+          test "${#fingerprint}" = 40
+          trap 'sudo security remove-trusted-cert -d "$fixture_tls/cert.pem" || true; sudo security delete-certificate -Z "$fingerprint" /Library/Keychains/System.keychain || true; hdiutil detach "$mount"' EXIT
+          sudo security add-trusted-cert -d -r trustAsRoot -p ssl -k /Library/Keychains/System.keychain "$fixture_tls/cert.pem"
+          security verify-cert -c "$fixture_tls/cert.pem" -p ssl -s page.browserin.test
+          python3 packaging/unix/check_content_filter.py "$app/Contents/MacOS/Browserin" --cert "$fixture_tls/cert.pem" --key "$fixture_tls/key.pem"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset }}
@@ -193,7 +214,7 @@ jobs:
           name: Browserin-linux-x64.deb
           path: dist
       - name: Route fixture hosts to loopback
-        run: printf '\n127.0.0.1 page.browserin.test loopback.doubleclick.net loopback.doubleclick.net.not-browserin.test\n' | sudo tee -a /etc/hosts
+        run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
       - name: Install, launch, and remove the Ubuntu 24.04 build on Ubuntu 22.04
         run: |
           expected=browserin
