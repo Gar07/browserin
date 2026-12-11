@@ -36,6 +36,8 @@ Enable **Dual-View** there to compare Desktop and Mobile panes with the same sit
 
 Turn on **iPhone User Agent** and reload to test how a site responds to that user agent in the Mobile pane. Turn it off and reload to restore the WebKit default. The Mobile pane still runs on the system WebKit engine, with its existing device and input capabilities.
 
+In the library, use **Save Workspace** to keep a group of open HTTP(S) tabs and their profiles. **Include Ephemeral addresses** saves the addresses of temporary tabs for a fresh Ephemeral session the next time you open the workspace. Browserin loads the selected tab first and loads the other tabs when you switch to them.
+
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 
 ## Backup and recovery

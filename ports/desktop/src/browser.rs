@@ -13,10 +13,16 @@ use roletab_core::mobile_sim::{
 };
 use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
-use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
+use roletab_core::profile::{
+    create_profile_record, default_color_for_name, load_profiles_store, ProfileRecord,
+};
 use roletab_core::responsive::{compact_split_widths, MobilePreset};
 use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
 use roletab_core::state::{load_preferences, save_preferences, AppPreferences, Language};
+use roletab_core::workspace::{
+    create_workspace_preset, delete_workspace_preset, load_workspaces, WorkspacePreset,
+    WorkspaceTabSpec,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -96,6 +102,9 @@ enum Command {
     Reload,
     Library { open: bool },
     CreateProfile { name: String },
+    SaveWorkspace { name: String, include_ephemeral: bool },
+    OpenWorkspace { id: String },
+    DeleteWorkspace { id: String },
     Bookmark,
     StopLibrary,
     DeveloperTools,
@@ -122,6 +131,22 @@ enum BrowserEvent {
 struct Page {
     profile: Option<String>,
     url: String,
+}
+
+fn workspace_pages(preset: &WorkspacePreset, profiles: &[ProfileRecord]) -> Vec<Page> {
+    preset.tabs
+        .iter()
+        .filter_map(|tab| {
+            let url = web_url(&tab.url)?.to_string();
+            let profile = if tab.is_ephemeral {
+                None
+            } else {
+                let profile = profiles.iter().find(|profile| profile.id == tab.profile_id)?;
+                Some(profile.id.clone())
+            };
+            Some(Page { profile, url })
+        })
+        .collect()
 }
 
 struct Tab {
@@ -152,6 +177,7 @@ struct Browser {
     prefs: AppPreferences,
     bookmarks: BookmarkManager,
     history: HistoryManager,
+    workspaces: Vec<WorkspacePreset>,
     closed: Vec<Page>,
     active: usize,
     next_id: u64,
@@ -256,6 +282,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         prefs,
         bookmarks: BookmarkManager::new(data.join("bookmarks.json")),
         history: HistoryManager::new(data.join("history")),
+        workspaces: load_workspaces(&data.join("workspaces.json")),
         closed: Vec::new(),
         active: 0,
         next_id: 1,
@@ -692,6 +719,19 @@ impl Browser {
                 });
                 self.profiles.push(profile);
             }
+            Command::SaveWorkspace { name, include_ephemeral } if self.library => {
+                self.save_workspace(&name, include_ephemeral)?;
+            }
+            Command::OpenWorkspace { id } if self.library => self.open_workspace(&id)?,
+            Command::DeleteWorkspace { id } if self.library => {
+                delete_workspace_preset(&self.data.join("workspaces.json"), &id).map_err(|error| {
+                    eprintln!("Browserin workspace: {error}");
+                    self.prefs.language.text("Workspace gagal dihapus.", "Could not delete the workspace.").to_owned()
+                })?;
+                self.workspaces.retain(|workspace| workspace.id != id);
+                self.notice.clear();
+            }
+            Command::SaveWorkspace { .. } | Command::OpenWorkspace { .. } | Command::DeleteWorkspace { .. } => {}
             Command::Bookmark => {
                 let tab = &self.tabs[self.active];
                 if tab.page.profile.is_none() {
@@ -728,6 +768,86 @@ impl Browser {
                 self.mark_session();
             }
         }
+        Ok(())
+    }
+
+    fn save_workspace(&mut self, raw_name: &str, include_ephemeral: bool) -> Result<(), String> {
+        let language = &self.prefs.language;
+        let name = raw_name.trim();
+        if name.is_empty() || name.chars().count() > 60 {
+            return Err(language.text(
+                "Gunakan nama Workspace 1–60 karakter.",
+                "Use a workspace name of 1–60 characters.",
+            ).into());
+        }
+        if self.workspaces.iter().any(|workspace| workspace.name.eq_ignore_ascii_case(name)) {
+            return Err(language.text("Nama Workspace sudah dipakai.", "That workspace name is in use.").into());
+        }
+        let entries: Vec<_> = self.tabs.iter().filter_map(|tab| {
+            let url = web_url(&tab.page.url)?.to_string();
+            let profile = match tab.page.profile.as_deref() {
+                Some(id) => Some(self.profiles.iter().find(|profile| profile.id == id)?),
+                None if include_ephemeral => None,
+                None => return None,
+            };
+            Some(WorkspaceTabSpec {
+                profile_id: profile.map_or("ephemeral", |profile| &profile.id).into(),
+                profile_name: profile.map_or("Ephemeral", |profile| &profile.name).into(),
+                profile_color: profile.map_or_else(|| default_color_for_name("Ephemeral"), |profile| profile.color.clone()),
+                is_ephemeral: profile.is_none(),
+                url,
+            })
+        }).collect();
+        if entries.is_empty() {
+            return Err(language.text(
+                "Buka tab HTTP(S) untuk disimpan.",
+                "Open an HTTP(S) tab to save it.",
+            ).into());
+        }
+        let workspace = create_workspace_preset(&self.data.join("workspaces.json"), name, entries, None)
+            .map_err(|error| {
+                eprintln!("Browserin workspace: {error}");
+                language.text("Workspace gagal disimpan.", "Could not save the workspace.").to_owned()
+            })?;
+        self.workspaces.insert(0, workspace);
+        self.notice.clear();
+        Ok(())
+    }
+
+    fn open_workspace(&mut self, id: &str) -> Result<(), String> {
+        let language = &self.prefs.language;
+        let preset = self.workspaces.iter().find(|workspace| workspace.id == id).ok_or_else(|| {
+            language.text("Workspace tidak tersedia.", "The workspace is unavailable.").to_owned()
+        })?;
+        let pages = workspace_pages(preset, &self.profiles);
+        if pages.is_empty() {
+            return Err(language.text(
+                "Workspace ini tidak memiliki tab yang dapat dibuka.",
+                "This workspace has no tabs that can be opened.",
+            ).into());
+        }
+        if pages.len() > MAX_TABS.saturating_sub(self.tabs.len()) {
+            return Err(language.text(
+                "Tutup beberapa tab untuk membuka Workspace ini.",
+                "Close some tabs before opening this workspace.",
+            ).into());
+        }
+        let skipped = preset.tabs.len() - pages.len();
+        self.notice = if skipped > 0 {
+            if *language == Language::Id {
+                format!("{skipped} tab dilewati karena profil atau alamatnya tidak tersedia.")
+            } else {
+                format!("{skipped} tabs were skipped because their profiles or addresses were unavailable.")
+            }
+        } else {
+            String::new()
+        };
+        for page in pages {
+            self.add(page);
+        }
+        self.active = self.tabs.len() - 1;
+        self.library = skipped > 0;
+        self.mark_session();
         Ok(())
     }
 
@@ -848,6 +968,13 @@ impl Browser {
             } else { Vec::new() },
             "bookmarked": active.page.profile.is_some() && self.bookmarks.is_bookmarked(&active.page.url),
             "bookmarks": bookmarks, "history": history,
+            "workspaces": if self.library {
+                self.workspaces.iter().map(|workspace| json!({
+                    "id": workspace.id, "name": workspace.name, "count": workspace.tabs.len(),
+                })).collect::<Vec<_>>()
+            } else { Vec::new() },
+            "workspaceHasEphemeral": self.library && self.tabs.iter()
+                .any(|tab| tab.page.profile.is_none() && web_url(&tab.page.url).is_some()),
         });
         let _ = self
             .chrome
@@ -901,7 +1028,7 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::{viewport_width, web_url, Command, DevicePresetId};
+    use super::{viewport_width, web_url, workspace_pages, Command, DevicePresetId, ProfileRecord, WorkspacePreset};
 
     #[test]
     fn viewport_presets_use_catalog_width_and_fit_the_window() {
@@ -930,6 +1057,27 @@ mod tests {
         ));
         assert!(serde_json::from_str::<Command>(r#"{"action":"viewport","preset":"pixel8"}"#).is_err());
         assert!(serde_json::from_str::<Command>(r#"{"action":"viewport","tab":6,"preset":"999px"}"#).is_err());
+    }
+
+    #[test]
+    fn workspaces_keep_order_and_never_replace_an_unavailable_profile() {
+        let profile: ProfileRecord = serde_json::from_value(serde_json::json!({
+            "id": "qa", "name": "QA", "color": "#4A70CC",
+        })).unwrap();
+        let workspace: WorkspacePreset = serde_json::from_value(serde_json::json!({
+            "id": "fixture", "name": "Workspace", "updatedAt": 0, "tabs": [
+                {"profileId": "qa", "profileName": "QA", "profileColor": "", "isEphemeral": false, "url": "https://example.test/one"},
+                {"profileId": "deleted", "profileName": "Old", "profileColor": "", "isEphemeral": false, "url": "https://example.test/skip"},
+                {"profileId": "qa", "profileName": "QA", "profileColor": "", "isEphemeral": false, "url": "file:///tmp/skip"},
+                {"profileId": "qa", "profileName": "QA", "profileColor": "", "isEphemeral": true, "url": "https://example.test/temporary"},
+            ],
+        })).unwrap();
+        let pages = workspace_pages(&workspace, &[profile]);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].profile.as_deref(), Some("qa"));
+        assert_eq!(pages[0].url, "https://example.test/one");
+        assert_eq!(pages[1].profile, None);
+        assert_eq!(pages[1].url, "https://example.test/temporary");
     }
 
     #[test]

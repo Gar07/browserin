@@ -46,6 +46,16 @@
   label, .row { display: flex; align-items: center; gap: 7px; margin: 5px 0; }
   label { justify-content: space-between; }
   #profile-name { width: 100%; min-width: 0; padding: 0 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+  #workspace-form { flex-wrap: wrap; }
+  #workspace-name { flex: 1 1 125px; min-width: 0; padding: 0 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+  .workspace-row { display: flex; align-items: center; gap: 7px; }
+  .workspace-row .item { min-width: 0; }
+  .workspace-row .meta { white-space: nowrap; }
+  dialog { max-width: min(400px, 90vw); color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+  dialog p { overflow-wrap: anywhere; }
+  .dialog-title { display: flex; align-items: center; gap: 8px; }
+  .dialog-title svg { flex: none; }
+  dialog .row { justify-content: flex-end; }
   .item { width: 100%; text-align: left; margin: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status { overflow-wrap: anywhere; }
   #tool-configuration { margin: 0 0 16px; }
@@ -125,11 +135,36 @@
         </form>
         <div id="profile-list"></div>
       </section>
+      <section>
+        <h2 id="workspace-title">Workspace</h2>
+        <p id="workspace-hint"></p>
+        <form class="row" id="workspace-form">
+          <input id="workspace-name" maxlength="60" required>
+          <button id="workspace-save" type="submit"></button>
+        </form>
+        <label id="workspace-ephemeral-option" hidden>
+          <span id="workspace-ephemeral-label"></span><input id="workspace-ephemeral" type="checkbox" form="workspace-form">
+        </label>
+        <div id="workspace-list"></div>
+      </section>
       <section><h2 id="bookmarks-title"></h2><div id="bookmarks"></div></section>
       <section><h2 id="history-title"></h2><div id="history"></div></section>
     </div>
   </div>
 </main>
+<dialog id="workspace-delete-dialog" aria-labelledby="workspace-delete-title" aria-describedby="workspace-delete-name">
+  <h2 class="dialog-title">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M10.4 4.5 2.8 18a1.8 1.8 0 0 0 1.6 2.7h15.2a1.8 1.8 0 0 0 1.6-2.7L13.6 4.5a1.8 1.8 0 0 0-3.2 0ZM12 9v4m0 4h.01"/>
+    </svg>
+    <span id="workspace-delete-title"></span>
+  </h2>
+  <p id="workspace-delete-name"></p>
+  <form class="row" method="dialog">
+    <button id="workspace-cancel" value="cancel" autofocus></button>
+    <button id="workspace-delete" value="delete"></button>
+  </form>
+</dialog>
 <script>
   const byId = id => document.getElementById(id);
   const send = (action, data = {}) => window.ipc.postMessage(JSON.stringify({ action, ...data }));
@@ -146,6 +181,11 @@
       "language-label": "Bahasa", "provider-label": "Mesin pencari", "restore-label": "Pulihkan sesi",
       "profiles-title": "Profil", "profile-name": "Nama profil baru", "profile-add": "Buat profil",
       "bookmarks-title": "Bookmark", "history-title": "Riwayat profil",
+      "workspace-name": "Nama Workspace", "workspace-save": "Simpan Workspace",
+      "workspace-hint": "Simpan susunan tab HTTP(S) beserta profilnya.",
+      "workspace-ephemeral-label": "Sertakan alamat Ephemeral",
+      "workspace-delete-title": "Hapus Workspace?", "workspace-cancel": "Batal", "workspace-delete": "Hapus",
+      noWorkspaces: "Belum ada Workspace.", openWorkspace: "Buka Workspace", removeWorkspace: "Hapus Workspace",
       "viewport-label": "Lebar viewport", viewportDefault: "Lebar jendela",
       "mobile-width-label": "Lebar mobile", "mobile-ua-label": "User-Agent iPhone", "mobile-devtools": "Inspektor Mobile",
       desktopDevtools: "Inspektor Desktop", measureDesktop: "Ukur Desktop",
@@ -160,13 +200,18 @@
       "language-label": "Language", "provider-label": "Search engine", "restore-label": "Restore session",
       "profiles-title": "Profiles", "profile-name": "New profile name", "profile-add": "Create profile",
       "bookmarks-title": "Bookmarks", "history-title": "Profile history",
+      "workspace-name": "Workspace name", "workspace-save": "Save Workspace",
+      "workspace-hint": "Save the current HTTP(S) tabs and their profiles.",
+      "workspace-ephemeral-label": "Include Ephemeral addresses",
+      "workspace-delete-title": "Delete Workspace?", "workspace-cancel": "Cancel", "workspace-delete": "Delete",
+      noWorkspaces: "No saved workspaces.", openWorkspace: "Open Workspace", removeWorkspace: "Delete Workspace",
       "viewport-label": "Viewport width", viewportDefault: "Window width",
       "mobile-width-label": "Mobile width", "mobile-ua-label": "iPhone User Agent", "mobile-devtools": "Mobile Inspector",
       desktopDevtools: "Desktop Inspector", measureDesktop: "Measure Desktop",
     },
   };
   let state = {};
-  let tabsKey, profilesKey, libraryKey;
+  let tabsKey, profilesKey, libraryKey, workspacesKey;
   function label(node, text) { node.title = text; node.setAttribute("aria-label", text); }
   function item(text, action) {
     const button = document.createElement("button");
@@ -258,6 +303,44 @@
       for (const id of ["bookmarks", "history"]) byId(id).replaceChildren(...state[id].map(entry =>
         item(entry.title || entry.url, () => send("navigate", {text: entry.url}))));
     }
+    const workspaceName = byId("workspace-name");
+    workspaceName.placeholder = t["workspace-name"];
+    label(workspaceName, t["workspace-name"]);
+    for (const id of ["workspace-save", "workspace-hint", "workspace-ephemeral-label",
+      "workspace-delete-title", "workspace-cancel", "workspace-delete"]) byId(id).textContent = t[id];
+    byId("workspace-ephemeral-option").hidden = !state.workspaceHasEphemeral;
+    if (!state.workspaceHasEphemeral) byId("workspace-ephemeral").checked = false;
+    const workspaceState = JSON.stringify([state.language, state.workspaces]);
+    if (state.library && workspacesKey !== workspaceState) {
+      workspacesKey = workspaceState;
+      if (previous.library && state.workspaces.length > previous.workspaces.length) {
+        workspaceName.value = "";
+        byId("workspace-ephemeral").checked = false;
+      }
+      const rows = state.workspaces.map(workspace => {
+        const row = document.createElement("div");
+        row.className = "workspace-row";
+        const open = item(workspace.name, () => send("open_workspace", {id:workspace.id}));
+        label(open, t.openWorkspace + " " + workspace.name);
+        const count = document.createElement("span");
+        count.className = "meta";
+        count.textContent = workspace.count + (state.language === "en" && workspace.count !== 1 ? " tabs" : " tab");
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = t["workspace-delete"];
+        label(remove, t.removeWorkspace + " " + workspace.name);
+        remove.onclick = () => {
+          const dialog = byId("workspace-delete-dialog");
+          dialog.dataset.workspace = workspace.id;
+          dialog.returnValue = "";
+          byId("workspace-delete-name").textContent = workspace.name;
+          dialog.showModal();
+        };
+        row.append(open, count, remove);
+        return row;
+      });
+      byId("workspace-list").replaceChildren(...(rows.length ? rows : [t.noWorkspaces]));
+    }
     byId("language").value = state.language;
     byId("provider").value = state.provider;
     byId("restore").checked = state.restore;
@@ -266,6 +349,16 @@
   byId("profile-form").onsubmit = event => {
     event.preventDefault();
     send("create_profile", {name:byId("profile-name").value});
+  };
+  byId("workspace-form").onsubmit = event => {
+    event.preventDefault();
+    send("save_workspace", {
+      name: byId("workspace-name").value,
+      include_ephemeral: byId("workspace-ephemeral").checked,
+    });
+  };
+  byId("workspace-delete-dialog").onclose = event => {
+    if (event.target.returnValue === "delete") send("delete_workspace", {id:event.target.dataset.workspace});
   };
   for (const action of ["back", "forward", "reload", "bookmark"]) byId(action).onclick = () => send(action);
   byId("viewport").onchange = event => send("viewport", {tab: state.selected, preset: event.target.value || null});
@@ -282,6 +375,7 @@
   byId("provider").onchange = event => send("search", {provider:event.target.value});
   byId("restore").onchange = event => send("restore", {enabled:event.target.checked});
   document.addEventListener("keydown", event => {
+    if (byId("workspace-delete-dialog").open) return;
     if (event.key === "Escape" && state.library) send("stop_library");
     if (event.key === "F12") { event.preventDefault(); send("developer_tools"); }
     if (!(event.ctrlKey || event.metaKey)) return;
