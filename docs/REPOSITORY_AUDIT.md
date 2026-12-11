@@ -24,3 +24,9 @@ The Gar07 fork published `v1.1.0-rc.3` from commit `2b9b5f17` after package, iso
 Kedua branch `main` kembali tersinkron di `c8a48e4` setelah PR #24 menambahkan pengujian paket Ubuntu 22.04, perbaikan unduhan, dan preset viewport native. Uji instalasi berdampingan kemudian menjalankan prarilis resmi `rc.1` dan fork `rc.3` dengan UUID profil yang sama pada Windows, Ubuntu 24.04, dan macOS 26. Masing-masing mempertahankan cookie dan penyimpanan situs sendiri, termasuk saat build resmi dibuka ulang setelah build fork dihapus. [PR #24](https://github.com/insansimple/browserin/pull/24) | [Uji instalasi antarkanal](https://github.com/Gar07/browserin/actions/runs/48539776615)
 
 Both `main` branches reached `c8a48e4` after PR #24 added Ubuntu 22.04 package checks, download fixes, and native viewport presets. A separate side-by-side test verified that official `rc.1` and fork `rc.3` isolated site data when using the same profile UUID on Windows, Ubuntu 24.04, and macOS 26. The official app retained that data after removal of the fork build.
+
+## Sinkronisasi 11 Desember 2026 / December 11, 2026 sync
+
+Kedua `main` mencapai `4cfee52` setelah benchmark Windows dan User-Agent Mobile masuk upstream. Uji lokal Windows 11 berawal dari paket resmi `v1.0.9` dan berlanjut ke installer resmi dari commit itu. Site fixture masih membaca cookie dan `localStorage` profil setelah upgrade dan rollback. [Rilis v1.0.9](https://github.com/insansimple/browserin/releases/tag/v1.0.9) | [Build resmi 4cfee52](https://github.com/insansimple/browserin/actions/runs/48698899357)
+
+Both `main` branches reached `4cfee52` after the Windows benchmark and Mobile pane user agent landed. On Windows 11, a local test upgraded the official `v1.0.9` installer to the official build from that commit and rolled it back. The same test profile retained its cookie and local storage throughout.

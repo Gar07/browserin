@@ -23,3 +23,9 @@ Untuk uji Toolbox Windows, gunakan server HTTP lokal dengan respons tertunda, ha
 Buka Web Diagnostics dari kartu Toolbox dan `Ctrl+Shift+Y`. Periksa fokus dan urutan keyboard, nama dropdown dengan Narrator, tab konfigurasi ketika dua alat aktif, jendela sempit, serta tema kontras tinggi. Pindah tab atau halaman saat pengukuran berlangsung untuk memastikan hasil lama tidak muncul di panel aktif.
 
 Untuk rollback, tutup Browserin, cadangkan direktori data dan pengaturan, pasang kembali paket sebelumnya, lalu pulihkan cadangan yang cocok bila skema berbeda. Uji bookmark dan pemisahan akun dengan profil uji sebelum memakai profil utama. [Paket sebelumnya](https://github.com/insansimple/browserin/releases) | [Langkah build dan paket terperinci](../RELEASE.md)
+
+Untuk menguji upgrade Windows di kanal resmi, simpan setiap installer terverifikasi di folder yang sama dengan EXE portable pasangannya. Gunakan akun Windows khusus pengujian yang bebas dari instalasi Browserin resmi.
+
+```powershell
+python packaging/unix/lifecycle.py .\baseline\Browserin-win-x64-setup.exe .\candidate\Browserin-win-x64-setup.exe --official
+```

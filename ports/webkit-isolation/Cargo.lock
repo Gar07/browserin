@@ -92,6 +92,11 @@ dependencies = [
 name = "browserin-webkit-isolation"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "gtk",
+ "objc2",
+ "objc2-foundation",
+ "objc2-web-kit",
  "tao",
  "uuid",
  "webkit2gtk",
