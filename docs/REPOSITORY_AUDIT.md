@@ -30,3 +30,35 @@ Both `main` branches reached `c8a48e4` after PR #24 added Ubuntu 22.04 package c
 Kedua `main` mencapai `4cfee52` setelah benchmark Windows dan User-Agent Mobile masuk upstream. Uji lokal Windows 11 berawal dari paket resmi `v1.0.9` dan berlanjut ke installer resmi dari commit itu. Site fixture masih membaca cookie dan `localStorage` profil setelah upgrade dan rollback. [Rilis v1.0.9](https://github.com/insansimple/browserin/releases/tag/v1.0.9) | [Build resmi 4cfee52](https://github.com/insansimple/browserin/actions/runs/48698899357)
 
 Both `main` branches reached `4cfee52` after the Windows benchmark and Mobile pane user agent landed. On Windows 11, a local test upgraded the official `v1.0.9` installer to the official build from that commit and rolled it back. The same test profile retained its cookie and local storage throughout.
+
+### Pembersihan setelah Workspace / Cleanup after Workspace
+
+Workspace diuji dari paket fork pada `a01e39e`. Setelah pemeriksaan upstream lulus dan PR #34 digabung, `main` fork diperbarui secara fast-forward ke `439a101fd754a2e6c5fcb1a81d3e77840f0eab2b`. [Paket fork](https://github.com/Gar07/browserin/actions/runs/48702759333) | [PR #34](https://github.com/insansimple/browserin/pull/34)
+
+Ke-17 branch di bawah dihapus dari fork dan checkout lokal setelah tip masing-masing dipastikan tercakup di kedua `main`. Pemeriksaan mengecualikan setiap branch yang dipakai PR terbuka atau worktree. SHA berikut dapat dipakai untuk membuat kembali branch jika diperlukan.
+
+The 17 branches below were removed from the fork and the local checkout after their tips were confirmed reachable from both default branches. Open PRs and worktrees were checked before deletion. Each SHA can be used to recreate its branch.
+
+| Branch | SHA terakhir / Last SHA |
+|---|---|
+| `release/browserin-channel-qa` | `40617783a93ee1ae7692b5ad287129babc3af80e` |
+| `release/browserin-docs-qualification` | `9115ccbdc4bc7ec613658684a47cf12ffcddec25` |
+| `release/browserin-native-parity` | `12b3d9d0556828c932b16c5bca2f00822f0fb459` |
+| `release/browserin-native-tools` | `50149763518c842f9489259210ce85560df9584f` |
+| `release/browserin-package-qa` | `fa9aa716bfd551ecac29b43c449ed9b2eafbdf3d` |
+| `release/browserin-platform-lifecycle` | `ee854e592a470fc2d0bb26d9810a70cdcfded224` |
+| `release/browserin-project-foundation` | `d0e4c9d88e9755f09b64fabd30f8a6bc492a7fda` |
+| `release/browserin-release-benchmark` | `c8f4f5a0ea55e9eac82d018165da9f2a159a56f2` |
+| `release/browserin-stable-readiness` | `955d0ba63247e14f98127f7aacfbaa83c9da60f1` |
+| `release/browserin-stable-upgrade` | `31bd9159a16010459fb499baf09fccdc3b141b2c` |
+| `release/browserin-toolbox` | `b50e81b659bd838faf47b7e63eb4d6355259b4dc` |
+| `release/browserin-webkit-dual-view` | `77a8d5f5ea021cce570155d5c51122038a8a117d` |
+| `release/browserin-webkit-mobile-ua` | `c2af119a2ca36cba715001fd9a6330919d4958eb` |
+| `release/browserin-webkit-pane-diagnostics` | `ffd967d1b627b567e1946700d61346ae46d92025` |
+| `release/browserin-webkit-viewport` | `8e8ac04a9bbe716ef78a171f5736927e996be3a1` |
+| `release/browserin-webkit-workspaces` | `a01e39e9ab67dd4ba5f55c24d5abf06eef40e3be` |
+| `release/browserin-windows-offline-qa` | `a02a37325ff388f6b28a88b0a478dddc0f426e63` |
+
+Branch worktree, Dependabot, kandidat aktif, dan titik rollback rilis dipertahankan. Upstream PR #22 masih punya commit eksperimen. Implementasi probe di `main` sudah menguji dua profil reguler dan dua Ephemeral secara bersamaan, popup, dan restart. [PR #22](https://github.com/insansimple/browserin/pull/22) | [Probe isolasi](../ports/webkit-isolation/isolation.py)
+
+Active worktree branches, Dependabot updates, the candidate branch, and release rollback refs were retained. Upstream PR #22 retains its experimental commits. The probe on `main` covers concurrent regular and Ephemeral profiles, popups, and restart.
