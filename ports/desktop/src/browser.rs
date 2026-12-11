@@ -14,7 +14,7 @@ use roletab_core::mobile_sim::{
 use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
 use roletab_core::profile::{create_profile_record, load_profiles_store, ProfileRecord};
-use roletab_core::responsive::{compact_split_widths, MobilePreset};
+use roletab_core::responsive::{compact_split_widths, MobilePreset, PaneRole};
 use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
 use roletab_core::state::{load_preferences, save_preferences, AppPreferences, Language};
 use serde::Deserialize;
@@ -100,7 +100,8 @@ enum Command {
     StopLibrary,
     DeveloperTools,
     MobileDeveloperTools { tab: u64 },
-    MeasureNavigation,
+    MeasureNavigation { tab: u64 },
+    TimingPane { tab: u64, pane: PaneRole },
     Viewport { tab: u64, preset: Option<DevicePresetId> },
     DualView { tab: u64, enabled: bool },
     MobileWidth { tab: u64, preset: MobilePreset },
@@ -114,7 +115,13 @@ enum BrowserEvent {
     Command(Command),
     Page(u64, String, PageLoadEvent),
     Title(u64, String),
-    Timing { tab: u64, request: uuid::Uuid, result: Option<NavigationTiming> },
+    MobilePage {
+        tab: u64,
+        instance: uuid::Uuid,
+        phase: PageLoadEvent,
+        url: String,
+    },
+    Timing(TimingRequest, Option<NavigationTiming>),
     Download(Result<PathBuf, String>),
 }
 
@@ -130,15 +137,50 @@ struct Tab {
     page: Page,
     title: String,
     loading: bool,
-    timing: Option<NavigationTiming>,
+    timing: PaneTiming,
+    timing_pane: PaneRole,
     viewport: Option<DevicePresetId>,
     dual_view: Option<DualView>,
 }
 
 struct DualView {
     mobile: WebView,
+    instance: uuid::Uuid,
+    timing: PaneTiming,
     preset: MobilePreset,
     mobile_user_agent: bool,
+}
+
+#[derive(Default)]
+struct PaneTiming {
+    ready: bool,
+    sample: Option<NavigationTiming>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TimingRequest {
+    tab: u64,
+    pane: PaneRole,
+    id: uuid::Uuid,
+}
+
+impl Tab {
+    fn timing_target(&self) -> Option<(&WebView, &PaneTiming)> {
+        match self.timing_pane {
+            PaneRole::Desktop => Some((self.view.as_ref()?, &self.timing)),
+            PaneRole::Mobile => {
+                let dual = self.dual_view.as_ref()?;
+                Some((&dual.mobile, &dual.timing))
+            }
+        }
+    }
+
+    fn selected_timing(&mut self) -> Option<&mut PaneTiming> {
+        match self.timing_pane {
+            PaneRole::Desktop => Some(&mut self.timing),
+            PaneRole::Mobile => self.dual_view.as_mut().map(|dual| &mut dual.timing),
+        }
+    }
 }
 
 struct Browser {
@@ -157,7 +199,7 @@ struct Browser {
     next_id: u64,
     chrome_ready: bool,
     library: bool,
-    timing_request: Option<(u64, uuid::Uuid)>,
+    timing_request: Option<TimingRequest>,
     notice: String,
     save_at: Option<Instant>,
     session_dirty: bool,
@@ -355,7 +397,8 @@ impl Browser {
             title: String::new(),
             loading: false,
             page,
-            timing: None,
+            timing: PaneTiming::default(),
+            timing_pane: PaneRole::Desktop,
             viewport: None,
             dual_view: None,
         });
@@ -479,14 +522,16 @@ impl Browser {
             }
             BrowserEvent::Page(id, url, phase) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                    let url = web_url(&url);
                     tab.loading = matches!(phase, PageLoadEvent::Started);
-                    if tab.loading {
-                        tab.timing = None;
-                        if self.timing_request.is_some_and(|(pending, _)| pending == id) {
-                            self.timing_request = None;
-                        }
+                    tab.timing.ready = !tab.loading && url.is_some();
+                    tab.timing.sample = None;
+                    if self.timing_request.is_some_and(|pending| {
+                        pending.tab == id && pending.pane == PaneRole::Desktop
+                    }) {
+                        self.timing_request = None;
                     }
-                    if let Some(url) = web_url(&url) {
+                    if let Some(url) = url {
                         tab.page.url = url.to_string();
                         if !tab.loading && self.prefs.save_history {
                             if let Some(profile) = &tab.page.profile {
@@ -502,16 +547,36 @@ impl Browser {
                     }
                 }
             }
+            BrowserEvent::MobilePage { tab, instance, phase, url } => {
+                if let Some(dual) = self.tabs
+                    .iter_mut()
+                    .find(|entry| entry.id == tab)
+                    .and_then(|entry| entry.dual_view.as_mut())
+                    .filter(|dual| dual.instance == instance)
+                {
+                    dual.timing.ready =
+                        matches!(phase, PageLoadEvent::Finished) && web_url(&url).is_some();
+                    dual.timing.sample = None;
+                    if self.timing_request.is_some_and(|pending| {
+                        pending.tab == tab && pending.pane == PaneRole::Mobile
+                    }) {
+                        self.timing_request = None;
+                    }
+                }
+            }
             BrowserEvent::Title(id, title) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.title = title;
                 }
             }
-            BrowserEvent::Timing { tab, request, result } => {
-                if self.timing_request == Some((tab, request)) {
+            BrowserEvent::Timing(request, result) => {
+                if self.timing_request == Some(request) {
                     self.timing_request = None;
-                    if let Some(active) = self.tabs.get_mut(self.active).filter(|active| active.id == tab && !active.loading) {
-                        active.timing = result;
+                    let active = &mut self.tabs[self.active];
+                    if self.library && active.id == request.tab && active.timing_pane == request.pane {
+                        if let Some(timing) = active.selected_timing().filter(|timing| timing.ready) {
+                            timing.sample = result;
+                        }
                     }
                 }
             }
@@ -524,7 +589,10 @@ impl Browser {
                 relayout = true;
             }
         }
-        if self.timing_request.is_some_and(|(tab, _)| self.tabs[self.active].id != tab || !self.library) {
+        let active = &self.tabs[self.active];
+        if self.timing_request.is_some_and(|pending| {
+            active.id != pending.tab || active.timing_pane != pending.pane || !self.library
+        }) {
             self.timing_request = None;
         }
         if relayout {
@@ -535,7 +603,13 @@ impl Browser {
 
     fn command(&mut self, command: Command) -> Result<(), String> {
         match command {
-            Command::MeasureNavigation => self.measure_navigation()?,
+            Command::MeasureNavigation { tab } => self.measure_navigation(tab)?,
+            Command::TimingPane { tab, pane } => {
+                let active = &mut self.tabs[self.active];
+                if self.library && active.id == tab && active.dual_view.is_some() {
+                    active.timing_pane = pane;
+                }
+            }
             Command::Ready => {
                 self.chrome_ready = true;
                 self.window.set_visible(true);
@@ -612,6 +686,7 @@ impl Browser {
                 mobile.map_err(|error| error.to_string())?;
             }
             Command::Back | Command::Forward | Command::Reload => {
+                self.timing_request = None;
                 let active = &self.tabs[self.active];
                 if let Some(view) = &active.view {
                     platform::navigate(view, &command);
@@ -738,6 +813,7 @@ impl Browser {
         }
         if !enabled {
             tab.dual_view = None;
+            tab.timing_pane = PaneRole::Desktop;
             return Ok(());
         }
         let Some((primary, url)) = tab.view.as_ref().zip(web_url(&tab.page.url)) else {
@@ -750,12 +826,23 @@ impl Browser {
                 )
                 .into());
         };
+        let instance = uuid::Uuid::new_v4();
+        let proxy = self.proxy.clone();
         let mobile = self
             .platform
             .build_companion(
                 &self.window,
                 primary,
-                site_webview(WebViewBuilder::new()).with_focused(false),
+                site_webview(WebViewBuilder::new())
+                    .with_focused(false)
+                    .with_on_page_load_handler(move |phase, url| {
+                        let _ = proxy.send_event(BrowserEvent::MobilePage {
+                            tab: id,
+                            instance,
+                            phase,
+                            url,
+                        });
+                    }),
                 download_completion(&self.proxy),
             )
             .map_err(|error| error.to_string())?;
@@ -765,6 +852,8 @@ impl Browser {
         tab.viewport = None;
         tab.dual_view = Some(DualView {
             mobile,
+            instance,
+            timing: PaneTiming::default(),
             preset: MobilePreset::default(),
             mobile_user_agent: false,
         });
@@ -774,27 +863,31 @@ impl Browser {
         Ok(())
     }
 
-    fn measure_navigation(&mut self) -> Result<(), String> {
-        self.timing_request = None;
-        let tab = &mut self.tabs[self.active];
-        tab.timing = None;
-        if !self.library || tab.loading || web_url(&tab.page.url).is_none() {
+    fn measure_navigation(&mut self, id: u64) -> Result<(), String> {
+        let tab = &self.tabs[self.active];
+        if !self.library || tab.id != id || self.timing_request.is_some() {
             return Ok(());
         }
-        let Some(view) = &tab.view else { return Ok(()); };
-        let id = tab.id;
-        let request = uuid::Uuid::new_v4();
+        let Some((view, _)) = tab.timing_target().filter(|(_, timing)| timing.ready) else {
+            return Ok(());
+        };
+        let request = TimingRequest {
+            tab: id,
+            pane: tab.timing_pane,
+            id: uuid::Uuid::new_v4(),
+        };
         let proxy = self.proxy.clone();
         view.evaluate_script_with_callback(TIMING_SCRIPT, move |raw| {
             let result = NavigationTiming::parse(&raw);
-            let _ = proxy.send_event(BrowserEvent::Timing { tab: id, request, result });
+            let _ = proxy.send_event(BrowserEvent::Timing(request, result));
         }).map_err(|error| error.to_string())?;
-        self.timing_request = Some((id, request));
+        self.timing_request = Some(request);
         Ok(())
     }
 
     fn render(&self) {
         let active = &self.tabs[self.active];
+        let timing = active.timing_target().map(|(_, timing)| timing);
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -833,9 +926,10 @@ impl Browser {
             "profiles": self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
             "defaultProfile": self.default_profile(), "language": self.prefs.language,
             "provider": self.prefs.search_provider, "restore": self.prefs.restore_session,
-            "timing": if self.library { active.timing.as_ref().map(|timing| timing.display(&self.prefs.language)) } else { None },
-            "measuring": self.timing_request.is_some_and(|(tab, _)| tab == active.id),
-            "canMeasure": active.view.is_some() && !active.loading && web_url(&active.page.url).is_some(),
+            "timing": if self.library { timing.and_then(|timing| timing.sample.as_ref()).map(|sample| sample.display(&self.prefs.language)) } else { None },
+            "timingPane": active.timing_pane.tag(),
+            "measuring": self.timing_request.is_some(),
+            "canMeasure": timing.is_some_and(|timing| timing.ready),
             "library": self.library, "viewport": active.viewport, "notice": self.notice,
             "dualView": active.dual_view.as_ref().map(|dual| json!({
                 "preset": dual.preset, "width": dual.preset.width_dip(),
@@ -901,7 +995,7 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::{viewport_width, web_url, Command, DevicePresetId};
+    use super::{viewport_width, web_url, Command, DevicePresetId, PaneRole};
 
     #[test]
     fn viewport_presets_use_catalog_width_and_fit_the_window() {
@@ -930,6 +1024,22 @@ mod tests {
         ));
         assert!(serde_json::from_str::<Command>(r#"{"action":"viewport","preset":"pixel8"}"#).is_err());
         assert!(serde_json::from_str::<Command>(r#"{"action":"viewport","tab":6,"preset":"999px"}"#).is_err());
+    }
+
+    #[test]
+    fn navigation_diagnostics_commands_require_a_tab_and_known_pane() {
+        let command = serde_json::from_str::<Command>(
+            r#"{"action":"timing_pane","tab":8,"pane":"mobile"}"#,
+        )
+        .unwrap();
+        assert!(matches!(command, Command::TimingPane { tab: 8, pane: PaneRole::Mobile }));
+        assert!(serde_json::from_str::<Command>(
+            r#"{"action":"timing_pane","tab":8,"pane":"both"}"#,
+        )
+        .is_err());
+        assert!(
+            serde_json::from_str::<Command>(r#"{"action":"measure_navigation"}"#).is_err()
+        );
     }
 
     #[test]

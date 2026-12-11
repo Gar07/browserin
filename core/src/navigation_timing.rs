@@ -6,8 +6,9 @@ pub const TIMING_SCRIPT: &str = r#"(() => {
     if (!['http:', 'https:'].includes(location.protocol)) return null;
     const n = performance.getEntriesByType('navigation')[0];
     if (!n) return null;
-    const phase = (a, b) => a > 0 && b > a && n.transferSize > 0 && !n.workerStart ? b - a : null;
-    const sinceStart = end => end > n.startTime ? end - n.startTime : null;
+    const bounded = value => typeof value === 'number' && value >= 0 && value <= 86400000 ? value : null;
+    const phase = (a, b) => a > 0 && b > a && n.transferSize > 0 && !n.workerStart ? bounded(b - a) : null;
+    const sinceStart = end => end > n.startTime ? bounded(end - n.startTime) : null;
     const resources = performance.getEntriesByType('resource').length;
     return [
         phase(n.domainLookupStart, n.domainLookupEnd),
@@ -18,7 +19,7 @@ pub const TIMING_SCRIPT: &str = r#"(() => {
         sinceStart(performance.getEntriesByName('first-contentful-paint', 'paint')[0]?.startTime),
         sinceStart(n.domContentLoadedEventEnd),
         sinceStart(n.loadEventEnd),
-        Number.isSafeInteger(resources) && resources >= 0 && resources <= 4294967295 ? resources : 0
+        typeof resources === 'number' && resources % 1 === 0 && resources >= 0 && resources <= 4294967295 ? resources : 0
     ];
 })()"#;
 
