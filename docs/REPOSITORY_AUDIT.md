@@ -63,6 +63,27 @@ Branch worktree, Dependabot, kandidat aktif, dan titik rollback rilis dipertahan
 
 Active worktree branches, Dependabot updates, the candidate branch, and release rollback refs were retained. Upstream PR #22 retains its experimental commits. The probe on `main` covers concurrent regular and Ephemeral profiles, popups, and restart.
 
+### Sinkronisasi versi paket / Package version sync
+
+`main` di fork dan upstream mencapai `624047c3cafcf2803f37527f28d592d530f35003` setelah PR #40 digabung. Pemeriksaan di fork menguji paket Windows, Ubuntu 22.04 dan 24.04, serta macOS Apple Silicon. Tujuh job CI dan probe upstream lulus pada `5c0c7d9` sebelum merge. [PR #40](https://github.com/insansimple/browserin/pull/40) | [Paket fork](https://github.com/Gar07/browserin/actions/runs/48748002863)
+
+The fork and upstream default branches reached `624047c3cafcf2803f37527f28d592d530f35003` after PR #40 merged. Fork packaging covered Windows, Ubuntu 22.04 and 24.04, and Apple Silicon macOS. Seven upstream CI and WebKit probe jobs passed on `5c0c7d9` before merge. [PR #40](https://github.com/insansimple/browserin/pull/40) | [Fork packages](https://github.com/Gar07/browserin/actions/runs/48748002863)
+
+Enam cabang fitur berikut dihapus dari fork dan checkout lokal. Tip masing-masing sudah tercakup di kedua `main`. Pemeriksaan juga mencocokkan SHA remote dan memastikan cabang tidak dipakai PR terbuka atau worktree. Each commit remains reachable from both default branches and can be used to recreate its branch.
+
+| Cabang / Branch | SHA terakhir / Last SHA |
+|---|---|
+| `release/browserin-download-history` | `f2f9d77e1cd8727a9797ba9970c799f4f6a7d3a0` |
+| `release/browserin-package-size-gate` | `689f36ee54030389b1343d4f9aae128fb11b1347` |
+| `release/browserin-rc5-qualification` | `02f6fa398226e6d0ca8b6a89354f4a0a42554655` |
+| `release/browserin-repo-audit` | `783250dcbd1efc2fc2bdbaedcc1b5b9fe6e97020` |
+| `release/browserin-webkit-filter` | `9c4acc3280b14ba15485f080d9f3b85e2c05f5b8` |
+| `release/browserin-native-build-version` | `5c0c7d995fd4520789b36365077714bbbe1fb2c6` |
+
+Cabang Dependabot, worktree, probe, dan rollback tetap tersedia. PR upstream #22 menjalankan profil macOS secara terpisah, sehingga penerapannya akan mengurangi cakupan uji isolasi serentak yang sudah berjalan di `main`. PR dan commit eksperimen dipertahankan sebagai referensi. Rilis `rc.5` di fork dan `rc.1` di upstream tetap berstatus prarilis. Rilis stabil terbaru upstream masih `v1.0.9`. [PR #22](https://github.com/insansimple/browserin/pull/22) | [Fork rc.5](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5) | [Rilis stabil upstream](https://github.com/insansimple/browserin/releases/latest)
+
+Dependabot, active worktree, probe, and rollback branches remain available. The macOS probe in upstream PR #22 serializes profiles. Merging it would reduce the concurrent isolation coverage already in `main`. The experimental PR remains available for reference. The fork's `rc.5` and upstream's `rc.1` are still prereleases. Upstream's latest stable release is `v1.0.9`. [PR #22](https://github.com/insansimple/browserin/pull/22) | [Fork rc.5](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5) | [Upstream stable release](https://github.com/insansimple/browserin/releases/latest)
+
 ### Setelah rc.5 / After rc.5
 
 Kedua `main` mencapai `ed788eb603755baca8119f611134a831c4301f02` setelah perbaikan riwayat unduhan, catatan audit, dan filter WebKit digabung lewat PR #35, #36, dan #37. Tag fork `v1.1.0-rc.5` tetap menunjuk ke `5cfa8d0e678feec809f59f3c031d4ffdd3c124e8`, commit yang dipakai untuk membuat paket prarilis dan memverifikasi manifest SHA-256. [PR #35](https://github.com/insansimple/browserin/pull/35) | [PR #36](https://github.com/insansimple/browserin/pull/36) | [PR #37](https://github.com/insansimple/browserin/pull/37) | [Prarilis fork](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5)
