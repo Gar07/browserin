@@ -1,12 +1,10 @@
-"""Exercise the installed WebKit browser with tracker requests on loopback."""
+"""Exercise the installed WebKitGTK browser with tracker requests on loopback."""
 
-import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import socket
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -31,7 +29,7 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path == "/" and host == PAGE:
             content_type = "text/html"
             args = json.dumps([
-                f"{self.server.scheme}://{host}:{self.server.server_port}/script"
+                f"http://{host}:{self.server.server_port}/script"
                 for host in (TRACKER, LOOKALIKE)
             ])
             body = f"""<!doctype html><title>Browserin content-filter fixture</title>
@@ -72,14 +70,7 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    parser.add_argument("--cert", type=Path)
-    parser.add_argument("--key", type=Path)
-    args = parser.parse_args()
-    if bool(args.cert) != bool(args.key):
-        parser.error("--cert and --key are required together")
-    binary = str(args.binary.resolve(strict=True))
+    binary = str(Path(sys.argv[1]).resolve(strict=True))
     app_id = os.environ["BROWSERIN_BUNDLE_ID"]
     for host in (PAGE, TRACKER, LOOKALIKE):
         addresses = {info[4][0] for info in socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)}
@@ -91,15 +82,8 @@ def main():
         ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server,
     ):
         home = Path(data)
-        root = home if sys.platform == "linux" else home / "Library" / "Application Support"
-        prefs = root / app_id / "preferences.json"
+        prefs = home / app_id / "preferences.json"
         env = {**os.environ, "HOME": data, "XDG_DATA_HOME": data, "XDG_CONFIG_HOME": data}
-        server.scheme = "http"
-        if args.cert:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(args.cert, args.key)
-            server.socket = context.wrap_socket(server.socket, server_side=True)
-            server.scheme = "https"
         server.done = threading.Event()
         server.lock = threading.Lock()
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -115,7 +99,7 @@ def main():
                 server.hits = []
                 server.requests = []
                 server.result = {}
-                url = f"{server.scheme}://{PAGE}:{server.server_port}/"
+                url = f"http://{PAGE}:{server.server_port}/"
                 with subprocess.Popen([binary, url], env=env) as app:
                     try:
                         if not server.done.wait(45):
