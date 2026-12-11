@@ -62,3 +62,9 @@ The 17 branches below were removed from the fork and the local checkout after th
 Branch worktree, Dependabot, kandidat aktif, dan titik rollback rilis dipertahankan. Upstream PR #22 masih punya commit eksperimen. Implementasi probe di `main` sudah menguji dua profil reguler dan dua Ephemeral secara bersamaan, popup, dan restart. [PR #22](https://github.com/insansimple/browserin/pull/22) | [Probe isolasi](../ports/webkit-isolation/isolation.py)
 
 Active worktree branches, Dependabot updates, the candidate branch, and release rollback refs were retained. Upstream PR #22 retains its experimental commits. The probe on `main` covers concurrent regular and Ephemeral profiles, popups, and restart.
+
+### Setelah rc.5 / After rc.5
+
+Kedua `main` mencapai `ed788eb603755baca8119f611134a831c4301f02` setelah perbaikan riwayat unduhan, catatan audit, dan filter WebKit digabung lewat PR #35, #36, dan #37. Tag fork `v1.1.0-rc.5` tetap menunjuk ke `5cfa8d0e678feec809f59f3c031d4ffdd3c124e8`, commit yang dipakai untuk membuat paket prarilis dan memverifikasi manifest SHA-256. [PR #35](https://github.com/insansimple/browserin/pull/35) | [PR #36](https://github.com/insansimple/browserin/pull/36) | [PR #37](https://github.com/insansimple/browserin/pull/37) | [Prarilis fork](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5)
+
+Both default branches reached `ed788eb` after the download history fix, audit record, and WebKit filter merged. The fork rc.5 tag preserves the verified package commit. Post-publication isolation checks confirmed separate site data when official rc.1 and fork rc.5 were installed side by side. [Channel isolation](https://github.com/Gar07/browserin/actions/runs/48743576789)

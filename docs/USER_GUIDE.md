@@ -40,7 +40,7 @@ In the library, use **Save Workspace** to keep a group of open HTTP(S) tabs and 
 
 In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
 
-On Linux and macOS development builds, open the address bar shield to see filter status and settings. **Exclude Site** pauses the bundled third-party domain filter for that domain and its subdomains. Open the domain where you added the exception, select **Enable Filter**, and reload to restore protection. Local development hosts are excluded automatically.
+In the rc.5 preview for Linux and macOS, open the address bar shield to see filter status and settings. **Exclude Site** pauses the bundled third-party domain filter for that domain and its subdomains. Open the domain where you added the exception, select **Enable Filter**, and reload to restore protection. Local development hosts are excluded automatically.
 
 ## Backup and recovery
 

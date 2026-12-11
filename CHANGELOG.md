@@ -2,14 +2,25 @@
 
 Release versions use Semantic Versioning. See [GitHub Releases](https://github.com/insansimple/browserin/releases) for historical binaries and published notes.
 
-## Unreleased
+## 1.1.0-rc.5 · Gar07 Preview
 
 - Save and reopen workspaces with shared profile IDs on native Linux and macOS.
 - Add native WebKit filtering for bundled third-party ad and tracker domains on Linux and macOS, with site exceptions and a status control beside the address bar.
-- Add native Dual-View with one profile session, per-pane Web Inspector, mobile width presets, and an optional iPhone user agent on Linux and macOS.
 - Measure Desktop and Mobile navigation separately in the Linux and macOS Toolbox.
-- Add per-tab viewport width presets to the native Linux and macOS Toolbox.
-- Keep both Dual-View panes visible beside the Toolbox on wide Windows windows. Added repeatable package upgrade and rollback checks.
+- Commit completed download history atomically before exposing its final status.
+- Verified upgrade, removal, and rollback on Windows, Ubuntu 22.04 and 24.04, and macOS 15 and 26. [Fork prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5) | [Package lifecycle](https://github.com/Gar07/browserin/actions/runs/48742889617)
+
+## 1.1.0-rc.4 · Gar07 Preview
+
+- Add native Dual-View with one profile session, a Web Inspector for each pane, mobile width presets, and an optional iPhone user agent on Linux and macOS.
+- Add per-tab viewport width presets to the native Linux and macOS Toolbox and improve Windows Toolbox keyboard focus.
+- Add repeatable Windows startup, tab switching, and memory measurements. [Fork prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.4)
+
+## 1.1.0-rc.3 · Gar07 Preview
+
+- Keep both Dual-View panes visible beside the Toolbox on wide Windows windows.
+- Harden native downloads and use the system Downloads folder on Linux.
+- Verify the same Debian package on Ubuntu 22.04 and add repeatable upgrade and rollback checks. [Fork prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.3)
 
 ## 1.1.0-rc.2 · Gar07 Preview
 
