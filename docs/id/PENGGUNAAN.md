@@ -16,7 +16,7 @@ Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, 
 
 Di Windows, perisai situs menampilkan status pemblokiran. Pilih tingkat Agresif di pengaturan untuk memakai daftar pelacak pihak ketiga dan pengecualian kompatibilitas EasyPrivacy.
 
-Pada build pengembangan Linux dan macOS, klik perisai di bilah alamat untuk melihat status dan membuka pengaturan. Pilih **Kecualikan Situs** jika filter mengganggu halaman. Pengecualian berlaku pada domain dan subdomainnya. Pilih **Aktifkan Filter** dari domain asal untuk menghapus pengecualian, lalu muat ulang halaman. Browserin mengecualikan localhost secara otomatis agar server pengembangan tetap bisa dipakai.
+Pada prarilis rc.5 di Linux dan macOS, klik perisai di bilah alamat untuk melihat status dan membuka pengaturan. Pilih **Kecualikan Situs** jika filter mengganggu halaman. Pengecualian berlaku pada domain dan subdomainnya. Pilih **Aktifkan Filter** dari domain asal untuk menghapus pengecualian, lalu muat ulang halaman. Browserin mengecualikan localhost secara otomatis agar server pengembangan tetap bisa dipakai.
 
 Aktifkan **Dual-View** di panel yang sama untuk membandingkan Desktop dan Mobile dengan satu sesi situs. Kolom alamat dan tombol navigasi mengendalikan kedua pane. Tautan dan formulir bekerja di halaman masing-masing. Pilih **Inspektor Desktop** atau **Inspektor Mobile** untuk memeriksa pane terkait. Di **Pane pengukuran**, pilih Desktop atau Mobile, lalu tekan **Ukur Ulang**. Setiap pane menyimpan hasilnya hingga navigasi berikutnya.
 
