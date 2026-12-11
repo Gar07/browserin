@@ -112,6 +112,7 @@ jobs:
           - os: macos-26
             asset: Browserin-macos-arm64.dmg
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps:
@@ -150,6 +151,9 @@ jobs:
           fi
           bash packaging/unix/package.sh "$version" "$channel"
       - if: runner.os == 'Linux'
+        name: Route fixture hosts to loopback
+        run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
+      - if: runner.os == 'Linux'
         name: Install, launch, and remove the Debian package
         run: |
           test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$BROWSERIN_PACKAGE"
@@ -158,6 +162,7 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --dual-view
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --workspaces
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/$BROWSERIN_PACKAGE"
           sudo dpkg -r "$BROWSERIN_PACKAGE"
           test ! -x "/usr/bin/$BROWSERIN_PACKAGE"
       - if: runner.os == 'macOS'
@@ -188,11 +193,15 @@ jobs:
         with:
           name: Browserin-linux-x64.deb
           path: dist
+      - name: Route fixture hosts to loopback
+        run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
       - name: Install, launch, and remove the Ubuntu 24.04 build on Ubuntu 22.04
         run: |
           expected=browserin
+          export BROWSERIN_BUNDLE_ID=com.browserin.browser
           if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
             expected=browserin-preview
+            export BROWSERIN_BUNDLE_ID=com.gar07.browserin.preview
           fi
           test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$expected"
           sudo apt-get update
@@ -200,5 +209,6 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --dual-view
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --workspaces
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/$expected"
           sudo dpkg -r "$expected"
           test ! -x "/usr/bin/$expected"

@@ -38,6 +38,10 @@
   #role { max-width: min(170px, 27vw); }
   #address { min-width: 0; flex: 1; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 0 11px; }
   .icon { width: 34px; padding: 0; flex-shrink: 0; }
+  #filter-settings svg { width: 17px; height: 17px; vertical-align: middle; }
+  #filter-settings[data-status="on"] { color: var(--accent); }
+  #filter-section { scroll-margin-top: 100px; }
+  #filter-domain, #filter-reason { overflow-wrap: anywhere; }
   #panel, #start { max-width: 820px; margin: 24px auto; padding: 0 20px 24px; }
   .sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); gap: 16px; }
   section { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 13px; min-width: 0; }
@@ -85,6 +89,13 @@
     <button class="icon" id="reload" type="button">↻</button>
     <input type="text" id="address" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button class="icon" id="bookmark" type="button">☆</button>
+    <button class="icon" id="filter-settings" type="button" aria-controls="filter-section">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l7 3v5c0 4.3-2.8 7.7-7 10-4.2-2.3-7-5.7-7-10V6z"/>
+        <path id="filter-check" d="m9 12 2 2 4-4"/>
+        <path id="filter-alert" d="M12 8v4m0 3h.01"/>
+      </svg>
+    </button>
     <button class="icon" id="library" type="button">☰</button>
   </form>
   <div id="pane-names" hidden><span>Desktop</span><span>Mobile</span></div>
@@ -93,6 +104,7 @@
   <div id="start" hidden>
     <h1>Browserin</h1>
     <p id="start-hint"></p>
+    <p id="start-filter" role="status" hidden></p>
   </div>
   <div id="panel" hidden>
     <p id="status" role="status" hidden></p>
@@ -155,6 +167,17 @@
       </section>
       <section><h2 id="bookmarks-title"></h2><div id="bookmarks"></div></section>
       <section><h2 id="history-title"></h2><div id="history"></div></section>
+      <section id="filter-section" aria-labelledby="filter-title" tabindex="-1">
+        <h2 id="filter-title"></h2>
+        <p id="filter-description" role="status"></p>
+        <label><span id="filter-label"></span><input type="checkbox" id="filter-enabled"></label>
+        <div id="filter-site" hidden>
+          <p id="filter-domain"></p>
+          <p id="filter-reason" hidden></p>
+          <button id="filter-exception" type="button" aria-describedby="filter-domain"></button>
+        </div>
+        <button id="filter-retry" type="button" hidden></button>
+      </section>
     </div>
   </div>
 </main>
@@ -195,6 +218,13 @@
       "viewport-label": "Lebar viewport", viewportDefault: "Lebar jendela",
       "mobile-width-label": "Lebar mobile", "mobile-ua-label": "User-Agent iPhone", "mobile-devtools": "Inspektor Mobile",
       desktopDevtools: "Inspektor Desktop", "timing-pane-label": "Pane pengukuran",
+      filterTitle: "Filter konten", filterLabel: "Blokir iklan dan pelacak",
+      filterStatus: {on: "Filter aktif", off: "Filter nonaktif", excepted: "Situs dikecualikan",
+        pending: "Menyiapkan filter…", failed: "Filter tidak tersedia"},
+      filterWait: "Browserin menyiapkan filter sebelum membuka halaman.",
+      filterFailed: "Buka pengaturan filter untuk mencoba lagi atau menonaktifkannya.",
+      filterInherited: "Situs mengikuti pengecualian domain induk.",
+      filterExcept: "Kecualikan Situs", filterProtect: "Aktifkan Filter", filterRetry: "Coba Lagi",
     },
     en: {
       "tool-title": "Tool Configuration", measure: "Measure Again", measuring: "Measuring…",
@@ -214,10 +244,17 @@
       "viewport-label": "Viewport width", viewportDefault: "Window width",
       "mobile-width-label": "Mobile width", "mobile-ua-label": "iPhone User Agent", "mobile-devtools": "Mobile Inspector",
       desktopDevtools: "Desktop Inspector", "timing-pane-label": "Measurement pane",
+      filterTitle: "Content filter", filterLabel: "Block ads and trackers",
+      filterStatus: {on: "Filter on", off: "Filter off", excepted: "Site excluded",
+        pending: "Preparing filter…", failed: "Filter unavailable"},
+      filterWait: "Browserin is preparing the filter before opening the page.",
+      filterFailed: "Open filter settings to try again or turn it off.",
+      filterInherited: "This site inherits an exception from its parent domain.",
+      filterExcept: "Exclude Site", filterProtect: "Enable Filter", filterRetry: "Try Again",
     },
   };
   let state = {};
-  let tabsKey, profilesKey, libraryKey, workspacesKey;
+  let tabsKey, profilesKey, libraryKey, workspacesKey, focusFilter = false;
   function label(node, text) { node.title = text; node.setAttribute("aria-label", text); }
   function item(text, action) {
     const button = document.createElement("button");
@@ -353,6 +390,35 @@
     byId("language").value = state.language;
     byId("provider").value = state.provider;
     byId("restore").checked = state.restore;
+    const filter = state.filter;
+    const filterSettings = byId("filter-settings");
+    filterSettings.dataset.status = filter.status;
+    label(filterSettings, t.filterTitle + " - " + t.filterStatus[filter.status]);
+    byId("filter-check").toggleAttribute("hidden", filter.status !== "on");
+    byId("filter-alert").toggleAttribute("hidden", filter.status !== "failed");
+    byId("filter-title").textContent = t.filterTitle;
+    byId("filter-label").textContent = t.filterLabel;
+    const description = byId("filter-description");
+    if (description.textContent !== t.filterStatus[filter.status]) description.textContent = t.filterStatus[filter.status];
+    byId("filter-enabled").checked = filter.enabled;
+    byId("filter-enabled").disabled = filter.status === "pending";
+    byId("filter-site").hidden = !filter.site || !filter.enabled;
+    byId("filter-domain").textContent = filter.site;
+    byId("filter-reason").textContent = t.filterInherited;
+    byId("filter-reason").hidden = !filter.inherited;
+    byId("filter-exception").hidden = filter.inherited;
+    byId("filter-exception").disabled = !["on", "excepted"].includes(filter.status);
+    byId("filter-exception").textContent = filter.status === "excepted" ? t.filterProtect : t.filterExcept;
+    byId("filter-retry").textContent = t.filterRetry;
+    byId("filter-retry").hidden = filter.status !== "failed";
+    const startFilter = byId("start-filter");
+    startFilter.hidden = !["failed", "pending"].includes(filter.status) || !active.url;
+    const startMessage = filter.status === "failed" ? t.filterFailed : t.filterWait;
+    if (startFilter.textContent !== startMessage) startFilter.textContent = startMessage;
+    if (focusFilter && state.library) {
+      focusFilter = false;
+      byId("filter-section").focus();
+    }
   };
   byId("navigation").onsubmit = event => { event.preventDefault(); send("navigate", {text:address.value}); address.blur(); };
   byId("profile-form").onsubmit = event => {
@@ -384,6 +450,12 @@
   byId("language").onchange = event => send("language", {language:event.target.value});
   byId("provider").onchange = event => send("search", {provider:event.target.value});
   byId("restore").onchange = event => send("restore", {enabled:event.target.checked});
+  byId("filter-settings").onclick = () => { focusFilter = true; send("filter_settings"); };
+  byId("filter-enabled").onchange = event => send("filter_enabled", {enabled:event.target.checked});
+  byId("filter-retry").onclick = () => send("filter_enabled", {enabled:true});
+  byId("filter-exception").onclick = () => send("filter_exception", {
+    tab: state.selected, url: state.tabs.find(tab => tab.id === state.selected).url,
+  });
   document.addEventListener("keydown", event => {
     if (byId("workspace-delete-dialog").open) return;
     if (event.key === "Escape" && state.library) send("stop_library");

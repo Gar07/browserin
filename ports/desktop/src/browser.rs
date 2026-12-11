@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
@@ -6,6 +7,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use roletab_core::adblock::{
+    add_whitelist, extract_http_host, is_local_bypass_host, is_whitelisted, remove_whitelist,
+    AdblockPreferences,
+};
 use roletab_core::bookmarks::BookmarkManager;
 use roletab_core::history::HistoryManager;
 use roletab_core::mobile_sim::{
@@ -19,6 +24,7 @@ use roletab_core::profile::{
 use roletab_core::responsive::{compact_split_widths, MobilePreset, PaneRole};
 use roletab_core::session::{load_session, save_session, SessionTab, SessionWindow};
 use roletab_core::state::{load_preferences, save_preferences, AppPreferences, Language};
+use roletab_core::webkit_filter;
 use roletab_core::workspace::{
     create_workspace_preset, delete_workspace_preset, load_workspaces, WorkspacePreset,
     WorkspaceTabSpec,
@@ -32,6 +38,7 @@ use tao::window::{Window, WindowBuilder};
 use url::Url;
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
 
+mod content_filter;
 mod downloads;
 mod platform;
 
@@ -118,6 +125,9 @@ enum Command {
     Language { language: Language },
     Search { provider: SearchProvider },
     Restore { enabled: bool },
+    FilterSettings,
+    FilterEnabled { enabled: bool },
+    FilterException { tab: u64, url: String },
 }
 
 enum BrowserEvent {
@@ -132,6 +142,14 @@ enum BrowserEvent {
     },
     Timing(TimingRequest, Option<NavigationTiming>),
     Download(Result<PathBuf, String>),
+    FilterCompiled,
+}
+
+type FilterResult = Result<content_filter::Rule, String>;
+
+struct PendingFilter {
+    prefs: AdblockPreferences,
+    result: Rc<Cell<Option<FilterResult>>>,
 }
 
 #[derive(Clone)]
@@ -217,6 +235,8 @@ struct Browser {
     data: PathBuf,
     profiles: Vec<ProfileRecord>,
     prefs: AppPreferences,
+    filter: Option<content_filter::Rule>,
+    pending_filter: Option<PendingFilter>,
     bookmarks: BookmarkManager,
     history: HistoryManager,
     workspaces: Vec<WorkspacePreset>,
@@ -322,6 +342,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         proxy,
         profiles,
         prefs,
+        filter: None,
+        pending_filter: None,
         bookmarks: BookmarkManager::new(data.join("bookmarks.json")),
         history: HistoryManager::new(data.join("history")),
         workspaces: load_workspaces(&data.join("workspaces.json")),
@@ -366,6 +388,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             profile: Some(browser.default_profile()),
             url: target.unwrap_or_default(),
         });
+    }
+    if browser.prefs.adblock.enabled {
+        browser.change_filter(browser.prefs.adblock.clone());
     }
     browser.layout();
     let startup_deadline = Instant::now() + Duration::from_secs(15);
@@ -450,7 +475,10 @@ impl Browser {
 
     fn load_active(&mut self) -> wry::Result<()> {
         let tab = &mut self.tabs[self.active];
-        if tab.view.is_some() || tab.page.url.is_empty() {
+        if tab.view.is_some()
+            || tab.page.url.is_empty()
+            || (self.prefs.adblock.enabled && self.filter.is_none())
+        {
             return Ok(());
         }
         let id = tab.id;
@@ -476,6 +504,11 @@ impl Browser {
                     })
             },
         )?;
+        if let Some(rule) = &self.filter {
+            content_filter::Target::new(&view)
+                .map_err(std::io::Error::other)?
+                .install(Some(rule));
+        }
         view.load_url(&url)?;
         tab.view = Some(view);
         Ok(())
@@ -614,6 +647,23 @@ impl Browser {
                 };
                 self.library = true;
                 relayout = true;
+            }
+            BrowserEvent::FilterCompiled => {
+                if let Some(pending) = self.pending_filter.take() {
+                    let result = pending.result.take();
+                    let applied = result
+                        .unwrap_or_else(|| Err("Missing compiled content filter".into()))
+                        .and_then(|rule| self.install_filter(pending.prefs, Some(rule)));
+                    match applied {
+                        Ok(()) => {
+                            if let Err(error) = self.load_active() {
+                                self.notice = error.to_string();
+                            }
+                        }
+                        Err(error) => self.filter_failed(&error),
+                    }
+                    relayout = true;
+                }
             }
         }
         let active = &self.tabs[self.active];
@@ -842,6 +892,33 @@ impl Browser {
                 save_preferences(&self.data.join("preferences.json"), &self.prefs)?;
                 self.mark_session();
             }
+            Command::FilterSettings => self.library = true,
+            Command::FilterEnabled { enabled } => {
+                if self.pending_filter.is_none() {
+                    let mut prefs = self.prefs.adblock.clone();
+                    prefs.enabled = enabled;
+                    self.change_filter(prefs);
+                }
+            }
+            Command::FilterException { tab, url } => {
+                let active = &self.tabs[self.active];
+                if self.pending_filter.is_none()
+                    && self.filter.is_some()
+                    && active.id == tab
+                    && active.page.url == url
+                {
+                    if let Some(domain) = webkit_filter::exception_domain(&url) {
+                        let mut prefs = self.prefs.adblock.clone();
+                        if !remove_whitelist(&mut prefs.whitelist, &domain) {
+                            if is_whitelisted(&domain, &prefs.whitelist) {
+                                return Ok(());
+                            }
+                            add_whitelist(&mut prefs.whitelist, &domain)?;
+                        }
+                        self.change_filter(prefs);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -926,6 +1003,71 @@ impl Browser {
         Ok(())
     }
 
+    fn change_filter(&mut self, prefs: AdblockPreferences) {
+        if !prefs.enabled {
+            if let Err(error) = self.install_filter(prefs, None) {
+                self.filter_failed(&error);
+            }
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let rules = webkit_filter::rules(&prefs).to_string();
+        let result = Rc::new(Cell::new(None));
+        let completed = Rc::clone(&result);
+        match content_filter::compile(&self.data.join("content-rules"), rules, move |result| {
+            // Native handles stay on the UI thread. The event only wakes the browser loop.
+            completed.set(Some(result));
+            let _ = proxy.send_event(BrowserEvent::FilterCompiled);
+        }) {
+            Ok(()) => self.pending_filter = Some(PendingFilter { prefs, result }),
+            Err(error) => self.filter_failed(&error.to_string()),
+        }
+    }
+
+    fn install_filter(
+        &mut self,
+        prefs: AdblockPreferences,
+        rule: Option<content_filter::Rule>,
+    ) -> Result<(), String> {
+        let targets = self
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                tab.view
+                    .iter()
+                    .chain(tab.dual_view.iter().map(|dual| &dual.mobile))
+            })
+            .map(content_filter::Target::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.prefs.adblock != prefs {
+            let mut next = self.prefs.clone();
+            next.adblock = prefs;
+            save_preferences(&self.data.join("preferences.json"), &next)?;
+            self.prefs = next;
+            self.notice = self
+                .prefs
+                .language
+                .text("Muat ulang untuk menerapkan filter.", "Reload to apply the filter.")
+                .into();
+        } else {
+            self.notice.clear();
+        }
+        for target in targets {
+            target.install(rule.as_ref());
+        }
+        self.filter = rule;
+        Ok(())
+    }
+
+    fn filter_failed(&mut self, error: &str) {
+        eprintln!("Browserin content filter: {error}");
+        self.notice = self
+            .prefs
+            .language
+            .text("Filter gagal diterapkan.", "Could not apply the filter.")
+            .into();
+    }
+
     fn set_dual_view(&mut self, id: u64, enabled: bool) -> Result<(), String> {
         let tab = &mut self.tabs[self.active];
         if tab.id != id || tab.dual_view.is_some() == enabled {
@@ -966,6 +1108,9 @@ impl Browser {
                 download_completion(&self.proxy),
             )
             .map_err(|error| error.to_string())?;
+        if let Some(rule) = &self.filter {
+            content_filter::Target::new(&mobile)?.install(Some(rule));
+        }
         mobile
             .load_url(url.as_str())
             .map_err(|error| error.to_string())?;
@@ -1041,11 +1186,32 @@ impl Browser {
         } else {
             Vec::new()
         };
+        let filter_host = active.page.url.as_str();
+        let filter_domain = webkit_filter::exception_domain(filter_host);
+        let filter_status = if self.pending_filter.is_some() {
+            "pending"
+        } else if self.filter.is_none() {
+            if self.prefs.adblock.enabled { "failed" } else { "off" }
+        } else if extract_http_host(filter_host)
+            .is_some_and(|host| is_local_bypass_host(&host) || is_whitelisted(&host, &self.prefs.adblock.whitelist))
+        {
+            "excepted"
+        } else {
+            "on"
+        };
         let state = json!({
             "tabs": tabs, "selected": active.id, "initial": active.view.is_none(),
             "profiles": self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
             "defaultProfile": self.default_profile(), "language": self.prefs.language,
             "provider": self.prefs.search_provider, "restore": self.prefs.restore_session,
+            "filter": {
+                "status": filter_status, "enabled": self.prefs.adblock.enabled,
+                "inherited": filter_domain.as_ref().is_some_and(|domain| {
+                    is_whitelisted(domain, &self.prefs.adblock.whitelist)
+                        && !self.prefs.adblock.whitelist.contains(domain)
+                }),
+                "site": filter_domain,
+            },
             "timing": if self.library { timing.and_then(|timing| timing.sample.as_ref()).map(|sample| sample.display(&self.prefs.language)) } else { None },
             "timingPane": active.timing_pane.tag(),
             "measuring": self.timing_request.is_some(),

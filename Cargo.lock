@@ -411,10 +411,13 @@ dependencies = [
 name = "browserin-webkit"
 version = "1.1.0"
 dependencies = [
+ "block2",
  "dirs",
  "gtk",
  "libc",
+ "objc2",
  "objc2-foundation",
+ "objc2-web-kit",
  "roletab_core",
  "serde",
  "serde_json",

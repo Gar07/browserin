@@ -23,6 +23,7 @@ pub mod state;
 mod storage;
 pub mod torrent;
 pub mod updater;
+pub mod webkit_filter;
 pub mod workspace;
 
 pub use ffi::{roletab_core_dispatch, roletab_core_free};
