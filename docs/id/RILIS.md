@@ -4,6 +4,8 @@
 
 Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Tools x64, WebView2 Runtime, dan Inno Setup 6. Jalankan `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked`, dan `cargo build --release --locked -p browserin`. Untuk Ubuntu 24.04 pasang `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, dan `libx11-dev`. Untuk Apple Silicon siapkan Xcode Command Line Tools dan `MACOSX_DEPLOYMENT_TARGET=14.0`. Pada Ubuntu atau macOS jalankan `cargo test --locked -p roletab_core -p browserin-webkit` dan `cargo build --locked --release -p browserin-webkit`.
 
+Untuk paket prarilis Linux atau macOS, isi `BROWSERIN_BUILD_VERSION` dengan versi yang sama saat build dan saat menjalankan `packaging/unix/package.sh`. Skrip membandingkannya dengan keluaran `--version` dari executable. Versi yang sama tampil di Pengaturan.
+
 Di fork Gar07, jalankan **WebKit isolation probe** dengan dua ID run **Package Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
 
 1. Jalankan workflow paket pada commit kandidat dan simpan hasil uji tiga platform. Gunakan profil sekali pakai untuk menguji popup login, Ephemeral, pemasangan bersih, upgrade dan uninstall.

@@ -26,9 +26,11 @@ Use stable Rust. On Ubuntu 24.04, install `libgtk-3-dev libwebkit2gtk-4.1-dev li
 ```sh
 cargo test --locked -p roletab_core -p browserin-webkit
 cargo clippy --locked -p browserin-webkit --all-targets
-cargo build --release --locked -p browserin-webkit
-bash packaging/unix/package.sh 1.1.0-rc.1
+BROWSERIN_BUILD_VERSION=1.1.0-rc.5 cargo build --release --locked -p browserin-webkit
+bash packaging/unix/package.sh 1.1.0-rc.5
 ```
+
+The native package script checks the binary's `--version` output against the requested package version. The installed Linux and macOS binaries report the same version in Settings.
 
 The fork workflow builds with `browserin-webkit/gar07-preview` and passes the `preview` channel to `package.sh`. It installs as `browserin-preview` on Linux or `Browserin Preview.app` on macOS and uses the separate `com.gar07.browserin.preview` data directory. The default build and package command select the official identity.
 
