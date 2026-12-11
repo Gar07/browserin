@@ -123,7 +123,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev xvfb xauth xdotool
       - name: Test and build the native browser
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' ports/desktop/Cargo.toml)
+          test "$version" = "$(sed -n 's/^version = "\([^"]*\)"$/\1/p' desktop/Cargo.toml)"
+          if [ -n "$CANDIDATE" ]; then
+            [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]
+            version="$version-rc.$CANDIDATE"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            version="$version-rc.1"
+          fi
+          export BROWSERIN_BUILD_VERSION="$version"
           features=()
           if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
             features=(--features browserin-webkit/gar07-preview)
@@ -131,17 +142,9 @@ jobs:
           cargo +stable test --locked -p browserin-webkit -p roletab_core "${features[@]}"
           cargo +stable clippy --locked -p browserin-webkit --all-targets "${features[@]}"
           cargo +stable build --release --locked -p browserin-webkit "${features[@]}"
+          printf 'BROWSERIN_BUILD_VERSION=%s\n' "$BROWSERIN_BUILD_VERSION" >> "$GITHUB_ENV"
       - name: Package the native browser
-        env:
-          CANDIDATE: ${{ inputs.candidate }}
         run: |
-          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' ports/desktop/Cargo.toml)
-          test "$version" = "$(sed -n 's/^version = "\([^"]*\)"$/\1/p' desktop/Cargo.toml)"
-          if [ -n "$CANDIDATE" ]; then
-            version="$version-rc.$CANDIDATE"
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            version="$version-rc.1"
-          fi
           if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
             channel=preview
             printf '%s\n' 'BROWSERIN_PACKAGE=browserin-preview' 'BROWSERIN_APP=Browserin Preview' 'BROWSERIN_BUNDLE_ID=com.gar07.browserin.preview' >> "$GITHUB_ENV"
@@ -149,7 +152,7 @@ jobs:
             channel=official
             printf '%s\n' 'BROWSERIN_PACKAGE=browserin' 'BROWSERIN_APP=Browserin' 'BROWSERIN_BUNDLE_ID=com.browserin.browser' >> "$GITHUB_ENV"
           fi
-          bash packaging/unix/package.sh "$version" "$channel"
+          bash packaging/unix/package.sh "$BROWSERIN_BUILD_VERSION" "$channel"
       - if: runner.os == 'Linux'
         name: Route fixture hosts to loopback
         run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
@@ -159,6 +162,7 @@ jobs:
           test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$BROWSERIN_PACKAGE"
           sudo apt-get install -y ./dist/Browserin-linux-x64.deb
           test -f "/usr/share/applications/$BROWSERIN_PACKAGE.desktop"
+          test "$("/usr/bin/$BROWSERIN_PACKAGE" --version)" = "$BROWSERIN_BUILD_VERSION"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE"
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --dual-view
           WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --workspaces
@@ -176,6 +180,7 @@ jobs:
           ditto "$mount/$BROWSERIN_APP.app" "$app"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$BROWSERIN_BUNDLE_ID"
           codesign --verify --strict "$app"
+          test "$("$app/Contents/MacOS/Browserin" --version)" = "$BROWSERIN_BUILD_VERSION"
           python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

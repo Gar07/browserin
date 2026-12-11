@@ -20,6 +20,11 @@ case "${2:-official}" in
 esac
 binary=target/release/browserin-webkit
 test -x "$binary"
+actual_version=$("$binary" --version)
+if [[ "$actual_version" != "$version" ]]; then
+  printf 'Browserin binary version %s does not match package version %s\n' "$actual_version" "$version" >&2
+  exit 1
+fi
 mkdir -p dist
 
 case "$(uname -s)-$(uname -m)" in

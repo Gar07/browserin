@@ -144,6 +144,7 @@
           <option value="brave">Brave Search</option>
         </select></label>
         <label><span id="restore-label"></span><input type="checkbox" id="restore"></label>
+        <p id="build-version" class="meta"></p>
       </section>
       <section>
         <h2 id="profiles-title"></h2>
@@ -208,6 +209,7 @@
       library: "Pengaturan dan pustaka", close: "Tutup", blank: "Tab baru", loading: "Memuat",
       "start-hint": "Masukkan alamat atau cari dari bilah di atas.", "preferences-title": "Pengaturan",
       "language-label": "Bahasa", "provider-label": "Mesin pencari", "restore-label": "Pulihkan sesi",
+      version: "Versi",
       "profiles-title": "Profil", "profile-name": "Nama profil baru", "profile-add": "Buat profil",
       "bookmarks-title": "Bookmark", "history-title": "Riwayat profil",
       "workspace-name": "Nama Workspace", "workspace-save": "Simpan Workspace",
@@ -234,6 +236,7 @@
       library: "Settings and library", close: "Close", blank: "New tab", loading: "Loading",
       "start-hint": "Enter an address or search from the bar above.", "preferences-title": "Settings",
       "language-label": "Language", "provider-label": "Search engine", "restore-label": "Restore session",
+      version: "Version",
       "profiles-title": "Profiles", "profile-name": "New profile name", "profile-add": "Create profile",
       "bookmarks-title": "Bookmarks", "history-title": "Profile history",
       "workspace-name": "Workspace name", "workspace-save": "Save Workspace",
@@ -390,6 +393,7 @@
     byId("language").value = state.language;
     byId("provider").value = state.provider;
     byId("restore").checked = state.restore;
+    byId("build-version").textContent = t.version + " " + state.version;
     const filter = state.filter;
     const filterSettings = byId("filter-settings");
     filterSettings.dataset.status = filter.status;

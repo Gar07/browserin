@@ -1204,6 +1204,7 @@ impl Browser {
             "profiles": self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
             "defaultProfile": self.default_profile(), "language": self.prefs.language,
             "provider": self.prefs.search_provider, "restore": self.prefs.restore_session,
+            "version": crate::BUILD_VERSION,
             "filter": {
                 "status": filter_status, "enabled": self.prefs.adblock.enabled,
                 "inherited": filter_domain.as_ref().is_some_and(|domain| {
