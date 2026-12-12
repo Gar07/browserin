@@ -117,3 +117,15 @@ Both default branches reached `ed788eb` after the download history fix, audit re
 Kedua `main` disinkronkan di `84dd69d6881c9b71bd0845859c48aebd9b503945` setelah PR #46 menambahkan cara membandingkan rilis lama sebelum pemulihan sesi. Cabang fork `release/browserin-stable-benchmark` dihapus pada tip `c9dce6d5c758d18916cd160ce8c68607ff8a7bae` setelah SHA dicocokkan dengan remote, commit terbukti tercakup di kedua `main`, dan pemeriksaan PR terbuka serta worktree selesai. [PR #46](https://github.com/insansimple/browserin/pull/46) | [Paket fork](https://github.com/Gar07/browserin/actions/runs/48929152148)
 
 Both default branches reached `84dd69d6881c9b71bd0845859c48aebd9b503945` after PR #46 added benchmarking support for releases before session restore. The fork benchmark branch was removed at `c9dce6d5c758d18916cd160ce8c68607ff8a7bae` after verifying its remote tip, reachability from both default branches, and absence of open PRs and active worktrees.
+
+### Setelah rc.7 / After rc.7
+
+Kedua `main` mencapai `11553270e6d386eeebc7dffc88680fd1dbeda121` setelah probe jaringan WebKit, cakupan kualifikasi, uji unduhan paket Windows, dan workflow paket resmi digabung. Tiga branch fitur dibersihkan pada `f19a1779285bd1c1d63f7026a349ba3746242305` setelah tip terbukti tercakup di kedua `main` dan pemeriksaan PR terbuka serta worktree selesai. [PR #47](https://github.com/insansimple/browserin/pull/47) | [PR #48](https://github.com/insansimple/browserin/pull/48) | [PR #49](https://github.com/insansimple/browserin/pull/49) | [PR #50](https://github.com/insansimple/browserin/pull/50)
+
+| Cabang fork yang dihapus / Removed fork branch | SHA terakhir / Last SHA |
+|---|---|
+| `release/browserin-webkit-network-probe` | `ac1b7c8735b78e179b1b68fa083259b1d40556b8` |
+| `release/browserin-stable-coverage` | `9b0fdcfc506052cd2c4ce182c84482c49b100093` |
+| `release/browserin-windows-package-download` | `92af577d3628526425d4b4373595d26c1f3aa220` |
+
+Fork menerbitkan rc.7 pada `2d7536318839c80f11bef4e1249a639d1b8852f3`. Kelima paket dan manifest checksum terverifikasi setelah publikasi. The fork published rc.7 at the tested commit. All five packages and the checksum manifest were verified again after publication. [Prarilis / Prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.7) | [Paket / Packages](https://github.com/Gar07/browserin/actions/runs/48934086952) | [Uji paket / Lifecycle](https://github.com/Gar07/browserin/actions/runs/48935040492)
