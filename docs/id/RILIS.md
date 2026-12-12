@@ -20,6 +20,8 @@ python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candida
 
 Uji ini bergantian menjalankan kedua build dengan direktori data baru dan halaman lokal yang sama. Hasilnya mencakup waktu hingga omnibox siap, waktu pindah tab hingga alamat berubah, memori privat aplikasi dan proses turunannya dengan dua tab, serta ukuran EXE. Ringkasan mencatat build Windows dan runtime WebView2 yang benar-benar dipakai. Catat penggunaan memori dengan satu tab, sepuluh tab, dan setelah tab tidur secara terpisah.
 
+Tambahkan `--open-urls` untuk membandingkan dengan versi sebelum pemulihan sesi, seperti `v1.0.9`. Tiap executable membuka URL uji pertama saat diluncurkan dan menerima URL kedua melalui alur tautan eksternal. Pada mode ini, perpindahan pertama diukur saat kembali ke halaman pertama yang sudah dimuat. Tutup jendela Browserin lain sebelum menjalankan pengukuran.
+
 Untuk uji Toolbox Windows, gunakan server HTTP lokal dengan respons tertunda, halaman yang bisa disimpan di cache, dan halaman yang dilayani service worker. Catat waktu navigasi dan jumlah permintaan server. Uji 3G, Offline, Offline Ketat, dan reset ke Normal. Periksa cakupan Desktop, Mobile, dan Keduanya pada Dual-View, termasuk saat pane baru dibuat. Coba reset dengan keluar dari Mode Developer di jendela lain.
 
 Buka Web Diagnostics dari kartu Toolbox dan `Ctrl+Shift+Y`. Periksa fokus dan urutan keyboard, nama dropdown dengan Narrator, tab konfigurasi ketika dua alat aktif, jendela sempit, serta tema kontras tinggi. Pindah tab atau halaman saat pengukuran berlangsung untuk memastikan hasil lama tidak muncul di panel aktif.
