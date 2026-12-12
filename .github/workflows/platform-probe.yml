@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       preview_baseline_run:
-        description: Successful package run for the previous fork preview
+        description: Successful package run for the baseline from this repository
         type: string
       preview_candidate_run:
-        description: Successful package run for the candidate fork preview
+        description: Successful package run for the candidate from this repository
         type: string
   pull_request:
     paths: ['ports/webkit-isolation/**', 'ports/desktop/**', '.github/workflows/platform-probe.yml']
@@ -55,7 +55,9 @@ jobs:
         run: python3 network_scope.py target/debug/content_filter
 
   preview-lifecycle:
-    if: github.event_name == 'workflow_dispatch' && inputs.preview_candidate_run != '' && github.repository == 'Gar07/browserin'
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.preview_candidate_run != '' &&
+      (github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin')
     permissions:
       actions: read
       contents: read
@@ -84,7 +86,7 @@ jobs:
       PACKAGE: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Download verified preview builds
+      - name: Download verified package builds
         shell: bash
         run: |
           [[ "$BASELINE_RUN" =~ ^[0-9]+$ && "$CANDIDATE_RUN" =~ ^[0-9]+$ ]]
@@ -105,7 +107,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/lifecycle.py "baseline/$PACKAGE" "candidate/$PACKAGE"
-      - if: runner.os != 'Linux'
+      - name: Verify package lifecycle in the repository's channel
         shell: bash
-        run: python packaging/unix/lifecycle.py "baseline/$PACKAGE" "candidate/$PACKAGE"
+        run: |
+          args=("baseline/$PACKAGE" "candidate/$PACKAGE")
+          if [ "$GITHUB_REPOSITORY" = insansimple/browserin ]; then
+            args+=(--official)
+          fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/lifecycle.py "${args[@]}"
+          else
+            python packaging/unix/lifecycle.py "${args[@]}"
+          fi
