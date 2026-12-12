@@ -99,7 +99,7 @@ jobs:
             throw "Uninstall failed: $($operation.ExitCode)"
           }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Browserin-win-x64-artifacts
           path: dist/
@@ -186,7 +186,7 @@ jobs:
           codesign --verify --strict "$app"
           test "$("$app/Contents/MacOS/Browserin" --version)" = "$BROWSERIN_BUILD_VERSION"
           python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
