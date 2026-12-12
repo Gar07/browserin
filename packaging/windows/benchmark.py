@@ -47,13 +47,13 @@ def class_name(hwnd):
     user32.GetClassNameW(hwnd, output, len(output))
     return output.value
 
-def find_window(pid):
+def find_window(pid=None):
     found = []
     @callback_type
     def visit(hwnd, _):
         owner = wt.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ct.byref(owner))
-        if owner.value == pid and class_name(hwnd) == "BrowserinMainWindow":
+        if (pid is None or owner.value == pid) and class_name(hwnd) == "BrowserinMainWindow":
             found.append(hwnd)
         return True
     user32.EnumWindows(visit, 0)
@@ -100,7 +100,7 @@ def sample_process_tree(pid):
         raise RuntimeError(f"Expected one active WebView2 runtime, observed {runtimes}")
     return memory / 2**20, runtimes.pop()
 
-def sample(binary, base, app_id):
+def sample(binary, base, app_id, open_urls):
     with tempfile.TemporaryDirectory(prefix="browserin-bench-", ignore_cleanup_errors=True) as temp:
         root = Path(temp)
         roam = root / "roaming" / app_id
@@ -112,9 +112,13 @@ def sample(binary, base, app_id):
         urls = [base + "/first", base + "/second"]
         contents = {
             "profiles.json": [{"id": profile_id, "name": "Benchmark", "color": "#3168CA", "isDefault": True}],
-            "preferences.json": {"theme": "system", "restoreSession": True},
-            "session.json": {"version": 1, "windows": [{"active": 0, "tabs": [{"profile_id": profile_id, "url": url} for url in urls]}]},
+            "preferences.json": {"theme": "system", "restoreSession": not open_urls},
         }
+        if not open_urls:
+            contents["session.json"] = {"version": 1, "windows": [{
+                "active": 0,
+                "tabs": [{"profile_id": profile_id, "url": url} for url in urls],
+            }]}
         for name, data in contents.items():
             (roam / name).write_text(json.dumps(data), encoding="utf-8")
 
@@ -123,7 +127,8 @@ def sample(binary, base, app_id):
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 0
         start = time.perf_counter()
-        with subprocess.Popen([str(binary)], env=env, startupinfo=startup) as app:
+        launch = [str(binary), urls[0]] if open_urls else [str(binary)]
+        with subprocess.Popen(launch, env=env, startupinfo=startup) as app:
             hwnd = None
             try:
                 hwnd = wait_for(lambda: find_window(app.pid), "browser window", app)
@@ -132,6 +137,12 @@ def sample(binary, base, app_id):
                 wait_for(lambda: address_has(hwnd, urls[0]), "first omnibox URL", app)
                 startup_ms = (time.perf_counter() - start) * 1000
                 time.sleep(0.6)
+                if open_urls:
+                    subprocess.run(
+                        [str(binary), urls[1]], env=env, startupinfo=startup, check=True, timeout=10,
+                    )
+                    wait_for(lambda: address_has(hwnd, urls[1]), "second omnibox URL", app)
+                    time.sleep(0.6)
                 rect = wt.RECT()
                 user32.GetClientRect(hwnd, ct.byref(rect))
                 scale = user32.GetDpiForWindow(hwnd) / 96
@@ -148,10 +159,11 @@ def sample(binary, base, app_id):
                     wait_for(lambda: address_has(hwnd, urls[index]), "omnibox after tab selection", app)
                     return (time.perf_counter() - with_switch) * 1000
 
-                first_switch = select(1)
+                first_tab = 0 if open_urls else 1
+                first_switch = select(first_tab)
                 time.sleep(0.75)
                 warmed = []
-                for index in (0, 1, 0, 1, 0, 1):
+                for index in (1 - first_tab, first_tab) * 3:
                     warmed.append(select(index))
                     time.sleep(0.08)
                 private_mib, runtime = sample_process_tree(app.pid)
@@ -177,9 +189,15 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--preview", action="store_true", help="Use the Gar07 preview identity for both builds")
+    parser.add_argument(
+        "--open-urls", action="store_true",
+        help="Open both tabs through the executable, including in releases before session restore",
+    )
     args = parser.parse_args()
     if args.pairs < 5:
         parser.error("at least five pairs are required")
+    if find_window():
+        parser.error("close other Browserin windows before benchmarking")
     builds = {label: getattr(args, label).resolve(strict=True) for label in ("baseline", "candidate")}
     app_id = "com.gar07.browserin.preview" if args.preview else "com.browserin.browser"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
@@ -190,7 +208,7 @@ def main():
         runtime = None
         for trial in range(args.pairs):
             for label in order if trial % 2 == 0 else reversed(order):
-                observed, row = sample(builds[label], base, app_id)
+                observed, row = sample(builds[label], base, app_id, args.open_urls)
                 if runtime is not None and observed != runtime:
                     raise RuntimeError(f"WebView2 changed during measurement: {runtime} to {observed}")
                 runtime = observed
@@ -202,7 +220,9 @@ def main():
         }
         print(json.dumps({
             "windows_build": sys.getwindowsversion().build, "webview2": runtime,
-            "pairs": args.pairs, "median": medians,
+            "pairs": args.pairs,
+            "tab_setup": "external URLs" if args.open_urls else "restored session",
+            "median": medians,
         }))
         server.shutdown()
 
