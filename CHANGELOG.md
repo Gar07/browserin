@@ -2,6 +2,13 @@
 
 Release versions use Semantic Versioning. See [GitHub Releases](https://github.com/insansimple/browserin/releases) for historical binaries and published notes.
 
+## 1.1.0-rc.6 · Gar07 Preview
+
+- Add manual password storage and origin-checked autofill per regular profile with Secret Service on Linux and Keychain on macOS.
+- Preserve Windows vault data when a key is missing, ciphertext is unreadable, or file replacement fails.
+- Verify the version reported by each executable before packaging. Keep the Windows portable executable within 10,000,000 bytes.
+- Qualify packages on Windows 11 x64, Ubuntu 22.04 and 24.04 x64, and macOS 15 and 26 Apple Silicon. [Fork prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.6) | [Upgrade and rollback](https://github.com/Gar07/browserin/actions/runs/48926176024)
+
 ## 1.1.0-rc.5 · Gar07 Preview
 
 - Save and reopen workspaces with shared profile IDs on native Linux and macOS.
