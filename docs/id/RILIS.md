@@ -6,6 +6,8 @@ Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Too
 
 Isi `BROWSERIN_BUILD_VERSION` dengan versi rilis saat build. Workflow Windows mencocokkan `ProductVersion` pada EXE dan memeriksa bahwa checksum executable yang terpasang sama dengan versi portabel. Di Linux dan macOS, `packaging/unix/package.sh` mencocokkan keluaran `--version` dengan versi yang diminta. Versi yang sama tampil di Pengaturan.
 
+Build MSVC x64 menautkan runtime Visual C++ secara statis. Workflow paket memeriksa dependensi DLL pada EXE. Uji installer dan EXE portabel pada VM bersih yang memakai WebView2 Evergreen tanpa instalasi Visual C++ Redistributable terpisah.
+
 Di fork Gar07, jalankan **WebKit isolation probe** dengan dua ID run **Package Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
 
 Untuk `v1.1.0`, kualifikasi paket macOS pada Apple Silicon mencakup macOS 15 dan 26. Paket masih dibangun dengan target minimum macOS 14. Pengujian langsung macOS 14 masih tertunda. Pada VM Windows 10, catat versi dan nomor build dari `winver`. Target kualifikasi ialah Windows 10 22H2 x64, build 19045, dengan WebView2 Evergreen yang mutakhir. Catat hasilnya terpisah dari Windows 11 dan runner CI Windows Server.

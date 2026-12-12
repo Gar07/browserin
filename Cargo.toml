@@ -8,6 +8,9 @@ lto = "fat"
 opt-level = "s"
 codegen-units = 1
 
+[profile.release.package.browserin]
+opt-level = "z"
+
 [patch.crates-io]
 # Upstream fixes the Ringbuf dependency here before publishing the next uTP crate.
 librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp", rev = "f119a999657d66fe2c2322613428241ce8a69f23" }
