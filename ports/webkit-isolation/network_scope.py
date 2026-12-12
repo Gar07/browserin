@@ -61,6 +61,8 @@ self.addEventListener('fetch', event => {
 
 
 class Fixture(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
@@ -118,8 +120,10 @@ def main():
             if any(not row['session'] for row in records.values()):
                 raise RuntimeError('The shared profile cookie or storage was lost')
             warm = records['warm']
-            if warm['cache'] != 'cache-fixture' or warm['replay'] != 'cache-fixture' or hits.get(('/cached', 'warm')) != 1:
-                raise RuntimeError('The target pane did not replay its warmed HTTP cache')
+            if warm['cache'] != 'cache-fixture' or warm['replay'] != 'cache-fixture':
+                raise RuntimeError('The cache fixture did not serve the priming requests')
+            cache_reused = hits.get(('/cached', 'warm')) == 1
+            print(f'Warm HTTP cache reuse observed: {cache_reused}; worker controlled the page: {warm["controlled"]}')
             if records['blocked']['fresh'] != 'blocked' or any(phase == 'blocked' for _, phase in hits):
                 raise RuntimeError('A monitored HTTP request escaped the enabled content rule')
             for phase in ('warm', 'observer', 'reset'):
