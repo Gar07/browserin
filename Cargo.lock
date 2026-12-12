@@ -414,11 +414,13 @@ dependencies = [
  "block2",
  "dirs",
  "gtk",
+ "hex 0.4.3",
  "libc",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
  "roletab_core",
+ "security-framework",
  "serde",
  "serde_json",
  "tao",
@@ -426,6 +428,7 @@ dependencies = [
  "uuid",
  "webkit2gtk",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

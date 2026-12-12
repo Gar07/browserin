@@ -1,6 +1,5 @@
 //! Per-profile encrypted Password Vault using AEAD ChaCha20-Poly1305 (`BRV2`) by default
-//! with a 256-bit master vault key sealed via Windows DPAPI (`CryptProtectData`),
-//! stored outside the WebView2 user data directory (`%APPDATA%\com.browserin.browser\passwords`).
+//! The master key uses Windows DPAPI or the native desktop's OS credential store.
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
@@ -12,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
+#[cfg(not(windows))]
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +34,14 @@ struct ProfilePasswordVault {
     never_origins: Vec<String>,
 }
 
+impl Drop for ProfilePasswordVault {
+    fn drop(&mut self) {
+        for entry in &mut self.entries {
+            entry.password.zeroize();
+        }
+    }
+}
+
 const VAULT_ENTROPY: &[u8] = b"RoleTab.PasswordVault.v1";
 const VAULT_KEY_ENTROPY: &[u8] = b"Browserin.VaultKey.v2";
 const VAULT_V2_MAGIC: &[u8; 4] = b"BRV2";
@@ -40,6 +49,14 @@ const VAULT_V2_NONCE_LEN: usize = 12;
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 struct VaultKeyGuard([u8; 32]);
+
+/// Native secure storage for the shared vault's master key.
+#[cfg(not(windows))]
+pub trait VaultKeyStore: Send + Sync {
+    /// Return `None` only when the credential store is available and the key is absent.
+    fn load(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String>;
+    fn store(&self, key: &[u8; 32]) -> Result<(), String>;
+}
 
 /// Normalizes an existing `http://` or `https://` URL down to its origin (`scheme://host[:port]`).
 pub fn normalize_password_origin(raw: &str) -> Option<String> {
@@ -191,16 +208,6 @@ fn unseal_os_vault_key(sealed: &[u8]) -> Result<VaultKeyGuard, String> {
     Ok(VaultKeyGuard(key))
 }
 
-#[cfg(not(windows))]
-fn seal_os_vault_key(_raw: &[u8; 32]) -> Result<Vec<u8>, String> {
-    Err("Penyegelan kunci brankas kata sandi belum tersedia di OS ini.".to_string())
-}
-
-#[cfg(not(windows))]
-fn unseal_os_vault_key(_sealed: &[u8]) -> Result<VaultKeyGuard, String> {
-    Err("Pembukaan kunci brankas kata sandi belum tersedia di OS ini.".to_string())
-}
-
 fn encrypt_vault_v2(key: &VaultKeyGuard, plain: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce_bytes = [0_u8; VAULT_V2_NONCE_LEN];
     getrandom::getrandom(&mut nonce_bytes)
@@ -237,13 +244,7 @@ fn decode_vault_json(mut plain: Vec<u8>) -> Result<ProfilePasswordVault, String>
     vault.map_err(|_| "Format isi brankas kata sandi tidak valid.".to_string())
 }
 
-fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
-    let key_path = dir.join("vault.key");
-    match fs::read(&key_path) {
-        Ok(sealed) => return unseal_os_vault_key(&sealed),
-        Err(error) if error.kind() == ErrorKind::NotFound => (),
-        Err(error) => return Err(error.to_string()),
-    }
+fn verify_safe_key_creation(dir: &Path) -> Result<(), String> {
     // Only verified legacy DPAPI vaults can be migrated without the original master key.
     match fs::read_dir(dir) {
         Ok(entries) => {
@@ -257,7 +258,7 @@ fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
                     || dpapi_unprotect(&cipher).and_then(decode_vault_json).is_err()
                 {
                     return Err(
-                        "Kunci brankas tidak ditemukan. Pulihkan vault.key dari cadangan.".into(),
+                        "Kunci brankas tidak ditemukan. Pulihkan kunci asli untuk membuka data.".into(),
                     );
                 }
             }
@@ -265,15 +266,7 @@ fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => (),
         Err(error) => return Err(error.to_string()),
     }
-    let mut raw = [0_u8; 32];
-    getrandom::getrandom(&mut raw)
-        .map_err(|e| format!("Gagal menghasilkan kunci master vault: {e}"))?;
-    let sealed_res = seal_os_vault_key(&raw);
-    let guard = VaultKeyGuard(raw);
-    raw.zeroize();
-    let sealed = sealed_res?;
-    crate::storage::write_atomic(&key_path, &sealed).map_err(|error| error.to_string())?;
-    Ok(guard)
+    Ok(())
 }
 
 fn load_vault(path: &Path, key: &VaultKeyGuard) -> Result<ProfilePasswordVault, String> {
@@ -308,6 +301,8 @@ fn save_vault(path: &Path, key: &VaultKeyGuard, vault: &ProfilePasswordVault) ->
 /// Manages AEAD-encrypted (`ChaCha20-Poly1305`) per-profile credential vaults (`<dir>/<profile_id>.vault`).
 pub struct PasswordVaultManager {
     dir: PathBuf,
+    #[cfg(not(windows))]
+    key_store: Option<Box<dyn VaultKeyStore>>,
     vault_key: Mutex<Option<VaultKeyGuard>>,
     vaults: Mutex<HashMap<String, ProfilePasswordVault>>,
 }
@@ -316,8 +311,18 @@ impl PasswordVaultManager {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
+            #[cfg(not(windows))]
+            key_store: None,
             vault_key: Mutex::new(None),
             vaults: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn with_key_store(dir: PathBuf, store: impl VaultKeyStore + 'static) -> Self {
+        Self {
+            key_store: Some(Box::new(store)),
+            ..Self::new(dir)
         }
     }
 
@@ -337,9 +342,47 @@ impl PasswordVaultManager {
         if let Some(ref k) = *kg {
             return Ok(k.clone());
         }
-        let loaded = load_or_create_vault_key(&self.dir)?;
+        let loaded = match self.load_key()? {
+            Some(key) => key,
+            None => {
+                verify_safe_key_creation(&self.dir)?;
+                let mut key = VaultKeyGuard([0; 32]);
+                getrandom::getrandom(&mut key.0)
+                    .map_err(|e| format!("Gagal menghasilkan kunci master vault: {e}"))?;
+                self.store_key(&key)?;
+                key
+            }
+        };
         *kg = Some(loaded.clone());
         Ok(loaded)
+    }
+
+    #[cfg(windows)]
+    fn load_key(&self) -> Result<Option<VaultKeyGuard>, String> {
+        match fs::read(self.dir.join("vault.key")) {
+            Ok(sealed) => unseal_os_vault_key(&sealed).map(Some),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    #[cfg(windows)]
+    fn store_key(&self, key: &VaultKeyGuard) -> Result<(), String> {
+        let sealed = seal_os_vault_key(&key.0)?;
+        crate::storage::write_atomic(&self.dir.join("vault.key"), &sealed)
+            .map_err(|error| error.to_string())
+    }
+
+    #[cfg(not(windows))]
+    fn load_key(&self) -> Result<Option<VaultKeyGuard>, String> {
+        let store = self.key_store.as_ref().ok_or("Penyimpanan kunci aman tidak tersedia.")?;
+        Ok(store.load()?.map(|key| VaultKeyGuard(*key)))
+    }
+
+    #[cfg(not(windows))]
+    fn store_key(&self, key: &VaultKeyGuard) -> Result<(), String> {
+        let store = self.key_store.as_ref().ok_or("Penyimpanan kunci aman tidak tersedia.")?;
+        store.store(&key.0)
     }
 
     fn file_for(&self, profile_id: &str) -> PathBuf {

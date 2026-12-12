@@ -5,6 +5,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::adblock::{
@@ -18,6 +19,7 @@ use roletab_core::mobile_sim::{
 };
 use roletab_core::navigation_timing::{NavigationTiming, TIMING_SCRIPT};
 use roletab_core::omnibox::{normalize_address_input_with_provider, SearchProvider};
+use roletab_core::passwords::{build_autofill_script, PasswordVaultManager};
 use roletab_core::profile::{
     create_profile_record, default_color_for_name, load_profiles_store, ProfileRecord,
 };
@@ -41,6 +43,8 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
 mod content_filter;
 mod downloads;
 mod platform;
+mod vault;
+mod vault_key;
 
 const CHROME_URL: &str = "browserin://app/";
 const CHROME_HTML: &str = include_str!("chrome.html");
@@ -128,6 +132,11 @@ enum Command {
     FilterSettings,
     FilterEnabled { enabled: bool },
     FilterException { tab: u64, url: String },
+    Vault {
+        tab: u64,
+        #[serde(flatten)]
+        request: vault::Request,
+    },
 }
 
 enum BrowserEvent {
@@ -143,6 +152,7 @@ enum BrowserEvent {
     Timing(TimingRequest, Option<NavigationTiming>),
     Download(Result<PathBuf, String>),
     FilterCompiled,
+    Vault(u64, vault::Outcome),
 }
 
 type FilterResult = Result<content_filter::Rule, String>;
@@ -180,6 +190,7 @@ struct Tab {
     page: Page,
     title: String,
     loading: bool,
+    navigation: u64,
     timing: PaneTiming,
     timing_pane: PaneRole,
     viewport: Option<DevicePresetId>,
@@ -239,6 +250,9 @@ struct Browser {
     pending_filter: Option<PendingFilter>,
     bookmarks: BookmarkManager,
     history: HistoryManager,
+    passwords: Arc<PasswordVaultManager>,
+    vault_panel: Option<vault::Panel>,
+    vault_pending: bool,
     workspaces: Vec<WorkspacePreset>,
     closed: Vec<Page>,
     active: usize,
@@ -346,6 +360,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         pending_filter: None,
         bookmarks: BookmarkManager::new(data.join("bookmarks.json")),
         history: HistoryManager::new(data.join("history")),
+        passwords: Arc::new(vault::manager(data.join("passwords"), DATA_ID)),
+        vault_panel: None,
+        vault_pending: false,
         workspaces: load_workspaces(&data.join("workspaces.json")),
         closed: Vec::new(),
         active: 0,
@@ -448,6 +465,7 @@ impl Browser {
             id,
             title: String::new(),
             loading: false,
+            navigation: 0,
             page,
             timing: PaneTiming::default(),
             timing_pane: PaneRole::Desktop,
@@ -584,6 +602,9 @@ impl Browser {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
                     let url = web_url(&url);
                     tab.loading = matches!(phase, PageLoadEvent::Started);
+                    if tab.loading {
+                        tab.navigation = tab.navigation.wrapping_add(1);
+                    }
                     tab.timing.ready = !tab.loading && url.is_some();
                     tab.timing.sample = None;
                     if self.timing_request.is_some_and(|pending| {
@@ -648,6 +669,9 @@ impl Browser {
                 self.library = true;
                 relayout = true;
             }
+            BrowserEvent::Vault(tab, outcome) => {
+                relayout = self.finish_vault(tab, outcome);
+            }
             BrowserEvent::FilterCompiled => {
                 if let Some(pending) = self.pending_filter.take() {
                     let result = pending.result.take();
@@ -672,6 +696,9 @@ impl Browser {
         }) {
             self.timing_request = None;
         }
+        if self.vault_panel.as_ref().is_some_and(|panel| !self.library || panel.tab != active.id) {
+            self.vault_panel = None;
+        }
         if relayout {
             self.layout();
         }
@@ -680,6 +707,7 @@ impl Browser {
 
     fn command(&mut self, command: Command) -> Result<(), String> {
         match command {
+            Command::Vault { tab, request } => self.start_vault(tab, request),
             Command::MeasureNavigation { tab } => self.measure_navigation(tab)?,
             Command::TimingPane { tab, pane } => {
                 let active = &mut self.tabs[self.active];
@@ -764,7 +792,8 @@ impl Browser {
             }
             Command::Back | Command::Forward | Command::Reload => {
                 self.timing_request = None;
-                let active = &self.tabs[self.active];
+                let active = &mut self.tabs[self.active];
+                active.navigation = active.navigation.wrapping_add(1);
                 if let Some(view) = &active.view {
                     platform::navigate(view, &command);
                 }
@@ -1150,6 +1179,86 @@ impl Browser {
         Ok(())
     }
 
+    fn start_vault(&mut self, tab: u64, request: vault::Request) {
+        let active = &self.tabs[self.active];
+        if !self.library || active.id != tab || self.vault_pending {
+            return;
+        }
+        let Some(profile) = active.page.profile.clone() else {
+            return;
+        };
+        let document = if matches!(&request, vault::Request::Fill { .. }) && !active.loading {
+            active.view.as_ref()
+                .and_then(|view| view.url().ok())
+                .and_then(|url| web_url(&url))
+                .map(|url| (url, active.navigation))
+        } else {
+            None
+        };
+        let panel = self.vault_panel.get_or_insert_with(|| vault::Panel {
+            tab,
+            state: "closed",
+            entries: Vec::new(),
+        });
+        if !matches!(&request, vault::Request::List) && panel.state != "ready" {
+            return;
+        }
+        let manager = Arc::clone(&self.passwords);
+        let proxy = self.proxy.clone();
+        self.vault_pending = std::thread::Builder::new()
+            .name("browserin-vault".into())
+            .spawn(move || {
+                let outcome = vault::execute(&manager, &profile, request, document, now_ms() / 1000);
+                manager.clear_memory_cache();
+                let _ = proxy.send_event(BrowserEvent::Vault(tab, outcome));
+            })
+            .is_ok();
+        if !self.vault_pending {
+            panel.state = "failed";
+        }
+    }
+
+    fn finish_vault(&mut self, tab: u64, outcome: vault::Outcome) -> bool {
+        self.vault_pending = false;
+        let active = &self.tabs[self.active];
+        let Some(panel) = self.vault_panel.as_mut()
+            .filter(|panel| self.library && active.id == tab && panel.tab == tab)
+        else {
+            return false;
+        };
+        match outcome {
+            vault::Outcome::Entries(entries) => {
+                panel.state = "ready";
+                panel.entries = entries;
+            }
+            vault::Outcome::Unavailable => {
+                panel.state = "unavailable";
+                panel.entries.clear();
+            }
+            vault::Outcome::Failed => panel.state = "failed",
+            vault::Outcome::Fill(fill) => {
+                if let Some(view) = active.view.as_ref().filter(|view| {
+                    !active.loading && active.navigation == fill.generation
+                        && view.url().is_ok_and(|url| url == fill.url)
+                }) {
+                    let expected = serde_json::to_string(&fill.url).expect("URL serializes");
+                    let fill_script = zeroize::Zeroizing::new(build_autofill_script(
+                        &fill.origin, &fill.username, &fill.password,
+                    ));
+                    let script = zeroize::Zeroizing::new(format!(
+                        "if (location.href === {expected}) {{ {} }}", fill_script.as_str()
+                    ));
+                    if view.evaluate_script(&script).is_ok() {
+                        self.library = false;
+                        return true;
+                    }
+                }
+                panel.state = "failed";
+            }
+        }
+        false
+    }
+
     fn render(&self) {
         let active = &self.tabs[self.active];
         let timing = active.timing_target().map(|(_, timing)| timing);
@@ -1199,12 +1308,22 @@ impl Browser {
         } else {
             "on"
         };
+        let vault = (self.library && active.page.profile.is_some()).then(|| {
+            let panel = self.vault_panel.as_ref();
+            json!({
+                "pending": self.vault_pending,
+                "status": panel.map_or("closed", |panel| panel.state),
+                "entries": panel.map(|panel| &panel.entries),
+                "origin": web_url(&active.page.url).and_then(|url| vault::autofill_origin(&url)),
+            })
+        });
         let state = json!({
             "tabs": tabs, "selected": active.id, "initial": active.view.is_none(),
             "profiles": self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
             "defaultProfile": self.default_profile(), "language": self.prefs.language,
             "provider": self.prefs.search_provider, "restore": self.prefs.restore_session,
             "version": crate::BUILD_VERSION,
+            "vault": vault,
             "filter": {
                 "status": filter_status, "enabled": self.prefs.adblock.enabled,
                 "inherited": filter_domain.as_ref().is_some_and(|domain| {

@@ -42,6 +42,12 @@ In **Settings → Ad Blocker**, Aggressive protection adds offline third-party t
 
 In the rc.5 preview for Linux and macOS, open the address bar shield to see filter status and settings. **Exclude Site** pauses the bundled third-party domain filter for that domain and its subdomains. Open the domain where you added the exception, select **Enable Filter**, and reload to restore protection. Local development hosts are excluded automatically.
 
+## Password vault
+
+In Linux and macOS development builds, select a regular tab and open the vault in **Settings and library**. Enter an HTTPS origin or a local development address, then save the account. **Fill Password** is available on a matching site and leaves form submission to you. Ephemeral tabs lack access to saved passwords.
+
+macOS uses Keychain. Ubuntu requires `libsecret-tools` and an available Secret Service such as GNOME Keyring. If Browserin reports that secure storage or the vault key is unavailable, unlock the OS store and reopen the vault. Back up the OS credential store as well as the Browserin data before moving either to another account or computer.
+
 ## Backup and recovery
 
 Close Browserin and back up the local and roaming app directories before testing an upgrade. A profile archive may include sensitive site state. Store it privately. Cookies and password vault data can be tied to the original device and Windows account. Use a separate test profile when rehearsing a restore.

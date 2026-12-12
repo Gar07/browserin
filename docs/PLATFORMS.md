@@ -18,7 +18,8 @@
 | Workspaces | Save and open tab groups by profile | rc.5 saves and opens HTTP(S) tab groups by profile, with optional Ephemeral addresses. Ubuntu passed the installed-app workspace fixture. |
 | Developer tools | WebView2 DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Web Inspector, navigation timings, per-tab width presets, and Dual-View with shared toolbar navigation and a Mobile pane user-agent toggle |
 | Ad and tracker blocking | Bundled engine with EasyPrivacy Aggressive mode | rc.5 filters bundled third-party domains and offers site exceptions. Ubuntu passed the installed-app filter fixture. WKWebView passed the shared adapter fixture. |
-| Proxy/DoH, vault, App Lock, torrent, default-browser registration | Available | Windows only |
+| Password vault | DPAPI-backed storage, manual entries, and browser-assisted capture and fill | Development builds use macOS Keychain or a Linux Secret Service with `secret-tool` for manual entries and explicit fill. |
+| Proxy/DoH, App Lock, torrent, default-browser registration | Available | Windows only |
 
 Native previews use system light and dark themes and offer Indonesian and English controls. PDF and media behavior depends on the installed WebKit runtime and media codecs. Linux and macOS use separate local data directories for the official and Gar07 channels. The cookie and local storage format follows the OS engine. [Gar07 rc.5](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5) | [Installed package tests](https://github.com/Gar07/browserin/actions/runs/48740550871) | [Package lifecycle](https://github.com/Gar07/browserin/actions/runs/48742889617) | [Channel isolation](https://github.com/Gar07/browserin/actions/runs/48743576789)
 

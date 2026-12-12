@@ -121,7 +121,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev xvfb xauth xdotool
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev xvfb xauth xdotool libsecret-tools gnome-keyring
       - name: Test and build the native browser
         env:
           CANDIDATE: ${{ inputs.candidate }}
@@ -142,6 +142,29 @@ jobs:
           cargo +stable test --locked -p browserin-webkit -p roletab_core "${features[@]}"
           cargo +stable clippy --locked -p browserin-webkit --all-targets "${features[@]}"
           cargo +stable build --release --locked -p browserin-webkit "${features[@]}"
+      - if: runner.os == 'Linux'
+        name: Test the Linux vault in a disposable Secret Service session
+        run: |
+          export XDG_DATA_HOME="$(mktemp -d)"
+          dbus-run-session -- bash -euc '
+            printf %s browserin-ci | gnome-keyring-daemon --unlock --components=secrets
+            cargo +stable test --locked -p browserin-webkit browser::vault::tests::persists_credentials_for_one_profile_in_the_os_vault -- --ignored --exact
+          '
+      - if: runner.os == 'macOS'
+        name: Test the macOS vault in a disposable Keychain
+        run: |
+          original=$(security default-keychain -d user | sed -E 's/^[[:space:]]*"(.*)"$/\1/')
+          test -n "$original"
+          keychain="$(mktemp -d)/browserin-test.keychain-db"
+          security create-keychain -p browserin-ci "$keychain"
+          cleanup() {
+            security default-keychain -d user -s "$original"
+            security delete-keychain "$keychain"
+          }
+          trap cleanup EXIT
+          security unlock-keychain -p browserin-ci "$keychain"
+          security default-keychain -d user -s "$keychain"
+          cargo +stable test --locked -p browserin-webkit browser::vault::tests::persists_credentials_for_one_profile_in_the_os_vault -- --ignored --exact
           printf 'BROWSERIN_BUILD_VERSION=%s\n' "$BROWSERIN_BUILD_VERSION" >> "$GITHUB_ENV"
       - name: Package the native browser
         run: |
