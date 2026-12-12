@@ -15,11 +15,12 @@ const RULES: &str = r#"[
     {"trigger":{"url-filter":"/tracker","if-top-url":["/bypass$"]},
      "action":{"type":"ignore-previous-rules"}}
 ]"#;
+const NETWORK_RULE: &str = r#"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 enum ProbeEvent {
     RuleReady(Result<content_filter::Rule, String>),
-    PageDone(usize),
+    PageDone(usize, String),
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -36,6 +37,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .ok_or("Missing loopback port")?
         .parse::<u16>()?;
     let data = arguments.next().ok_or("Missing filter store directory")?;
+    let network = match arguments.next().as_deref() {
+        None => false,
+        Some("network") => true,
+        _ => return Err("Unknown content-filter probe mode".into()),
+    };
     let origin = format!("http://127.0.0.1:{port}");
     let event_loop = EventLoopBuilder::<ProbeEvent>::with_user_event().build();
     let windows = [
@@ -58,8 +64,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 })
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                 .with_document_title_changed_handler(move |title| {
-                    if title == "Browserin filter case complete" {
-                        let _ = proxy.send_event(ProbeEvent::PageDone(index));
+                    let done = if network {
+                        title.starts_with("Browserin network ")
+                    } else {
+                        title == "Browserin filter case complete"
+                    };
+                    if done {
+                        let _ = proxy.send_event(ProbeEvent::PageDone(index, title));
                     }
                 })
         },
@@ -68,27 +79,50 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = content_filter::Target::new(&views.webviews[1])?;
     content_filter::compile(
         &Path::new(&data).join("rules"),
-        RULES.into(),
+        if network { NETWORK_RULE } else { RULES }.into(),
         move |result| {
             let _ = proxy.send_event(ProbeEvent::RuleReady(result));
         },
     )?;
 
-    let tests = [(0, "control"), (1, "blocked"), (1, "bypass")];
+    let tests: &[_] = if network {
+        &[
+            (1, "warm"),
+            (1, "blocked"),
+            (0, "observer"),
+            (1, "reset"),
+            (0, "observer-reset"),
+        ]
+    } else {
+        &[(0, "control"), (1, "blocked"), (1, "bypass")]
+    };
     let mut index = 0;
+    let mut network_rule = None;
     event_loop.run(move |event, _, flow| {
         let _keep_alive = (&views, &windows);
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(ProbeEvent::RuleReady(Ok(rule))) => target.install(Some(&rule)),
+            Event::UserEvent(ProbeEvent::RuleReady(Ok(rule))) => {
+                if network {
+                    network_rule = Some(rule);
+                } else {
+                    target.install(Some(&rule));
+                }
+            }
             Event::UserEvent(ProbeEvent::RuleReady(Err(error))) => {
                 eprintln!("WebKit could not compile the filter: {error}");
                 *flow = ControlFlow::ExitWithCode(1);
                 return;
             }
-            Event::UserEvent(ProbeEvent::PageDone(view))
-                if tests.get(index).is_some_and(|test| test.0 == view) =>
+            Event::UserEvent(ProbeEvent::PageDone(view, title))
+                if tests.get(index).is_some_and(|(expected_view, case)| {
+                    *expected_view == view
+                        && (!network || title.starts_with(&format!("Browserin network {case} ")))
+                }) =>
             {
+                if network {
+                    println!("{title}");
+                }
                 index += 1;
                 if index == tests.len() {
                     *flow = ControlFlow::Exit;
@@ -98,8 +132,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             _ => return,
         }
         let (view, case) = tests[index];
-        if let Err(error) = views.webviews[view].load_url(&format!("{origin}/{case}")) {
-            eprintln!("Could not load fixture case {case}: {error}");
+        let result = if network && matches!(case, "blocked" | "reset" | "observer-reset") {
+            match case {
+                "blocked" => target.install(network_rule.as_ref()),
+                "reset" => target.install(None),
+                _ => (),
+            }
+            views.webviews[view].evaluate_script(&format!("window.measureNetwork('{case}')"))
+        } else {
+            views.webviews[view].load_url(&format!("{origin}/{case}"))
+        };
+        if let Err(error) = result {
+            eprintln!("Could not run fixture case {case}: {error}");
             *flow = ControlFlow::ExitWithCode(1);
         }
     });
