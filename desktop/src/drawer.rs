@@ -252,6 +252,7 @@ pub struct DrawerSnapshot {
     pub pending_proxy_profiles: HashSet<String>,
     pub passwords: Vec<SavedPasswordEntry>,
     pub password_never_count: usize,
+    pub password_vault_unavailable: bool,
     pub revealed_password_id: Option<String>,
     pub history: Vec<HistoryEntry>,
     pub history_query: String,
@@ -3571,14 +3572,16 @@ pub fn paint_drawer(
                         );
                         if let Some(prof) = profile_target {
                             let add_r = LogicalRect::new(vault_card.x + card_w - 76.0, vault_card.y + 7.0, 64.0, 22.0);
-                            draw_btn(rt, f, pal, add_r, "Tambah", false, false, body_hover);
-                            push_clipped_hit(
-                                &mut hits,
-                                add_r,
-                                DrawerAction::PasswordAddOpen(prof.id.clone()),
-                                scroll_top,
-                                clip_bottom,
-                            );
+                            if !data.password_vault_unavailable {
+                                draw_btn(rt, f, pal, add_r, "Tambah", false, false, body_hover);
+                                push_clipped_hit(
+                                    &mut hits,
+                                    add_r,
+                                    DrawerAction::PasswordAddOpen(prof.id.clone()),
+                                    scroll_top,
+                                    clip_bottom,
+                                );
+                            }
 
                             let chip_w = (add_r.x - (vault_card.x + 102.0) - 6.0).min(134.0);
                             if chip_w >= 64.0 {
@@ -3603,10 +3606,15 @@ pub fn paint_drawer(
 
                             let mut py_row = vault_card.y + 38.0;
                             if data.passwords.is_empty() {
+                                let message = if data.password_vault_unavailable {
+                                    data.prefs.language.text("Brankas sandi tidak tersedia.", "Password vault unavailable.")
+                                } else {
+                                    data.prefs.language.text("Belum ada sandi tersimpan.", "No saved passwords.")
+                                };
                                 draw_text(
                                     rt,
                                     &f.ui_11,
-                                    "Belum ada sandi tersimpan (0).",
+                                    message,
                                     LogicalRect::new(vault_card.x + 12.0, py_row, card_w - 24.0, 20.0),
                                     pal.text_muted,
                                     TextAlign::Left,

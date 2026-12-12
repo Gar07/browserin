@@ -437,14 +437,18 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             if core.lock.is_locked() {
                 return Err("Browser sedang terkunci.".to_string());
             }
-            let pid = payload["profileId"].as_str().unwrap_or_default();
-            let entries = match payload["origin"].as_str().filter(|s| !s.trim().is_empty()) {
-                Some(orig) => core.passwords.list_for_origin(pid, orig),
-                None => core.passwords.list_for_profile(pid),
+            #[cfg(windows)]
+            let (entries, never_count) = {
+                let pid = payload["profileId"].as_str().unwrap_or_default();
+                let origin = payload["origin"].as_str().filter(|s| !s.trim().is_empty());
+                core.passwords.inspect_profile(pid, origin)?
             };
+            #[cfg(not(windows))]
+            let (entries, never_count) = (Vec::<crate::passwords::SavedPasswordEntry>::new(), 0);
             Ok(json!({
                 "entries": entries,
-                "neverCount": core.passwords.never_count(pid),
+                "neverCount": never_count,
+                "available": cfg!(windows),
                 "vaultFormat": core.passwords.vault_format_label(),
             }))
         }
@@ -960,6 +964,7 @@ mod tests {
             json!({ "profileId": pid2 }),
         )
         .unwrap();
+        assert_eq!(list["available"], cfg!(windows));
         #[cfg(not(windows))]
         assert!(list["entries"].as_array().unwrap().is_empty());
         #[cfg(windows)]
