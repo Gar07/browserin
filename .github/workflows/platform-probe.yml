@@ -45,10 +45,14 @@ jobs:
         run: WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 isolation.py target/debug/browserin-webkit-isolation
       - if: runner.os == 'Linux'
         run: WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 content_filter.py target/debug/content_filter
+      - if: runner.os == 'Linux'
+        run: WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 network_scope.py target/debug/content_filter
       - if: runner.os == 'macOS'
         run: python3 isolation.py target/debug/browserin-webkit-isolation
       - if: runner.os == 'macOS'
         run: python3 content_filter.py target/debug/content_filter
+      - if: runner.os == 'macOS'
+        run: python3 network_scope.py target/debug/content_filter
 
   preview-lifecycle:
     if: github.event_name == 'workflow_dispatch' && inputs.preview_candidate_run != '' && github.repository == 'Gar07/browserin'
