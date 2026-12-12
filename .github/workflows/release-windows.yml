@@ -146,6 +146,7 @@ jobs:
           cargo +stable test --locked -p browserin-webkit -p roletab_core "${features[@]}"
           cargo +stable clippy --locked -p browserin-webkit --all-targets "${features[@]}"
           cargo +stable build --release --locked -p browserin-webkit "${features[@]}"
+          printf 'BROWSERIN_BUILD_VERSION=%s\n' "$BROWSERIN_BUILD_VERSION" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         name: Test the Linux vault in a disposable Secret Service session
         run: |
@@ -169,7 +170,6 @@ jobs:
           security unlock-keychain -p browserin-ci "$keychain"
           security default-keychain -d user -s "$keychain"
           cargo +stable test --locked -p browserin-webkit browser::vault::tests::persists_credentials_for_one_profile_in_the_os_vault -- --ignored --exact
-          printf 'BROWSERIN_BUILD_VERSION=%s\n' "$BROWSERIN_BUILD_VERSION" >> "$GITHUB_ENV"
       - name: Package the native browser
         run: |
           if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then

@@ -42,7 +42,9 @@ impl Drop for ProfilePasswordVault {
     }
 }
 
+#[cfg(windows)]
 const VAULT_ENTROPY: &[u8] = b"RoleTab.PasswordVault.v1";
+#[cfg(windows)]
 const VAULT_KEY_ENTROPY: &[u8] = b"Browserin.VaultKey.v2";
 const VAULT_V2_MAGIC: &[u8; 4] = b"BRV2";
 const VAULT_V2_NONCE_LEN: usize = 12;
