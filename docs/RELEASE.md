@@ -38,6 +38,8 @@ The package job installs and removes the same Debian artifact on Ubuntu 24.04 an
 
 In the Gar07 fork, run **WebKit isolation probe** with the two successful **Package Browserin** run IDs to test an upgrade and rollback. The hosted matrix includes Windows, Ubuntu 22.04 and 24.04, and macOS 15 and 26. Record separate results on each Windows desktop version claimed for the release.
 
+For `v1.1.0`, qualify the macOS package on Apple Silicon running macOS 15 and 26. The package retains its macOS 14 deployment target. Direct qualification on macOS 14 is pending. In a Windows 10 VM, record the guest version and build from `winver`. The qualification target is Windows 10 22H2 x64, build 19045, with a current Evergreen WebView2 runtime. Record it separately from Windows 11 and the hosted Windows Server CI results.
+
 The macOS app uses an ad-hoc signature. Public prerelease notes must identify the Gatekeeper implications and the tested hardware. Developer ID signing and notarization require the publisher's Apple identity.
 
 ## Before publishing

@@ -8,6 +8,8 @@ Isi `BROWSERIN_BUILD_VERSION` dengan versi rilis saat build. Workflow Windows me
 
 Di fork Gar07, jalankan **WebKit isolation probe** dengan dua ID run **Package Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
 
+Untuk `v1.1.0`, kualifikasi paket macOS pada Apple Silicon mencakup macOS 15 dan 26. Paket masih dibangun dengan target minimum macOS 14. Pengujian langsung macOS 14 masih tertunda. Pada VM Windows 10, catat versi dan nomor build dari `winver`. Target kualifikasi ialah Windows 10 22H2 x64, build 19045, dengan WebView2 Evergreen yang mutakhir. Catat hasilnya terpisah dari Windows 11 dan runner CI Windows Server.
+
 1. Jalankan workflow paket pada commit kandidat dan simpan hasil uji tiga platform. Gunakan profil sekali pakai untuk menguji popup login, Ephemeral, pemasangan bersih, upgrade dan uninstall.
 2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Workflow menghentikan pembuatan paket jika EXE mentah melebihi 10.000.000 byte.
 3. Cocokkan tag, commit, artefak dan `SHA256SUMS.txt`. Gunakan `Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256` sesuai sistem. Tandai versi `-rc.N` sebagai prarilis di GitHub. Catat status tanda tangan penerbit dan hasil uji platform pada catatan rilis.
