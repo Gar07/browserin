@@ -86,7 +86,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
 
     let tests: &[_] = if network {
-        &[(1, "warm"), (1, "blocked"), (0, "observer"), (1, "reset")]
+        &[
+            (1, "warm"),
+            (1, "blocked"),
+            (0, "observer"),
+            (1, "reset"),
+            (0, "observer-reset"),
+        ]
     } else {
         &[(0, "control"), (1, "blocked"), (1, "bypass")]
     };
@@ -126,13 +132,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             _ => return,
         }
         let (view, case) = tests[index];
-        let result = if network && matches!(case, "blocked" | "reset") {
-            let rule = if case == "blocked" {
-                network_rule.as_ref()
-            } else {
-                None
-            };
-            target.install(rule);
+        let result = if network && matches!(case, "blocked" | "reset" | "observer-reset") {
+            match case {
+                "blocked" => target.install(network_rule.as_ref()),
+                "reset" => target.install(None),
+                _ => (),
+            }
             views.webviews[view].evaluate_script(&format!("window.measureNetwork('{case}')"))
         } else {
             views.webviews[view].load_url(&format!("{origin}/{case}"))
