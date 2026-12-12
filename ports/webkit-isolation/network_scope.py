@@ -19,15 +19,15 @@ const fetchText = async (path, options) => {
 };
 
 window.measureNetwork = async phase => {
-    const cache = await fetchText('/cached', {
-        cache: 'force-cache', headers: {'X-Fixture-Phase': phase}
-    });
+    const cacheOptions = {cache: 'force-cache', headers: {'X-Fixture-Phase': phase}};
+    const cache = await fetchText('/cached', cacheOptions);
+    const replay = phase === 'warm' ? await fetchText('/cached', cacheOptions) : null;
     const worker = await fetchText('/worker-source?phase=' + phase, {cache: 'no-store'});
     const fresh = await fetchText('/fresh?phase=' + phase, {cache: 'no-store'});
     const session = localStorage.getItem('network-test') === 'shared' &&
         document.cookie.includes('network-test=shared');
     document.title = 'Browserin network ' + phase + ' ' + JSON.stringify({
-        cache, worker, fresh, session, controlled: Boolean(navigator.serviceWorker?.controller)
+        cache, replay, worker, fresh, session, controlled: Boolean(navigator.serviceWorker?.controller)
     });
 };
 
@@ -117,8 +117,9 @@ def main():
                 raise RuntimeError('Incomplete network probe')
             if any(not row['session'] for row in records.values()):
                 raise RuntimeError('The shared profile cookie or storage was lost')
-            if records['warm']['cache'] != 'cache-fixture' or hits.get(('/cached', 'warm')) != 1:
-                raise RuntimeError('The target pane did not prime its HTTP cache')
+            warm = records['warm']
+            if warm['cache'] != 'cache-fixture' or warm['replay'] != 'cache-fixture' or hits.get(('/cached', 'warm')) != 1:
+                raise RuntimeError('The target pane did not replay its warmed HTTP cache')
             if records['blocked']['fresh'] != 'blocked' or any(phase == 'blocked' for _, phase in hits):
                 raise RuntimeError('A monitored HTTP request escaped the enabled content rule')
             for phase in ('warm', 'observer', 'reset'):
