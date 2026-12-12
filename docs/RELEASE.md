@@ -11,7 +11,7 @@ cargo build --release -p browserin --locked
 iscc packaging/windows/browserin.iss
 ```
 
-The portable executable is at `target/release/browserin.exe`. Inno Setup puts its installer in `dist/`. Run the same tag-to-package build used by the release workflow when reproducing a published installer.
+The portable executable is at `target/release/browserin.exe`. Inno Setup puts its installer in `dist/`. Set `BROWSERIN_BUILD_VERSION` to the exact release version when compiling a candidate. The packaging job compares the executable's Windows `ProductVersion` with that version and checks that the installed executable has the same SHA-256 as the portable one.
 
 Record the raw EXE, portable ZIP, and installer sizes in bytes. The Windows packaging job fails above the raw EXE budget of 10,000,000 bytes. The preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
 
