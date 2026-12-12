@@ -12,6 +12,12 @@ Buat satu profil untuk tiap akun yang ingin dipakai bersamaan. Tab baru mengguna
 
 Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, dan Web Diagnostics. Dual-View menampilkan dua pane dengan profil yang sama. Mobile Sim membantu memeriksa viewport dan lokasi uji. Di Linux dan macOS, buka Konfigurasi Space melalui pustaka untuk memakai inspektor mesin, **Ukur Ulang**, dan dropdown **Lebar viewport**. Pilih lebar perangkat atau **Lebar jendela**, lalu tutup pustaka untuk melihat situs. Pilihan berlaku pada tab itu hingga ditutup. Lebar viewport menyesuaikan ruang jendela yang tersedia. [Matriks fitur](PLATFORM.md)
 
+## Brankas sandi
+
+Di build pengembangan Linux dan macOS, pilih tab reguler lalu buka brankas dari **Pengaturan dan pustaka**. Masukkan alamat origin HTTPS atau alamat pengembangan lokal, nama pengguna, dan kata sandi. **Isi Sandi** tersedia di situs dengan origin yang cocok. Kirim formulir login sendiri setelah bidang terisi. Tab Ephemeral tidak dapat mengakses sandi tersimpan.
+
+macOS menggunakan Keychain. Ubuntu memerlukan `libsecret-tools` dan Secret Service seperti GNOME Keyring yang dapat diakses. Jika Browserin melaporkan penyimpanan aman atau kunci tidak tersedia, buka kunci penyimpanan OS lalu coba lagi. Cadangkan penyimpanan kredensial OS dan data Browserin sebelum memindahkannya ke akun atau perangkat lain.
+
 ## Filter konten
 
 Di Windows, perisai situs menampilkan status pemblokiran. Pilih tingkat Agresif di pengaturan untuk memakai daftar pelacak pihak ketiga dan pengecualian kompatibilitas EasyPrivacy.

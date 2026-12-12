@@ -52,6 +52,11 @@
   #profile-name { width: 100%; min-width: 0; padding: 0 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
   #workspace-form { flex-wrap: wrap; }
   #workspace-name { flex: 1 1 125px; min-width: 0; padding: 0 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+  #vault-form label { display: grid; }
+  #vault-form input { width: 100%; min-width: 0; padding: 0 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+  #vault-section { overflow-wrap: anywhere; }
+  .vault-row { border-top: 1px solid var(--line); padding: 8px 0; }
+  .vault-row .row { flex-wrap: wrap; }
   .workspace-row { display: flex; align-items: center; gap: 7px; }
   .workspace-row .item { min-width: 0; }
   .workspace-row .meta { white-space: nowrap; }
@@ -168,6 +173,20 @@
       </section>
       <section><h2 id="bookmarks-title"></h2><div id="bookmarks"></div></section>
       <section><h2 id="history-title"></h2><div id="history"></div></section>
+      <section id="vault-section" aria-labelledby="vault-title" hidden>
+        <h2 id="vault-title"></h2>
+        <p id="vault-status" role="status"></p>
+        <button id="vault-load" type="button"></button>
+        <form id="vault-form" autocomplete="off" hidden>
+          <fieldset id="vault-fields" style="margin:0;padding:0;border:0;min-width:0">
+            <label><span id="vault-site-label"></span><input id="vault-site" type="text" autocomplete="off" maxlength="2048" required></label>
+            <label><span id="vault-user-label"></span><input id="vault-user" type="text" autocomplete="off" maxlength="512" required></label>
+            <label><span id="vault-password-label"></span><input id="vault-password" type="password" autocomplete="off" maxlength="1024" required></label>
+            <button id="vault-save" type="submit"></button>
+          </fieldset>
+        </form>
+        <div id="vault-list"></div>
+      </section>
       <section id="filter-section" aria-labelledby="filter-title" tabindex="-1">
         <h2 id="filter-title"></h2>
         <p id="filter-description" role="status"></p>
@@ -227,6 +246,13 @@
       filterFailed: "Buka pengaturan filter untuk mencoba lagi atau menonaktifkannya.",
       filterInherited: "Situs mengikuti pengecualian domain induk.",
       filterExcept: "Kecualikan Situs", filterProtect: "Aktifkan Filter", filterRetry: "Coba Lagi",
+      "vault-title": "Brankas sandi", "vault-site-label": "Situs HTTPS atau localhost",
+      "vault-user-label": "Nama pengguna", "vault-password-label": "Kata sandi", "vault-save": "Simpan Sandi",
+      vaultOpen: "Buka Brankas", vaultReady: "Belum ada sandi tersimpan.", vaultFill: "Isi Sandi",
+      vaultBusy: "Membuka penyimpanan aman…", vaultRetry: "Coba Lagi",
+      vaultUnavailable: "Penyimpanan aman atau kunci brankas tidak tersedia.",
+      vaultFailed: "Aksi gagal. Buka ulang brankas untuk mencoba lagi.",
+      vaultDelete: "Hapus Sandi", vaultDeleteTitle: "Hapus sandi tersimpan?",
     },
     en: {
       "tool-title": "Tool Configuration", measure: "Measure Again", measuring: "Measuring…",
@@ -254,10 +280,17 @@
       filterFailed: "Open filter settings to try again or turn it off.",
       filterInherited: "This site inherits an exception from its parent domain.",
       filterExcept: "Exclude Site", filterProtect: "Enable Filter", filterRetry: "Try Again",
+      "vault-title": "Password vault", "vault-site-label": "HTTPS site or localhost",
+      "vault-user-label": "Username", "vault-password-label": "Password", "vault-save": "Save Password",
+      vaultOpen: "Open Vault", vaultReady: "No saved passwords.", vaultFill: "Fill Password",
+      vaultBusy: "Opening secure storage…", vaultRetry: "Try Again",
+      vaultUnavailable: "Secure storage or the vault key is unavailable.",
+      vaultFailed: "The action failed. Reopen the vault to try again.",
+      vaultDelete: "Delete Password", vaultDeleteTitle: "Delete saved password?",
     },
   };
   let state = {};
-  let tabsKey, profilesKey, libraryKey, workspacesKey, focusFilter = false;
+  let tabsKey, profilesKey, libraryKey, workspacesKey, vaultKey, focusFilter = false;
   function label(node, text) { node.title = text; node.setAttribute("aria-label", text); }
   function item(text, action) {
     const button = document.createElement("button");
@@ -266,6 +299,69 @@
     button.textContent = text;
     button.onclick = action;
     return button;
+  }
+  function deleteDialog(kind, id, description) {
+    const t = copy[state.language] || copy.id;
+    const dialog = byId("workspace-delete-dialog");
+    Object.assign(dialog.dataset, {kind, id, tab: state.selected});
+    dialog.returnValue = "";
+    byId("workspace-delete-title").textContent = kind === "vault" ? t.vaultDeleteTitle : t["workspace-delete-title"];
+    byId("workspace-delete-name").textContent = description;
+    dialog.showModal();
+  }
+  function renderVault(active, previous, t) {
+    const vault = state.vault;
+    const form = byId("vault-form");
+    byId("vault-section").hidden = !vault;
+    if (previous.vault && (!vault || state.selected !== previous.selected)) {
+      form.reset();
+      const dialog = byId("workspace-delete-dialog");
+      if (dialog.open && dialog.dataset.kind === "vault") dialog.close("cancel");
+    }
+    const key = JSON.stringify([state.language, active.profile, state.selected, vault]);
+    if (vaultKey === key) return;
+    vaultKey = key;
+    byId("vault-list").replaceChildren();
+    if (!vault) return;
+    for (const id of ["vault-site-label", "vault-user-label", "vault-password-label", "vault-save"]) byId(id).textContent = t[id];
+    byId("vault-title").textContent = t["vault-title"] + " | " + active.profile;
+    const ready = vault.status === "ready";
+    byId("vault-status").textContent = vault.pending ? t.vaultBusy :
+      vault.status === "unavailable" ? t.vaultUnavailable : vault.status === "failed" ? t.vaultFailed :
+      ready && !vault.entries?.length ? t.vaultReady : "";
+    const load = byId("vault-load");
+    load.hidden = ready;
+    load.disabled = vault.pending;
+    load.textContent = vault.status === "closed" ? t.vaultOpen : t.vaultRetry;
+    form.hidden = !ready;
+    byId("vault-fields").disabled = vault.pending;
+    if (!ready) return;
+    if (previous.vault?.status !== "ready") {
+      byId("vault-site").value = vault.origin || "";
+      byId("vault-site").focus();
+    }
+    for (const entry of vault.entries || []) {
+      const row = document.createElement("div");
+      row.className = "vault-row";
+      const details = document.createElement("div");
+      details.textContent = entry.origin + " | " + entry.username;
+      const actions = document.createElement("div");
+      actions.className = "row";
+      for (const [operation, text] of [["fill", t.vaultFill], ["delete", t.vaultDelete]]) {
+        if (operation === "fill" && entry.origin !== vault.origin) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.disabled = vault.pending;
+        button.textContent = text;
+        label(button, text + " | " + details.textContent);
+        button.onclick = operation === "fill" ?
+          () => send("vault", {tab: state.selected, operation, id: entry.id}) :
+          () => deleteDialog("vault", entry.id, details.textContent);
+        actions.append(button);
+      }
+      row.append(details, actions);
+      byId("vault-list").append(row);
+    }
   }
   window.renderBrowserin = next => {
     const previous = state;
@@ -356,7 +452,7 @@
     workspaceName.placeholder = t["workspace-name"];
     label(workspaceName, t["workspace-name"]);
     for (const id of ["workspace-save", "workspace-hint", "workspace-ephemeral-label",
-      "workspace-delete-title", "workspace-cancel", "workspace-delete"]) byId(id).textContent = t[id];
+      "workspace-cancel", "workspace-delete"]) byId(id).textContent = t[id];
     byId("workspace-ephemeral-option").hidden = !state.workspaceHasEphemeral;
     if (!state.workspaceHasEphemeral) byId("workspace-ephemeral").checked = false;
     const workspaceState = JSON.stringify([state.language, state.workspaces]);
@@ -378,13 +474,7 @@
         remove.type = "button";
         remove.textContent = t["workspace-delete"];
         label(remove, t.removeWorkspace + " " + workspace.name);
-        remove.onclick = () => {
-          const dialog = byId("workspace-delete-dialog");
-          dialog.dataset.workspace = workspace.id;
-          dialog.returnValue = "";
-          byId("workspace-delete-name").textContent = workspace.name;
-          dialog.showModal();
-        };
+        remove.onclick = () => deleteDialog("workspace", workspace.id, workspace.name);
         row.append(open, count, remove);
         return row;
       });
@@ -394,6 +484,7 @@
     byId("provider").value = state.provider;
     byId("restore").checked = state.restore;
     byId("build-version").textContent = t.version + " " + state.version;
+    renderVault(active, previous, t);
     const filter = state.filter;
     const filterSettings = byId("filter-settings");
     filterSettings.dataset.status = filter.status;
@@ -437,7 +528,17 @@
     });
   };
   byId("workspace-delete-dialog").onclose = event => {
-    if (event.target.returnValue === "delete") send("delete_workspace", {id:event.target.dataset.workspace});
+    if (event.target.returnValue !== "delete") return;
+    const {kind, id, tab} = event.target.dataset;
+    if (kind === "workspace") send("delete_workspace", {id});
+    if (kind === "vault" && state.selected === Number(tab)) send("vault", {tab: state.selected, operation: "delete", id});
+  };
+  byId("vault-load").onclick = () => send("vault", {tab: state.selected, operation: "list"});
+  byId("vault-form").onsubmit = event => {
+    event.preventDefault();
+    send("vault", {tab: state.selected, operation: "save", site: byId("vault-site").value,
+      username: byId("vault-user").value, password: byId("vault-password").value});
+    byId("vault-password").value = "";
   };
   for (const action of ["back", "forward", "reload", "bookmark"]) byId(action).onclick = () => send(action);
   byId("viewport").onchange = event => send("viewport", {tab: state.selected, preset: event.target.value || null});
