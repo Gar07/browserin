@@ -18,16 +18,36 @@ const fetchText = async (path, options) => {
     catch (_) { return 'blocked'; }
 };
 
+const fetchFromWorker = phase => {
+    const worker = navigator.serviceWorker?.controller;
+    if (!worker) return Promise.resolve('unavailable');
+    return new Promise(resolve => {
+        const channel = new MessageChannel();
+        const timeout = setTimeout(() => {
+            channel.port1.close();
+            resolve('timeout');
+        }, 5000);
+        channel.port1.onmessage = event => {
+            clearTimeout(timeout);
+            channel.port1.close();
+            resolve(event.data);
+        };
+        worker.postMessage(phase, [channel.port2]);
+    });
+};
+
 window.measureNetwork = async phase => {
     const cacheOptions = {cache: 'force-cache', headers: {'X-Fixture-Phase': phase}};
     const cache = await fetchText('/cached', cacheOptions);
     const replay = phase === 'warm' ? await fetchText('/cached', cacheOptions) : null;
     const worker = await fetchText('/worker-source?phase=' + phase, {cache: 'no-store'});
     const fresh = await fetchText('/fresh?phase=' + phase, {cache: 'no-store'});
+    const background = await fetchFromWorker(phase);
     const session = localStorage.getItem('network-test') === 'shared' &&
         document.cookie.includes('network-test=shared');
     document.title = 'Browserin network ' + phase + ' ' + JSON.stringify({
-        cache, replay, worker, fresh, session, controlled: Boolean(navigator.serviceWorker?.controller)
+        cache, replay, worker, fresh, background, session,
+        controlled: Boolean(navigator.serviceWorker?.controller)
     });
 };
 
@@ -57,6 +77,13 @@ self.addEventListener('fetch', event => {
     if (new URL(event.request.url).pathname === '/worker-source') {
         event.respondWith(new Response('worker', {headers: {'Cache-Control': 'no-store'}}));
     }
+});
+self.addEventListener('message', event => {
+    const phase = event.data;
+    if (!['warm', 'blocked', 'observer', 'reset'].includes(phase) || !event.ports.length) return;
+    event.waitUntil(fetch('/worker-network?phase=' + phase, {cache: 'no-store'})
+        .then(response => response.text())
+        .then(result => event.ports[0].postMessage(result), () => event.ports[0].postMessage('blocked')));
 });"""
 
 
@@ -75,7 +102,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == '/cached':
             phase = self.headers.get('X-Fixture-Phase', '')
             cache, body = 'public, max-age=3600', 'cache-fixture'
-        elif path in {'/fresh', '/worker-source'}:
+        elif path in {'/fresh', '/worker-source', '/worker-network'}:
             body = 'network'
         else:
             self.send_error(404)
@@ -124,13 +151,22 @@ def main():
                 raise RuntimeError('The cache fixture did not serve the priming requests')
             cache_reused = hits.get(('/cached', 'warm')) == 1
             print(f'Warm HTTP cache reuse observed: {cache_reused}; worker controlled the page: {warm["controlled"]}')
-            if records['blocked']['fresh'] != 'blocked' or any(phase == 'blocked' for _, phase in hits):
+            if records['blocked']['fresh'] != 'blocked' or any(
+                phase == 'blocked' and path != '/worker-network' for path, phase in hits
+            ):
                 raise RuntimeError('A monitored HTTP request escaped the enabled content rule')
             for phase in ('warm', 'observer', 'reset'):
                 if records[phase]['fresh'] != 'network' or hits.get(('/fresh', phase)) != 1:
                     raise RuntimeError(f'The {phase} connection did not behave normally')
             if records['warm']['controlled'] and records['warm']['worker'] != 'worker':
                 raise RuntimeError('The control fetch did not use the controlling worker')
+            for phase, row in records.items():
+                requests = hits.get(('/worker-network', phase), 0)
+                allowed = {'network', 'blocked'} if phase == 'blocked' else {'network'}
+                if not row['controlled']:
+                    allowed = {'unavailable'}
+                if row['background'] not in allowed or requests != (row['background'] == 'network'):
+                    raise RuntimeError(f'The worker network result did not match the server at {phase}')
         finally:
             server.shutdown()
 
