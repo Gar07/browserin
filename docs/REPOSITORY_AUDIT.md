@@ -84,6 +84,28 @@ Cabang Dependabot, worktree, probe, dan rollback tetap tersedia. PR upstream #22
 
 Dependabot, active worktree, probe, and rollback branches remain available. The macOS probe in upstream PR #22 serializes profiles. Merging it would reduce the concurrent isolation coverage already in `main`. The experimental PR remains available for reference. The fork's `rc.5` and upstream's `rc.1` are still prereleases. Upstream's latest stable release is `v1.0.9`. [PR #22](https://github.com/insansimple/browserin/pull/22) | [Fork rc.5](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5) | [Upstream stable release](https://github.com/insansimple/browserin/releases/latest)
 
+## Sinkronisasi 12 Desember 2026 / December 12, 2026 sync
+
+Fork dan upstream mencapai `5893837f5b18867852091cee21393b7d9a605574` melalui PR #41, #42, dan #43. Paket Windows dari SHA tersebut lulus uji upgrade dari `v1.0.9` dan rollback di Windows 11. Cookie dan `localStorage` profil uji tetap terbaca. [PR #41](https://github.com/insansimple/browserin/pull/41) | [PR #42](https://github.com/insansimple/browserin/pull/42) | [PR #43](https://github.com/insansimple/browserin/pull/43) | [Paket upstream](https://github.com/insansimple/browserin/actions/runs/48924369807)
+
+Both default branches reached `5893837f5b18867852091cee21393b7d9a605574`. The Windows package from this commit passed upgrade from `v1.0.9` and rollback on Windows 11 with the fixture's cookie and local storage intact.
+
+Tiga cabang berikut dihapus dari fork dan checkout lokal setelah tip dicocokkan dengan SHA remote, PR terbuka, worktree, dan ancestry kedua `main`. Each commit remains reachable from both default branches.
+
+| Cabang / Branch | SHA terakhir / Last SHA |
+|---|---|
+| `release/browserin-sync-audit` | `db30af43ed143d46eb99c7a117739f7abb0a038f` |
+| `release/browserin-vault-integrity` | `c616a18acf0fc8799fff29206472c15f8578f28e` |
+| `release/browserin-windows-build-version` | `721f96787acdd7e9c792623038c603a6d7d0071c` |
+
+Fork menerbitkan `v1.1.0-rc.6` dari `049e888405a1e5fa6b4043abceabd3dd240057f4`. Tag dan keenam digest aset terverifikasi setelah publikasi. Paket, CI, probe WebKit, RustSec, serta uji upgrade dan rollback lulus pada SHA tersebut. Perubahan brankas native diajukan melalui PR #44. [Prarilis rc.6](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.6) | [Paket fork](https://github.com/Gar07/browserin/actions/runs/48925110895) | [Siklus pemasangan](https://github.com/Gar07/browserin/actions/runs/48926176024) | [PR #44](https://github.com/insansimple/browserin/pull/44)
+
+The fork published `v1.1.0-rc.6` at `049e888405a1e5fa6b4043abceabd3dd240057f4`. The tag and six asset digests were checked again after publication. Packaging, CI, WebKit isolation, RustSec, and upgrade and rollback passed on that commit. Upstream's latest stable tag is `v1.0.9`.
+
+Uji setelah publikasi menjalankan rc.6 fork dan rc.1 upstream secara berdampingan pada Windows, Ubuntu 24.04, dan macOS 26. Cookie dan penyimpanan situs tetap terpisah, dan data kanal resmi tetap terbaca setelah build fork dihapus. The post-publication test verified separate site data on all three desktop platforms. [Uji antarkanal / Channel isolation](https://github.com/Gar07/browserin/actions/runs/48926540383)
+
+Pengujian langsung terhadap endpoint publik menjalankan kode updater Browserin. Hasilnya memilih rc.6 untuk kanal fork dan `v1.0.9` untuk kanal stabil resmi, beserta checksum installer yang cocok. [Fork prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.6) | [Upstream stable](https://github.com/insansimple/browserin/releases/latest)
+
 ### Setelah rc.5 / After rc.5
 
 Kedua `main` mencapai `ed788eb603755baca8119f611134a831c4301f02` setelah perbaikan riwayat unduhan, catatan audit, dan filter WebKit digabung lewat PR #35, #36, dan #37. Tag fork `v1.1.0-rc.5` tetap menunjuk ke `5cfa8d0e678feec809f59f3c031d4ffdd3c124e8`, commit yang dipakai untuk membuat paket prarilis dan memverifikasi manifest SHA-256. [PR #35](https://github.com/insansimple/browserin/pull/35) | [PR #36](https://github.com/insansimple/browserin/pull/36) | [PR #37](https://github.com/insansimple/browserin/pull/37) | [Prarilis fork](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.5)
