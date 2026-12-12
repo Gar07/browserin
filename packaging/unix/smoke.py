@@ -73,6 +73,7 @@ class Page(BaseHTTPRequestHandler):
                         Page.timing_reports.append(int(observed))
                         Page.panes.notify_all()
         self.send_response(200)
+        self.send_header("Content-Length", str(len(content)))
         if attachment:
             self.send_header("Content-Disposition", 'attachment; filename="browserin-smoke.txt"')
             self.send_header("Content-Type", "application/octet-stream")
@@ -258,8 +259,18 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         environment = {**os.environ, "XDG_DATA_HOME": data}
         site = f"http://127.0.0.1:{server.server_port}/"
+        site += "?dual=1" if dual_view else "?workspace=1" if workspaces else "?download=1"
         if os.name == "nt":
-            environment.update(APPDATA=str(Path(data) / "roaming"), LOCALAPPDATA=str(Path(data) / "local"))
+            roaming = Path(data) / "roaming"
+            download = Path(data) / "Downloads"
+            download.mkdir()
+            for app_id in ("com.browserin.browser", "com.gar07.browserin.preview"):
+                settings = roaming / app_id
+                settings.mkdir(parents=True)
+                (settings / "preferences.json").write_text(
+                    json.dumps({"theme": "system", "downloadsDir": str(download)}), encoding="utf-8",
+                )
+            environment.update(APPDATA=str(roaming), LOCALAPPDATA=str(Path(data) / "local"))
         else:
             home = Path(data) / "home"
             config = Path(data) / "config"
@@ -268,7 +279,6 @@ def main():
             config.mkdir()
             (config / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n', encoding="utf-8")
             environment.update(HOME=str(home), XDG_CONFIG_HOME=str(config))
-            site += "?dual=1" if dual_view else "?workspace=1" if workspaces else "?download=1"
         with subprocess.Popen(
             [binary, site],
             env=environment,
@@ -286,9 +296,9 @@ def main():
                 elif workspaces:
                     app_id = "com.gar07.browserin.preview" if Path(binary).name.endswith("-preview") else "com.browserin.browser"
                     check_workspaces(app, Path(data) / app_id / "workspaces.json", site)
-                elif os.name != "nt":
+                else:
                     deadline = time.monotonic() + 30
-                    pattern = "browserin-smoke.txt" if sys.platform == "linux" else "*/browserin-smoke.txt"
+                    pattern = "*/browserin-smoke.txt" if sys.platform == "darwin" else "browserin-smoke.txt"
                     expected = b"Browserin download fixture\n"
                     while True:
                         files = list(download.glob(pattern))
@@ -301,7 +311,7 @@ def main():
                                 f"exit status {app.poll()}, download directory entries: {observed}"
                             )
                         time.sleep(0.1)
-                    print("Installed Browserin published the complete native download", flush=True)
+                    print("Browserin saved the complete HTTP attachment", flush=True)
             finally:
                 stop(app)
                 server.shutdown()
