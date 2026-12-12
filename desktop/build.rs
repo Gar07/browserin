@@ -15,6 +15,7 @@ fn main() {
     println!("cargo:rustc-env=BROWSERIN_BUILD_VERSION={version}");
 
     let mut res = winresource::WindowsResource::new();
+    res.set("ProductVersion", &version);
     res.set_icon("../assets/icon.ico");
     res.set_manifest_file("app.manifest");
     if let Err(e) = res.compile() {

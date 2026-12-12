@@ -53,6 +53,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath target/release/browserin.exe -Destination dist/Browserin-win-x64.exe
+          $actual = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).VersionInfo.ProductVersion
+          if ($actual -cne $env:BROWSERIN_BUILD_VERSION) {
+            throw "Windows executable reports '$actual'. Expected '$env:BROWSERIN_BUILD_VERSION'."
+          }
           $bytes = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).Length
           if ($bytes -gt 10000000) { throw "Raw executable exceeds the 10 MB budget ($bytes bytes)." }
           Compress-Archive -LiteralPath dist/Browserin-win-x64.exe,LICENSE,THIRD_PARTY_NOTICES.md,core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt -DestinationPath dist/Browserin-win-x64.zip -CompressionLevel Optimal -Force
