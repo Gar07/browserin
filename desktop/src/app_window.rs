@@ -3316,17 +3316,15 @@ impl BrowserWindow {
             .or_else(|| summaries.iter().find(|p| p.is_default).map(|p| p.id.clone()))
             .or_else(|| summaries.first().map(|p| p.id.clone()));
 
-        let mut passwords = monitor_dns_profile_id
+        let vault = monitor_dns_profile_id
             .as_deref()
-            .map(|pid| self.core.passwords.list_for_profile(pid))
-            .unwrap_or_default();
+            .filter(|_| active_drawer == DrawerTab::Monitor && self.monitor_subtab == MonitorSubTab::Passwords)
+            .map(|pid| self.core.passwords.inspect_profile(pid, None));
+        let password_vault_unavailable = vault.as_ref().is_some_and(Result::is_err);
+        let (mut passwords, password_never_count) = vault.and_then(Result::ok).unwrap_or_default();
         if let Some(orig) = active_origin.as_deref() {
             passwords.sort_by_key(|e| if e.origin == orig { 0_u8 } else { 1_u8 });
         }
-        let password_never_count = monitor_dns_profile_id
-            .as_deref()
-            .map(|pid| self.core.passwords.never_count(pid))
-            .unwrap_or(0);
 
         let bm_filter_pid = match self.bookmark_filter {
             BookmarkScopeFilter::All => None,
@@ -3349,6 +3347,7 @@ impl BrowserWindow {
             pending_proxy_profiles: self.pending_proxy_profiles.clone(),
             passwords,
             password_never_count,
+            password_vault_unavailable,
             revealed_password_id: self.revealed_password_id.clone(),
             history: self.history_rows.clone(),
             history_query: self.history_filter.clone(),
