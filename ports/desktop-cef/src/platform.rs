@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use roletab_core::downloads::{move_path_to_recycle_bin, reveal_in_explorer};
+#[cfg(windows)]
+use roletab_core::downloads::move_path_to_recycle_bin;
+use roletab_core::downloads::reveal_in_explorer;
 use roletab_core::passwords::PasswordVaultManager;
 
 #[cfg(not(windows))]
@@ -285,7 +287,6 @@ impl VaultKeyStore for OsKeyringStore {
 pub fn build_password_vault_manager(vault_dir: PathBuf) -> PasswordVaultManager {
     #[cfg(windows)]
     {
-        let _ = move_path_to_recycle_bin;
         PasswordVaultManager::new(vault_dir)
     }
     #[cfg(not(windows))]

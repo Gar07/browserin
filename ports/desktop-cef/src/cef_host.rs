@@ -4902,6 +4902,21 @@ fn is_mime_check(mime: &str) -> bool {
     !mime.is_empty()
 }
 
+fn custom_scheme_options_c_int() -> c_int {
+    let raw_bits = [
+        SchemeOptions::STANDARD,
+        SchemeOptions::DISPLAY_ISOLATED,
+        SchemeOptions::SECURE,
+        SchemeOptions::CORS_ENABLED,
+        SchemeOptions::FETCH_ENABLED,
+    ]
+    .into_iter()
+    .fold(0_u32, |acc, opt| {
+        acc | u32::from_le_bytes(opt.get_raw().to_le_bytes())
+    });
+    c_int::from_le_bytes(raw_bits.to_le_bytes())
+}
+
 wrap_app! {
     pub struct BrowserinApp {
         launch: LaunchConfig,
@@ -4910,12 +4925,10 @@ wrap_app! {
     impl App {
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             if let Some(reg) = registrar {
-                let opts = SchemeOptions::STANDARD.get_raw()
-                    | SchemeOptions::DISPLAY_ISOLATED.get_raw()
-                    | SchemeOptions::SECURE.get_raw()
-                    | SchemeOptions::CORS_ENABLED.get_raw()
-                    | SchemeOptions::FETCH_ENABLED.get_raw();
-                reg.add_custom_scheme(Some(&CefString::from("browserin")), opts);
+                reg.add_custom_scheme(
+                    Some(&CefString::from("browserin")),
+                    custom_scheme_options_c_int(),
+                );
             }
         }
 
@@ -7587,5 +7600,22 @@ mod tests {
         assert_eq!(bv["kind"], "bookmark_form");
         assert_eq!(bv["targetProfileId"], "p1");
         assert_eq!(bv["profileOnly"], true);
+    }
+
+    #[test]
+    fn custom_scheme_options_c_int_sets_all_required_flags() {
+        let bits = custom_scheme_options_c_int();
+        let expected = [
+            SchemeOptions::STANDARD,
+            SchemeOptions::DISPLAY_ISOLATED,
+            SchemeOptions::SECURE,
+            SchemeOptions::CORS_ENABLED,
+            SchemeOptions::FETCH_ENABLED,
+        ];
+        for flag in expected {
+            let raw = c_int::from_le_bytes(flag.get_raw().to_le_bytes());
+            assert_ne!(raw, 0);
+            assert_eq!(bits & raw, raw);
+        }
     }
 }

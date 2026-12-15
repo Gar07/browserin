@@ -3,7 +3,7 @@ use std::cell::Cell;
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
+use objc2::{define_class, msg_send, ClassType, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSEvent};
 use objc2_foundation::MainThreadMarker;
 
@@ -36,7 +36,7 @@ define_class!(
         }
     }
 
-    unsafe impl BrowserinMacApplication {
+    impl BrowserinMacApplication {
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
             let prev = self.ivars().handling_send_event.replace(true);
