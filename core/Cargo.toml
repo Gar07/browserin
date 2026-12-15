@@ -10,9 +10,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
-argon2 = "0.6"
-chacha20poly1305 = "0.11"
-getrandom = "0.4"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
 librqbit = { version = "9.1", default-features = false }
 # Keep librqbit's existing SHA implementation and use the same system TLS backend as ureq.
 librqbit-core = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
@@ -22,14 +22,14 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 semver = "1"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
-ureq = { version = "3.6", default-features = false, features = ["native-tls", "socks-proxy"] }
+ureq = { version = "2.12", default-features = false, features = ["native-tls", "socks-proxy"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101", features = [
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_UI_Shell",
