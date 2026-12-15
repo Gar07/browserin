@@ -1,0 +1,200 @@
+name: Release Browserin (Windows, Linux & macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Optional release candidate number
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cef_dir: D:\cef-cache
+            artifact: Browserin-win-x64-artifacts
+          - os: ubuntu-24.04
+            cef_dir: /home/runner/.local/share/cef
+            artifact: Browserin-linux-x64-deb
+          - os: macos-26
+            cef_dir: /Users/runner/.local/share/cef
+            artifact: Browserin-macos-arm64-dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ports/desktop-cef
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake pkg-config xvfb xauth python3 \
+            libgtk-3-dev libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 \
+            libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ports/desktop-cef
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cef_dir }}
+          key: cef-158.1.1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Configure version and CEF_PATH
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          base=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          elif [ -n "$CANDIDATE" ]; then
+            [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]
+            version="$base-rc.$CANDIDATE"
+          else
+            version="$base"
+          fi
+          echo "BROWSERIN_BUILD_VERSION=$version" >> "$GITHUB_ENV"
+          echo "CEF_PATH=${{ matrix.cef_dir }}" >> "$GITHUB_ENV"
+
+      - name: Run unit tests and clippy
+        run: |
+          cargo +stable test --manifest-path ../../core/Cargo.toml --locked
+          cargo +stable test --locked
+          cargo +stable clippy --all-targets --locked -- -D warnings
+
+      - if: runner.os == 'Windows'
+        name: Build, package, and verify Windows artifacts
+        shell: pwsh
+        run: |
+          $version = $env:BROWSERIN_BUILD_VERSION
+          cargo +stable build --locked --release --bin browserin-cef
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable run --locked --bin bundle-app -- --release -o dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Resolve-Path 'dist\browserin-cef.exe'
+          if ((& $exe --version) -cne $version) { throw 'Version mismatch on Windows binary' }
+          & $exe --smoke-test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --shell-smoke; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --isolation-probe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path dist-packages | Out-Null
+          Compress-Archive -Path 'dist\*','..\..\LICENSE','..\..\THIRD_PARTY_NOTICES.md','..\..\core\assets\easyprivacy\EASYPRIVACY-NOTICE.txt' -DestinationPath 'dist-packages\Browserin-win-x64.zip' -CompressionLevel Optimal -Force
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $iscc "/DAppVersion=$version" packaging\browserin-cef.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/verify-lifecycle.py dist-packages/Browserin-win-x64-setup.exe --version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - if: runner.os == 'Linux'
+        name: Build, package, and verify Linux .deb
+        run: |
+          version="$BROWSERIN_BUILD_VERSION"
+          cargo +stable build --locked --release --bin browserin-cef
+          cargo +stable run --locked --bin bundle-app -- --release -o dist
+          export LD_LIBRARY_PATH="$PWD/dist:${LD_LIBRARY_PATH:-}"
+          test "$(./dist/browserin-cef --version)" = "$version"
+          xvfb-run -a ./dist/browserin-cef --smoke-test
+          xvfb-run -a ./dist/browserin-cef --shell-smoke
+          xvfb-run -a ./dist/browserin-cef --isolation-probe
+          bash packaging/package-cef.sh "$version"
+          python3 packaging/verify-lifecycle.py dist-packages/Browserin-linux-x64.deb --version "$version"
+
+      - if: runner.os == 'macOS'
+        name: Build, package, and verify macOS .dmg
+        run: |
+          version="$BROWSERIN_BUILD_VERSION"
+          cargo +stable build --locked --release --bin browserin-cef --bin browserin-cef-helper
+          cargo +stable run --locked --bin bundle-app -- --release -o dist
+          app="dist/browserin-cef.app"
+          test "$("$app/Contents/MacOS/browserin-cef" --version)" = "$version"
+          "$app/Contents/MacOS/browserin-cef" --smoke-test
+          "$app/Contents/MacOS/browserin-cef" --shell-smoke
+          "$app/Contents/MacOS/browserin-cef" --isolation-probe
+          bash packaging/package-cef.sh "$version"
+          python3 packaging/verify-lifecycle.py dist-packages/Browserin-macos-arm64.dmg --version "$version"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ports/desktop-cef/dist-packages/
+          if-no-files-found: error
+
+  ubuntu-22-verify:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-linux-x64-deb
+          path: ports/desktop-cef/dist-packages
+      - name: Verify Ubuntu 24.04 .deb lifecycle on Ubuntu 22.04
+        working-directory: ports/desktop-cef
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth python3 ./dist-packages/Browserin-linux-x64.deb
+          ver=$(/usr/bin/browserin --version)
+          sudo dpkg -r browserin
+          python3 packaging/verify-lifecycle.py dist-packages/Browserin-linux-x64.deb --version "$ver"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, ubuntu-22-verify]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-win-x64-artifacts
+          path: release-dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-linux-x64-deb
+          path: release-dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-macos-arm64-dmg
+          path: release-dist
+      - name: Write SHA256SUMS.txt
+        working-directory: release-dist
+        run: sha256sum Browserin-* | sort -k2 > SHA256SUMS.txt
+      - name: Create GitHub Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-rc.') }}
+          files: |
+            release-dist/Browserin-win-x64-setup.exe
+            release-dist/Browserin-win-x64.zip
+            release-dist/Browserin-linux-x64.deb
+            release-dist/Browserin-macos-arm64.dmg
+            release-dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

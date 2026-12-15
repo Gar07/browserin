@@ -2,29 +2,27 @@
 
 [Bahasa Indonesia](id/PLATFORM.md) | [User guide](USER_GUIDE.md)
 
-| Platform | Status | Browser runtime |
+Browserin uses one unified Chromium-based desktop runtime across Windows, Ubuntu Linux, and macOS Apple Silicon so daily browsing, profile isolation, and Developer QA tooling behave identically on all three operating systems.
+
+| Platform | Package formats | Qualification & status |
 | --- | --- | --- |
-| Windows 11 x64 | Passed clean install, upgrade, uninstall, and rollback tests. | Edge WebView2 |
-| Ubuntu 24.04 x64 | The Debian package passed installation, rollback, and profile/popup isolation checks. | WebKitGTK 4.1 |
-| Ubuntu 22.04 x64 | The same Debian package passed download, clean install, upgrade, uninstall, and rollback. | WebKitGTK 4.1 |
-| macOS Apple Silicon | The disk image passed installation and rollback on macOS 15 and 26 (requires macOS 14 or later). | WKWebView |
+| Windows 10 / 11 x64 | Per-user setup installer (`.exe`) and portable `.zip` | Tested locally on Windows 11 x64 and CI (`windows-latest`): clean install, `v1.1.x` migration, upgrade, uninstall, and isolation probes. |
+| Ubuntu 22.04 & 24.04 x64 | Debian package (`.deb`) | Tested in CI (`ubuntu-24.04`, `ubuntu-22.04`): `.deb` lifecycle, Xvfb smoke & isolation probes, and migration checks. |
+| macOS 14+ Apple Silicon | Disk image (`.dmg` with `Browserin.app`) | Tested in CI (`macos-26`): `.dmg` mount/install, helper bundle verification, isolation probes, and migration checks. Public releases require Apple Developer ID signing and notarization. |
 
-| Feature | Windows | Ubuntu and macOS previews |
-| --- | --- | --- |
-| Regular and Ephemeral profiles, isolated popup login | Available | Available |
-| Tabs, recently closed tabs, session restoration | Available | Available |
-| Bookmark and history | Browser library and omnibox suggestions | Browser library and profile history |
-| HTTP(S) downloads | Download manager and segmented downloads | Linux uses the system download folder. macOS saves to `Downloads/Browserin`. |
-| Workspaces | Save and open tab groups by profile | Save and open HTTP(S) tab groups by profile, with optional Ephemeral addresses. Ubuntu passed the installed-app workspace fixture. |
-| Developer tools | DevTools, Web Diagnostics, network simulation, Dual-View and Mobile Sim | Inspector, navigation timings, per-tab width presets, and Dual-View with shared toolbar navigation and a Mobile pane user-agent toggle |
-| Ad and tracker blocking | Bundled engine with EasyPrivacy Aggressive mode | Filters bundled third-party domains and offers site exceptions. Ubuntu passed the installed-app filter fixture. WKWebView passed the shared adapter fixture. |
-| Password vault | OS-protected local storage, manual entries, and capture/fill | OS-protected local credential store for manual entries and explicit fill |
-| Proxy/DoH, App Lock, torrent, default-browser registration | Available | Windows only |
+| Feature | Windows x64 | Ubuntu x64 | macOS Apple Silicon |
+| --- | --- | --- | --- |
+| Regular & Ephemeral profiles, OAuth popup inheritance | Full | Full | Full |
+| Tabs, search (`Ctrl+Shift+A`), closed tab recovery, session restore | Full | Full | Full |
+| Bookmarks (Active Profile / All scope, HTML import/export) & profile history | Full | Full | Full |
+| Dual-View (Desktop + Mobile split, Sync Scroll/Input/Click, per-pane DevTools) | Full | Full | Full |
+| Mobile Sim (device presets, rotation, touch, virtual keyboard, dark/light, GPS spoofing) | Full | Full | Full |
+| Web Diagnostics (`4G`, `3G`, `Offline`, `Strict Offline`, per-pane timing) | Full | Full | Full |
+| Ad Blocker (network, cosmetic, EasyPrivacy Aggressive, pop-up shield, whitelist) | Full | Full | Full |
+| Download Manager (multi-thread HTTP) & Torrent client (`magnet:` / `.torrent` + SOCKS5) | Full | Full | Full |
+| Built-in PDF, video, audio & image viewer (isolated Ephemeral tab) | Full | Full | Full |
+| Locally protected Password Vault (auto-capture prompt, autofill) & App Lock | Full | Full | Full |
+| Per-profile Proxy & DoH, Workspaces, Cache limit, Trash deletion, Indonesia/English UI | Full | Full | Full |
+| Safe `v1.1.x` -> `v2.0` migration with rollback backup | Full | Full | Full |
 
-Native previews use system light and dark themes and offer Indonesian and English controls. PDF and media behavior depends on the installed system runtime and media codecs. The cookie and local storage format follows the OS engine.
-
-Proxy settings apply per profile on Linux and macOS. Dual-View shares that store with its companion pane. Testing network simulation for one pane therefore requires an engine mechanism with per-view scope that preserves the shared login session. [Platform adapters](../ports/desktop/src/browser/platform.rs) | [WebKitGTK](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebsiteDataManager.set_network_proxy_settings.html) | [WKWebView](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/proxyconfigurations-cdc1)
-
-A loopback probe on Ubuntu 24.04, macOS 15, and macOS 26 found that a content rule blocked document requests in one pane and outgoing HTTP requests from the shared service worker in both panes. Both kept their cookie and local storage. The companion document could still fetch directly. HTTP cache reuse and top-level navigation remain unverified. WebKit network presets require evidence of per-pane isolation for these requests.
-
-Windows 10 22H2 x64 remains a qualification target. Windows 7, 8, and 8.1 fall outside the supported WebView2 and toolchain versions. Ventura requires a design that preserves isolated persistent profiles across popup login and application restarts. The WebKit data-store identifiers used by Browserin require macOS 14. [Microsoft OS requirements](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-supported-operating-systems) | [Apple data-store API](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/init(foridentifier:))
+Legacy `v1.1.x` platform paths (Windows 7/8/8.1 and macOS < 14) remain outside supported OS versions. Note that public macOS distribution requires Apple Developer ID signing and notarization so Gatekeeper does not block execution.

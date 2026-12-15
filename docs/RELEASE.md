@@ -1,8 +1,61 @@
-# Build, verify, and release
+# Build, Verify, and Release
 
-## Windows packages
+[Bahasa Indonesia](id/RILIS.md) | [Platform Support](PLATFORMS.md)
 
-Open an x64 Visual Studio Developer PowerShell with Rust stable, Windows SDK, and Inno Setup 6 installed.
+## 1. Unified Cross-Platform Release Flow (`ports/desktop-cef`)
+
+Browserin builds and ships one unified desktop application across **Windows (`x64`)**, **Linux (`x64`)**, and **macOS (`arm64`)** from `ports/desktop-cef/` (using workspace crate `roletab_core` in `core/`).
+
+### Prerequisites
+
+- **All platforms**: Stable Rust toolchain matching `ports/desktop-cef/Cargo.lock`, plus `CEF_PATH` pointing to an extracted CEF binary distribution matching `cef-dll-sys` (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+- **Windows (`x64`)**: Visual Studio Build Tools x64 (MSVC), Windows SDK, and Inno Setup 6 (`iscc`) for installer generation.
+- **Linux (`x64`)**: `libgtk-3-dev`, `libnss3-dev`, `libasound2-dev`, `libxtst-dev`, `dpkg-deb`, and desktop packaging utilities.
+- **macOS (`arm64`)**: Xcode Command Line Tools (`MACOSX_DEPLOYMENT_TARGET=14.0`).
+
+### Local Verification & Packaging
+
+Run unit tests, lints, and runtime bundling from `ports/desktop-cef/`:
+
+```sh
+cargo test --locked
+cargo clippy --all-targets --locked
+cargo run --locked --bin bundle-app -- --release -o dist
+```
+
+Assemble platform installers and archives inside `ports/desktop-cef/`:
+
+- **Windows (`x64`)**: Compress `dist/` into `dist-packages/Browserin-win-x64.zip` and build the per-user installer with `iscc packaging/browserin-cef.iss` (`dist-packages/Browserin-win-x64-setup.exe`).
+- **Linux (`x64` `.deb`)**: Run `bash packaging/package-cef.sh <version>` to package `/opt/browserin/`, `/usr/bin/browserin`, desktop entry, icon, and notices into `dist-packages/Browserin-linux-x64.deb`.
+- **macOS (`arm64` `.dmg`)**: Run `bash packaging/package-cef.sh <version>` to assemble `Browserin.app` with helpers and icons into `dist-packages/Browserin-macos-arm64.dmg`. Public macOS releases should be signed with an **Apple Developer ID** certificate and **notarized** (`notarytool`) before distribution so Gatekeeper does not block launch.
+
+To verify clean installation, automatic non-destructive `v1.1.x` -> `v2.0` profile migration (preserving original `com.browserin.browser` data + `backups/v1-pre-cef` for rollback), upgrade, and uninstall on each OS:
+
+```sh
+python3 packaging/verify-lifecycle.py <package-path> --version <version>
+```
+
+### CI & Draft Release Workflows
+
+- **Tag releases (`v*`)**: Pushing a `v*` tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds and packages Windows (`x64` ZIP + Setup EXE), Linux (`x64` `.deb`), and macOS (`arm64` `.dmg`), generates unified SHA-256 checksums (`SHA256SUMS.txt`), and creates a GitHub Draft Release (with `-rc.N` / `-beta` / `-alpha` marked as prerelease).
+- **Cross-OS runtime & isolation probe**: Run [`.github/workflows/cef-probe.yml`](../.github/workflows/cef-probe.yml) manually (`workflow_dispatch`) to qualify profile/Ephemeral cookie isolation, password capture, and upgrade lifecycle across Windows, Ubuntu, and macOS runners.
+- **Continuous checks**: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pushes/PRs to `main` and [`.github/workflows/advisories.yml`](../.github/workflows/advisories.yml) runs `cargo-audit` weekly.
+
+## 2. Pre-Publish Release Checklist
+
+1. Confirm all CI jobs and `cef-probe.yml` pass on the exact release commit.
+2. Verify `--version` / Windows `ProductVersion` and `SHA256SUMS.txt` hashes (`Get-FileHash -Algorithm SHA256`, `sha256sum`, or `shasum -a 256`) on downloaded artifacts.
+3. Smoke-test each target OS with disposable profile data: multi-profile cookie separation, Ephemeral tab cleanup, Developer Toolbox Dual-View / Mobile Sim reset to Desktop Normal, password prompt lock/unlock, downloads, bookmarks, and upgrade/rollback migration.
+4. For major/minor stable releases, verify keyboard navigation, 100-200% DPI scaling, narrow layouts, and cold-start / memory baselines against the previous release.
+5. Publish prereleases (`-rc.N`) first before promoting the GitHub Draft Release to latest.
+
+---
+
+## 3. Legacy `v1.1.x` Reference (Archived Architecture)
+
+> Note: Releases up through `v1.1.0` shipped separate per-OS crates (`desktop/` on Windows and `ports/desktop/` on Linux/macOS) with `packaging/windows/browserin.iss` and `packaging/unix/package.sh`. Those instructions are retained below only for reproducing or rolling back `v1.1.x` builds.
+
+### Legacy Windows (`desktop/`)
 
 ```powershell
 cargo test --workspace --locked
@@ -11,17 +64,14 @@ cargo build --release -p browserin --locked
 iscc packaging/windows/browserin.iss
 ```
 
-The portable executable is at `target/release/browserin.exe`. Inno Setup puts its installer in `dist/`. Set `BROWSERIN_BUILD_VERSION` to the exact release version when compiling a candidate. The packaging job compares the executable's Windows `ProductVersion` with that version and checks that the installed executable has the same SHA-256 as the portable one.
+Benchmark / lifecycle scripts for legacy comparisons:
 
-Record the raw EXE, portable ZIP, and installer sizes in bytes. The Windows packaging job fails above the raw EXE budget of 10,000,000 bytes. The preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
+```powershell
+python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5
+python packaging/unix/lifecycle.py .\baseline\Browserin-win-x64-setup.exe .\candidate\Browserin-win-x64-setup.exe --official
+```
 
-Push a `v*` tag (for example `v1.1.0` or `v1.1.0-rc.1`) to build and prepare the multi-platform GitHub Draft Release. The Windows job builds one executable for the installer and portable packages, tests both installer languages, and writes release checksums. Check a manually downloaded package against the published manifest with `Get-FileHash -Algorithm SHA256`.
-
-The Windows app checks the release metadata for its own repository, verifies the installer integrity, and opens or runs the downloaded package.
-
-## Native Linux and macOS packages
-
-Use stable Rust. On Ubuntu 24.04, install `libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev`. On Apple Silicon, install Xcode Command Line Tools and build with `MACOSX_DEPLOYMENT_TARGET=14.0`.
+### Legacy Unix (`ports/desktop/` - `browserin-webkit`)
 
 ```sh
 cargo test --locked -p roletab_core -p browserin-webkit
@@ -30,48 +80,4 @@ BROWSERIN_BUILD_VERSION=1.1.0-rc.5 cargo build --release --locked -p browserin-w
 bash packaging/unix/package.sh 1.1.0-rc.5
 ```
 
-The native package script checks the binary's `--version` output against the requested package version. The installed Linux and macOS binaries report the same version in Settings. It packages as `browserin` on Linux or `Browserin.app` on macOS using the `com.browserin.browser` data directory.
-
-The package job installs and removes the same Debian artifact on Ubuntu 24.04 and 22.04. On macOS it mounts the disk image and copies out the app. The installed apps run an HTTP fixture that verifies site JavaScript, downloading an attachment, and absence of the host bridge inside site WebViews. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart.
-
-Run **WebKit isolation probe** with two successful **Release Browserin** run IDs to test an upgrade and rollback. The hosted matrix includes Windows, Ubuntu 22.04 and 24.04, and macOS 15 and 26. Record separate results on each Windows desktop version claimed for the release.
-
-For `v1.1.0`, qualify the macOS package on Apple Silicon running macOS 15 and 26. The package retains its macOS 14 deployment target. Direct qualification on macOS 14 is pending. In a Windows 10 VM, record the guest version and build from `winver`. The qualification target is Windows 10 22H2 x64, build 19045, with a current Evergreen WebView2 runtime. Record it separately from Windows 11 and the hosted Windows Server CI results.
-
-The macOS app uses an ad-hoc signature. Public prerelease notes must identify the Gatekeeper implications and the tested hardware. Developer ID signing and notarization require the publisher's Apple identity.
-
-## Before publishing
-
-1. Verify CI for the candidate commit. Build the installer and portable package from that commit and confirm their reported version.
-2. Run candidate smoke tests on the three packaged targets and record the Windows version tested. For stable support across Windows 10 and 11, cover both versions. Use disposable profile data for isolated login, Ephemeral browsing, popup sign-in, upgrade, rollback, download, and restart tests.
-3. For stable support, check narrow layouts, 100–200% scaling, moving between monitors, keyboard-only interaction, and Narrator. Record the platforms, runtime versions, and results.
-4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
-5. Collect all three platform artifacts from one successful packaging run. Verify their digests and notices, write a single SHA-256 manifest, and attach the five packages and manifest to a GitHub draft. Confirm the tag points at the same commit the workflow tested. Publish the candidate as a prerelease and retain the last good release.
-
-On a Windows desktop with Python 3.10+ and `psutil` installed, compare two extracted executables.
-
-```powershell
-python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5
-```
-
-The benchmark alternates build order and uses a fresh data directory and the same loopback site for each run. It records startup until the enabled omnibox shows the restored address, first and warm tab switches until the displayed address changes, private resident memory for the browser and its process tree with two tabs, and the raw EXE size. The summary includes the OS build and the observed WebView2 runtime. Record one-tab, ten-tab, and post-sleep memory separately.
-
-Use `--open-urls` when the baseline predates session restoration, such as `v1.0.9`. Each executable opens the first fixture URL at launch and receives the second through its normal external link handling. Under this setup, the first switch measures returning to the first loaded page. Close other Browserin windows before running the benchmark.
-
-For Windows Developer QA, use a local HTTP fixture with a known response delay, a cacheable document, and a service worker that can serve another document. Record navigation timing and server request counts. Verify 3G latency, Offline behavior with an uncached URL and a primed service worker, and Strict Offline against the cached document and the worker. After selecting Normal, confirm the fixture and its worker still work. Exercise Desktop, Mobile, and Both in Dual-View, including a newly created pane. Repeat the reset by leaving Developer mode from another window.
-
-Open Web Diagnostics with the Toolbox card and with `Ctrl+Shift+Y`. Both paths should focus Tool Configuration. Check keyboard focus, dropdown labels with Narrator, configuration tabs when two tools are active, and readability in a narrow or high-contrast window. Switch browser tabs and navigate during measurement to confirm late samples stay out of the current panel.
-
-Run the WebView2 runtime smoke test on a Windows desktop with WebView2 installed. It opens two WebViews with the same temporary profile and uses a local server to verify a real sample, added latency, offline isolation, and reset.
-
-```powershell
-cargo test -p browserin --locked webview_host::runtime_tests::samples_real_navigation_and_bounds_network_simulation_to_one_webview -- --ignored --exact
-```
-
-For rollback, close the application, back up both app data directories, reinstall the previous package, and restore a matching data backup if its schema differs. Confirm role isolation and bookmarks with a disposable copy before using a real profile.
-
-To qualify Windows upgrades from the official channel, put each verified installer beside its portable executable in separate directories. Run the lifecycle fixture on a disposable Windows user without an existing official installation.
-
-```powershell
-python packaging/unix/lifecycle.py .\baseline\Browserin-win-x64-setup.exe .\candidate\Browserin-win-x64-setup.exe --official
-```
+For rollback from `v2.0` to `v1.1.x`, close Browserin completely, verify the pre-migration snapshot in `backups/v1-pre-cef` inside the data directory, reinstall the previous package, and confirm profile isolation on a disposable copy first.

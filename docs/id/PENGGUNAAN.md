@@ -2,34 +2,38 @@
 
 [English](../USER_GUIDE.md) | [Dukungan platform](PLATFORM.md)
 
-## Memulai
+## Memulai & Isolasi Profil
 
-Pilih paket yang sesuai dengan arsitektur dan versi OS. Windows menyediakan installer per pengguna dan ZIP portabel. Di Ubuntu 24.04 x64 pasang `.deb` dengan `sudo apt install ./Browserin-linux-x64.deb`. Di Mac Apple Silicon buka `.dmg` dan salin aplikasi ke Applications. Cocokkan nilai SHA-256 dengan manifest di rilis sebelum membuka paket. [Paket rilis](https://github.com/insansimple/browserin/releases) | [Verifikasi dan rollback](RILIS.md)
+Unduh paket sesuai sistem operasi Anda dari halaman [rilis resmi](https://github.com/insansimple/browserin/releases) (periksa kecocokan nilai SHA-256 pada manifest rilis):
+- **Windows x64:** Installer per pengguna (`.exe`) atau arsip portabel `.zip`.
+- **Ubuntu 22.04 / 24.04 x64:** Pasang dengan `sudo apt install ./Browserin-linux-x64.deb`, lalu jalankan lewat `browserin`.
+- **macOS 14+ Apple Silicon:** Buka `Browserin-macos-arm64.dmg` dan salin `Browserin.app` ke folder `Applications`.
 
-Buat satu profil untuk tiap akun yang ingin dipakai bersamaan. Tab baru menggunakan profil yang dipilih. Buka tab Ephemeral untuk sesi sementara. Di Windows, tekan `Ctrl+Shift+T` untuk membuka kembali tab reguler, `Ctrl+Shift+A` untuk mencari tab, dan `Ctrl+L` untuk fokus ke kolom alamat. Aktifkan pemulihan sesi dari pengaturan jika ingin membuka kembali tab reguler setelah restart.
+Buat satu profil untuk tiap peran/akun di sidebar **Profil Peran** (misal `Admin` dan `User`). Setiap profil memisahkan cookies, penyimpanan situs, riwayat, dan brankas sandinya sendiri, sementara tab **Ephemeral** (`Ctrl+Shift+N`) memberi sesi anonim sekali pakai yang terhapus otomatis saat ditutup.
 
-## Pengujian web
+Jika sebelumnya memakai Browserin `v1.1.x` (`com.browserin.browser`), peluncuran pertama secara otomatis menyalin profil, bookmark, riwayat, preferensi, dan kata sandi ke ruang data baru secara aman sambil mempertahankan folder `v1.1.x` dan cadangan `backups/v1-pre-cef` untuk rollback.
 
-Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, dan Web Diagnostics. Dual-View menampilkan dua pane dengan profil yang sama. Mobile Sim membantu memeriksa viewport dan lokasi uji. Di Linux dan macOS, buka Konfigurasi Space melalui pustaka untuk memakai inspektor mesin, **Ukur Ulang**, dan dropdown **Lebar viewport**. Pilih lebar perangkat atau **Lebar jendela**, lalu tutup pustaka untuk melihat situs. Pilihan berlaku pada tab itu hingga ditutup. Lebar viewport menyesuaikan ruang jendela yang tersedia. [Matriks fitur](PLATFORM.md)
+## Navigasi Harian & Produktivitas
 
-## Brankas sandi
+- **Tab Strip & Omnibox:** Kelola banyak tab dengan badge warna profil, cari tab terbuka (`Ctrl+Shift+A`), buka kembali tab tertutup (`Ctrl+Shift+T`), atau fokus ke kolom alamat (`Ctrl+L`). Pilih mesin pencari (Google, DuckDuckGo, atau Brave Search) serta bahasa antarmuka (**Indonesia** / **English**) di **Monitor & Setelan -> Pengaturan**.
+- **Bookmark (`Ctrl+Shift+B` / `Ctrl+D`):** Buka sidebar kiri **Bookmark** dari tombol pojok kiri atas, saring antara **Profil Aktif** dan **Semua**, ikat bookmark ke profil tertentu, atau impor/ekspor `bookmarks.html` Chrome/Edge.
+- **Workspace & Pemulihan Sesi:** Simpan kumpulan tab role beserta URL ke preset 1-klik di **Workspace**, dan aktifkan **Pulihkan Sesi** bila ingin tab web reguler kembali terbuka saat aplikasi dimulai ulang.
+- **Unduhan, Torrent & Media Viewer:** Pantau unduhan HTTP maupun torrent (`magnet:` / `.torrent`, termasuk dukungan proxy SOCKS5) di satu kartu ringkas sidebar **Unduhan**. Berkas PDF, video, audio, dan gambar lokal dibuka otomatis di tab Ephemeral terisolasi dengan ikon sesuai jenis media.
 
-Di build pengembangan Linux dan macOS, pilih tab reguler lalu buka brankas dari **Pengaturan dan pustaka**. Masukkan alamat origin HTTPS atau alamat pengembangan lokal, nama pengguna, dan kata sandi. **Isi Sandi** tersedia di situs dengan origin yang cocok. Kirim formulir login sendiri setelah bidang terisi. Tab Ephemeral tidak dapat mengakses sandi tersimpan.
+## Pengujian Web (Mode Developer)
 
-Browserin menyimpan kredensial brankas melalui penyimpanan kredensial terlindungi sistem operasi. Jika Browserin melaporkan penyimpanan aman atau kunci tidak tersedia, buka kunci penyimpanan kredensial OS lalu buka ulang brankas. Cadangkan penyimpanan kredensial OS dan data Browserin sebelum memindahkannya ke akun atau perangkat lain.
+Aktifkan **Mode Developer** di **Monitor & Setelan -> Pengaturan** untuk membuka **Developer Toolbox** dan **DevTools (`F12`)** secara identik di Windows, Linux, dan macOS:
 
-## Filter konten
+- **Dual-View (`Konfigurasi Space`):** Bandingkan tampilan Desktop dan Mobile berdampingan dalam satu sesi login profil yang sama, lengkap dengan preset lebar layar, opsi *Mobile UA*, **Sync Scroll / Input / Click**, serta **DevTools Desktop** dan **DevTools Mobile** terpisah.
+- **Mobile Sim (`Ctrl+Shift+M`):** Uji situs di dalam frame perangkat (`iPhone SE`, `15 Pro`, `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, atau ukuran custom) dengan rotasi *Portrait/Landscape*, simulasi sentuhan, *Virtual Keyboard*, skema warna *Dark/Light*, zoom proporsional, serta *spoofing* koordinat GPS.
+- **Web Diagnostics (`Ctrl+Shift+Y`):** Tekan **Ukur Ulang** untuk memantau DNS, TCP, TLS, TTFB, FCP, DOMContentLoaded, dan Load; pilih simulasi jaringan `4G`, `3G`, `Offline`, atau **Offline Ketat** (*Strict Offline* melewati cache & service worker) untuk panel Desktop, Mobile, atau Keduanya di Dual-View. Saat Mobile Sim, Dual-View, atau Mode Developer dimatikan, browser kembali penuh ke mode desktop normal.
 
-Di Windows, perisai situs menampilkan status pemblokiran. Pilih tingkat Agresif di pengaturan untuk memakai daftar pelacak pihak ketiga dan pengecualian kompatibilitas EasyPrivacy.
+## Filter Konten, Sandi & Kunci Browser
 
-Pada prarilis rc.5 di Linux dan macOS, klik perisai di bilah alamat untuk melihat status dan membuka pengaturan. Pilih **Kecualikan Situs** jika filter mengganggu halaman. Pengecualian berlaku pada domain dan subdomainnya. Pilih **Aktifkan Filter** dari domain asal untuk menghapus pengecualian, lalu muat ulang halaman. Browserin mengecualikan localhost secara otomatis agar server pengembangan tetap bisa dipakai.
+- **Ad Blocker Offline:** Ikon perisai di bilah alamat menampilkan jumlah elemen terblokir dan opsi **Bypass Situs Ini** atau pengaturan tingkat **Standar** / **Agresif**.
+- **Brankas Sandi & Prompt Simpan Otomatis:** Pada profil reguler (bukan Ephemeral), Browserin menawarkan prompt simpan kata sandi non-blocking setelah login serta mengisi kredensial secara otomatis pada origin yang cocok.
+- **App Lock (`Ctrl+Shift+L`):** Lindungi seluruh sesi aplikasi dengan kata sandi utama dan penguncian otomatis saat idle.
 
-Aktifkan **Dual-View** di panel yang sama untuk membandingkan Desktop dan Mobile dengan satu sesi situs. Kolom alamat dan tombol navigasi mengendalikan kedua pane. Tautan dan formulir bekerja di halaman masing-masing. Pilih **Inspektor Desktop** atau **Inspektor Mobile** untuk memeriksa pane terkait. Di **Pane pengukuran**, pilih Desktop atau Mobile, lalu tekan **Ukur Ulang**. Setiap pane menyimpan hasilnya hingga navigasi berikutnya.
+## Cadangan & Pemulihan
 
-Aktifkan **User-Agent iPhone** lalu muat ulang untuk menguji respons situs terhadap user-agent tersebut di pane Mobile. Matikan lalu muat ulang untuk kembali ke user-agent bawaan WebKit. Pane Mobile tetap memakai WebKit sistem beserta kemampuan perangkat dan input yang tersedia.
-
-Di pustaka, buka **Simpan Workspace** untuk menyimpan susunan tab HTTP(S) dan profilnya. Pilihan **Sertakan alamat Ephemeral** menyimpan alamat tab sementara untuk dibuka dalam sesi Ephemeral baru. Browserin memuat tab terpilih lebih dulu dan memuat tab lain saat dipilih.
-
-Tekan `Ctrl+Shift+Y` untuk membuka Web Diagnostics di Konfigurasi Space. Satu alat mengisi panel. Saat dua alat aktif, pilih tab pengaturan masing-masing. Pilih **Ukur Ulang** untuk membaca waktu navigasi terakhir. Pilih **Offline** untuk menguji akses tanpa jaringan ketika cache dan service worker masih tersedia. Pilih **Offline Ketat** untuk melewati keduanya tanpa menghapus data situs. Dalam Dual-View, pilih Desktop, Mobile, atau Keduanya. Tunggu status penerapan sebelum memuat ulang. Pilih Normal untuk reset.
-
-Kelola bookmark dan riwayat dari pustaka atau sidebar yang tersedia. Tinjau tujuan unduhan sebelum memilih berkas. Untuk menguji aplikasi sendiri, gunakan akun uji yang jelas dan buat cadangan sebelum memindahkan data ke versi lain.
+Sebelum menguji upgrade atau memindahkan perangkat, tutup Browserin dan cadangkan direktori data atau ekspor profil ke `.zip` lewat **Kelola Profil**. Simpan berkas cadangan secara pribadi karena berisi sesi login aktif. [Matriks fitur](PLATFORM.md) | [Build & rilis](RILIS.md)

@@ -1,0 +1,2404 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Browserin Shell</title>
+<style>
+  :root {
+    --strip-bg: rgb(222, 225, 230);
+    --toolbar-bg: rgb(255, 255, 255);
+    --tab-hover: rgba(255, 255, 255, 0.58);
+    --tab-active-shadow: 0 -1px 4px rgba(15, 23, 42, 0.06);
+    --omnibox-bg: rgb(241, 243, 244);
+    --panel-bg: rgb(241, 243, 244);
+    --surface-bg: rgb(255, 255, 255);
+    --hover-overlay: rgba(32, 33, 36, 0.08);
+    --selected-bg: rgba(26, 115, 232, 0.16);
+    --border: rgb(218, 220, 224);
+    --sep: rgba(95, 99, 104, 0.30);
+    --text: rgb(32, 33, 36);
+    --muted: rgb(95, 99, 104);
+    --accent: rgb(26, 115, 232);
+    --accent-fg: #ffffff;
+    --danger: rgb(197, 34, 31);
+    --ok: rgb(19, 115, 51);
+    --warn: rgb(176, 96, 0);
+    --strip-h: 38px;
+    --bar-h: 40px;
+  }
+  [data-theme="dark"] {
+    --strip-bg: rgb(32, 33, 36);
+    --toolbar-bg: rgb(53, 54, 58);
+    --tab-hover: rgba(255, 255, 255, 0.08);
+    --tab-active-shadow: 0 -1px 6px rgba(0, 0, 0, 0.28);
+    --omnibox-bg: rgb(32, 33, 36);
+    --panel-bg: rgb(32, 33, 36);
+    --surface-bg: rgb(41, 42, 45);
+    --hover-overlay: rgba(255, 255, 255, 0.10);
+    --selected-bg: rgba(138, 180, 248, 0.22);
+    --border: rgb(60, 64, 67);
+    --sep: rgba(154, 160, 166, 0.30);
+    --text: rgb(232, 234, 237);
+    --muted: rgb(154, 160, 166);
+    --accent: rgb(138, 180, 248);
+    --accent-fg: #1b1d21;
+    --danger: rgb(242, 139, 130);
+    --ok: rgb(129, 201, 149);
+    --warn: rgb(253, 214, 99);
+  }
+  [data-density="compact"] {
+    --strip-h: 34px;
+    --bar-h: 36px;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    font-size: 13px;
+    color: var(--text);
+    background: var(--toolbar-bg);
+    user-select: none;
+    overflow: hidden;
+  }
+  #root {
+    width: 100%;
+    height: 100%;
+  }
+  body[data-pane="bookmarks"],
+  body[data-pane="drawer"],
+  body[data-pane="lock"] {
+    background: var(--panel-bg);
+  }
+  button, input, select { font: inherit; color: inherit; }
+  svg.ico { width: 15px; height: 15px; display: block; pointer-events: none; flex-shrink: 0; }
+  svg.ico-sm { width: 13px; height: 13px; display: block; pointer-events: none; flex-shrink: 0; }
+  svg.ico-lg { width: 22px; height: 22px; display: block; pointer-events: none; flex-shrink: 0; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 27px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface-bg);
+    cursor: pointer; white-space: nowrap; font-size: 12px; font-weight: 500;
+  }
+  .btn:hover:not(:disabled) { background: var(--hover-overlay); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn-sm { height: 24px; padding: 0 8px; font-size: 11px; border-radius: 6px; }
+  .btn-primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  .btn-primary:hover:not(:disabled) { filter: brightness(0.94); background: var(--accent); }
+  .btn-danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+  .btn-danger:hover:not(:disabled) { background: rgba(197, 34, 31, 0.12); }
+
+  .anchor-link {
+    background: transparent; border: none; padding: 0; color: var(--accent);
+    font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    text-decoration: none;
+  }
+  .anchor-link:hover { text-decoration: underline; }
+  .anchor-link.muted { color: var(--muted); }
+  .anchor-link.danger { color: var(--danger); }
+
+  .icon-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; border: none; border-radius: 8px;
+    background: transparent; color: var(--text); cursor: pointer; flex-shrink: 0;
+    position: relative;
+  }
+  .icon-btn:hover:not(:disabled) { background: var(--hover-overlay); }
+  .icon-btn.active { background: var(--selected-bg); color: var(--accent); }
+  .icon-btn:disabled { opacity: 0.38; cursor: default; }
+  .dot-ind {
+    position: absolute; top: 4px; right: 4px; width: 7px; height: 7px;
+    border-radius: 50%; background: var(--accent);
+  }
+
+  /* === TOPBAR CHROME === */
+  .topbar {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--toolbar-bg); border-bottom: 1px solid var(--border);
+  }
+  .tab-strip {
+    display: flex; align-items: flex-end; height: var(--strip-h);
+    background: var(--strip-bg); padding: 0; gap: 0; overflow: hidden;
+  }
+  .mac-traffic-pad { width: 72px; height: 100%; flex-shrink: 0; }
+  .strip-brand-btn {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: calc(var(--strip-h) - 5px); margin: 5px 0 0 6px;
+    border: none; border-radius: 10px 10px 0 0; background: transparent;
+    cursor: pointer; flex-shrink: 0; padding: 0;
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+  }
+  .strip-brand-btn:not(.active):hover {
+    background: var(--tab-hover);
+  }
+  .strip-brand-btn.active {
+    background: var(--toolbar-bg);
+    box-shadow: var(--tab-active-shadow);
+    z-index: 2;
+  }
+  .strip-brand-btn.active::before,
+  .strip-brand-btn.active::after {
+    content: ""; position: absolute; bottom: 0; width: 6px; height: 6px;
+    pointer-events: none;
+  }
+  .strip-brand-btn.active::before {
+    left: -6px;
+    background: radial-gradient(circle at 0 0, transparent 6px, var(--toolbar-bg) 6.5px);
+  }
+  .strip-brand-btn.active::after {
+    right: -6px;
+    background: radial-gradient(circle at 100% 0, transparent 6px, var(--toolbar-bg) 6.5px);
+  }
+  .strip-brand-btn img {
+    width: 18px; height: 18px; border-radius: 4px; display: block;
+    transition: transform 140ms ease;
+  }
+  .strip-brand-btn:hover img { transform: scale(1.04); }
+
+  .tabs-scroll {
+    display: flex; align-items: flex-end; flex: 0 1 auto; max-width: calc(100% - 224px);
+    height: var(--strip-h); overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+    padding: 5px 6px 0 6px; gap: 2px;
+  }
+  .tabs-scroll::-webkit-scrollbar { display: none; }
+
+  .tab {
+    position: relative; display: flex; align-items: center; gap: 7px;
+    height: calc(var(--strip-h) - 5px); min-width: 112px; max-width: 232px;
+    padding: 0 7px 0 10px; border-radius: 10px 10px 0 0; cursor: pointer;
+    background: transparent; color: var(--muted); flex: 0 1 196px;
+    border: none;
+    transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
+  }
+  .tab:not(.active):not(:first-child)::before,
+  .strip-brand-btn:not(.active):not(:hover) + .tabs-scroll .tab:first-child:not(.active):not(:hover)::before {
+    content: ""; position: absolute; left: -2px; top: 8px; bottom: 8px;
+    width: 1px; background: var(--sep); pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+  .tab.active + .tab::before,
+  .tab:not(.active):hover::before,
+  .tab:not(.active):hover + .tab::before { opacity: 0; }
+  .tab:not(.active):hover { background: var(--tab-hover); color: var(--text); }
+  .tab.active {
+    background: var(--toolbar-bg); color: var(--text); font-weight: 600;
+    box-shadow: var(--tab-active-shadow); z-index: 2;
+  }
+  .tab.active::before,
+  .tab.active::after {
+    content: ""; position: absolute; bottom: 0; width: 6px; height: 6px;
+    pointer-events: none;
+  }
+  .tab.active::before {
+    left: -6px;
+    background: radial-gradient(circle at 0 0, transparent 6px, var(--toolbar-bg) 6.5px);
+  }
+  .tab.active::after {
+    right: -6px;
+    background: radial-gradient(circle at 100% 0, transparent 6px, var(--toolbar-bg) 6.5px);
+  }
+  .tab.sleeping { opacity: 0.68; }
+  .tab.dragging { opacity: 0.48; }
+  .tab.pinned { min-width: 82px; max-width: 124px; flex: 0 0 auto; padding: 0 9px; }
+
+  .tab-fav { width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0; object-fit: contain; }
+  .role-badge {
+    font-size: 10px; font-weight: 600; letter-spacing: 0.01em;
+    line-height: 16px; height: 16px; padding: 0 6px;
+    border-radius: 5px; flex-shrink: 0; max-width: 76px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+    opacity: 0.92; transition: opacity 140ms ease;
+  }
+  .tab.active .role-badge,
+  .tab:hover .role-badge { opacity: 1; }
+  .tab-title {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; font-size: 12px; letter-spacing: -0.005em;
+  }
+  .tab-flag { color: var(--muted); display: inline-flex; align-items: center; flex-shrink: 0; }
+  .tab-close {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px; border-radius: 50%; border: none;
+    background: transparent; color: var(--muted); cursor: pointer; flex-shrink: 0; padding: 0;
+    opacity: 0.62; transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+  }
+  .tab.active .tab-close,
+  .tab:hover .tab-close { opacity: 1; }
+  .tab-close:hover { background: var(--hover-overlay); color: var(--text); }
+
+  .new-tab-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; margin: 0 2px 4px 2px; border: none;
+    border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
+  }
+  .new-tab-btn:hover { background: var(--tab-hover); color: var(--text); }
+  .new-tab-btn:active { transform: scale(0.93); }
+
+  .drag-spacer {
+    flex: 1 1 32px; height: 100%; min-width: 24px;
+  }
+  .strip-right {
+    display: flex; align-items: stretch; height: var(--strip-h); flex-shrink: 0;
+  }
+  .strip-overflow-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 30px; height: var(--strip-h); border: none; background: transparent;
+    color: var(--text); cursor: pointer;
+  }
+  .strip-overflow-btn:hover { background: var(--hover-overlay); }
+  .caption-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 44px; height: var(--strip-h); border: none; background: transparent;
+    color: var(--text); cursor: pointer;
+  }
+  .caption-btn:hover { background: var(--hover-overlay); }
+  .caption-btn.close:hover { background: #c42b1c; color: #ffffff; }
+
+  /* Row 2: Toolbar + Omnibox */
+  .toolbar {
+    display: flex; align-items: center; height: var(--bar-h);
+    padding: 0 8px; gap: 4px; background: var(--toolbar-bg);
+  }
+  .role-pill {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px;
+    padding: 0 9px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface-bg); cursor: pointer; font-size: 12px;
+    font-weight: 600; flex-shrink: 0; max-width: 152px; white-space: nowrap;
+  }
+  .role-pill:hover { background: var(--hover-overlay); }
+  .role-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .role-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+  .omnibox-wrap {
+    flex: 1; min-width: 140px; height: 30px; display: flex; align-items: center;
+    gap: 5px; padding: 0 6px 0 9px; border-radius: 8px;
+    background: var(--omnibox-bg); border: 1px solid transparent;
+  }
+  .omnibox-wrap:focus-within {
+    border-color: var(--accent); background: var(--surface-bg);
+  }
+  .omnibox-proto {
+    display: inline-flex; align-items: center; color: var(--muted); flex-shrink: 0;
+  }
+  .omnibox-proto.secure { color: var(--ok); }
+  .omnibox-proto.warn { color: var(--warn); }
+  #urlInput {
+    flex: 1; min-width: 0; height: 100%; border: none; outline: none;
+    background: transparent; font-size: 13px; color: var(--text); user-select: text;
+  }
+  .omni-chip {
+    display: inline-flex; align-items: center; gap: 3px; height: 22px;
+    padding: 0 6px; border: none; border-radius: 6px; background: transparent;
+    color: var(--muted); cursor: pointer; font-size: 11px; font-weight: 600;
+    flex-shrink: 0; white-space: nowrap;
+  }
+  .omni-chip:hover { background: var(--hover-overlay); color: var(--text); }
+  .omni-chip.on { color: var(--accent); }
+  .omni-chip.warn { color: var(--warn); }
+
+  .update-pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px;
+    padding: 0 9px; border-radius: 8px; border: none;
+    background: var(--ok); color: #ffffff; cursor: pointer;
+    font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  }
+  .update-pill:hover { filter: brightness(0.95); }
+
+  /* === DRAWER SHELL (100% WebView2 drawer.rs parity) === */
+  .drawer {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--panel-bg);
+  }
+  .drawer-left { border-right: 1px solid var(--border); }
+  .drawer-right { border-left: 1px solid var(--border); }
+  .drawer-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 44px; padding: 0 8px 0 14px; background: var(--surface-bg);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .drawer-title { font-size: 14px; font-weight: 700; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drawer-hdr-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .pinned-bar {
+    height: 50px; padding: 9px 12px; background: var(--panel-bg);
+    border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px;
+    flex-shrink: 0;
+  }
+  .search-box {
+    flex: 1; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--omnibox-bg);
+  }
+  .search-box:focus-within { border-color: var(--accent); background: var(--surface-bg); }
+  .search-box input {
+    flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+    font-size: 12px; user-select: text;
+  }
+  .subtab-strip {
+    display: flex; height: 36px; background: var(--surface-bg); flex-shrink: 0;
+  }
+  .subtab {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    height: 36px; border: none; background: transparent; color: var(--muted);
+    font-size: 12px; font-weight: 500; cursor: pointer; padding: 0 4px;
+    border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  .subtab:not(.active):not(:last-child)::after {
+    content: ""; position: absolute; right: 0; top: 9px; bottom: 9px;
+    width: 1px; background: var(--sep); pointer-events: none;
+  }
+  .subtab.no-sep::after { display: none; }
+  .subtab:not(.active):hover { background: var(--hover-overlay); color: var(--text); }
+  .subtab.active {
+    background: var(--panel-bg); color: var(--text); font-weight: 600;
+    border-top: 2.5px solid var(--accent); border-bottom-color: transparent;
+    border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+  }
+  .subtab.active:first-child { border-left: none; }
+  .subtab.active:last-child { border-right: none; }
+  .drawer-body {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .drawer-footer {
+    height: 48px; display: flex; align-items: center; gap: 8px;
+    padding: 0 12px; background: var(--surface-bg); border-top: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .drawer-footer .btn { flex: 1; height: 32px; font-size: 12px; }
+  .ico-tile {
+    width: 24px; height: 24px; border-radius: 6px; background: var(--panel-bg);
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .small-pill {
+    font-size: 10px; font-weight: 700; line-height: 15px; padding: 0 6px;
+    border-radius: 5px; white-space: nowrap; flex-shrink: 0;
+  }
+  .small-pill.def { background: var(--panel-bg); color: var(--muted); border: 1px solid var(--border); }
+  .small-pill.act { background: var(--accent); color: var(--accent-fg); }
+
+  .card {
+    background: var(--surface-bg); border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden; flex-shrink: 0;
+  }
+  .card-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 9px 12px; border-bottom: 1px solid var(--border);
+  }
+  .card-title { font-size: 12px; font-weight: 700; }
+  .card-sub { font-size: 11px; color: var(--muted); }
+  .card-pad { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .grp-label {
+    display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600;
+    color: var(--muted); padding: 2px 2px 0;
+  }
+
+  .row-item {
+    display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px;
+    border-top: 1px solid var(--sep); cursor: pointer;
+  }
+  .row-item:first-child { border-top: none; }
+  .row-item:hover { background: var(--hover-overlay); }
+  .row-main { flex: 1; min-width: 0; }
+  .row-title {
+    font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-meta {
+    font-size: 11px; color: var(--muted); margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .row-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .prof-avatar {
+    width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 700; margin-top: 2px;
+  }
+  .prog-track {
+    width: 100%; height: 4px; border-radius: 2px; background: var(--omnibox-bg);
+    overflow: hidden; margin-top: 5px;
+  }
+  .prog-fill { height: 100%; background: var(--accent); border-radius: 2px; }
+  .prog-fill.paused { background: var(--warn); }
+
+  .setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; border-top: 1px solid var(--sep);
+  }
+  .setting-row:first-child { border-top: none; }
+  .setting-lbl { font-size: 12px; font-weight: 500; }
+  .setting-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .setting-ctrl {
+    height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel-bg); font-size: 11px; font-weight: 600; max-width: 146px;
+  }
+
+  .notice {
+    padding: 7px 10px; border-radius: 8px; font-size: 11px; border: 1px solid var(--border);
+    background: var(--surface-bg);
+  }
+  .notice.ok { color: var(--ok); }
+  .notice.err { color: var(--danger); border-color: var(--danger); }
+
+  .empty-box {
+    background: var(--surface-bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 18px 14px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  .empty-title { font-size: 12px; font-weight: 700; }
+  .empty-sub { font-size: 11px; color: var(--muted); max-width: 290px; line-height: 1.4; }
+
+  .plain-tag {
+    font-size: 10px; font-weight: 600; color: var(--muted); margin-left: 4px;
+  }
+  .disk-chk {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
+    color: var(--muted); cursor: pointer; white-space: nowrap;
+  }
+
+  /* === SUGGEST POPUP === */
+  .suggest-list {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--surface-bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 4px; overflow-y: auto;
+  }
+  .suggest-row {
+    display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+    border-radius: 8px; cursor: pointer;
+  }
+  .suggest-row:hover { background: var(--hover-overlay); }
+  .suggest-row.active { background: var(--selected-bg); }
+  .suggest-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+  .suggest-url { max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+
+  /* === MODAL WINDOW DIALOG (title bar OS native, modal-usage.md & dialog.rs) === */
+  .modal-card {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--surface-bg); border: none; border-radius: 0;
+    overflow: hidden;
+  }
+  .modal-body {
+    flex: 1; padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 10px;
+    overflow-y: auto;
+  }
+  .confirm-row {
+    display: flex; align-items: flex-start; gap: 12px; padding-top: 6px;
+  }
+  .status-badge {
+    width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .status-badge.warn { background: rgba(176, 96, 0, 0.14); color: var(--warn); }
+  .status-badge.info { background: rgba(26, 115, 232, 0.14); color: var(--accent); }
+  .confirm-msg { font-size: 12px; line-height: 1.45; color: var(--text); padding-top: 2px; }
+  .modal-footer {
+    height: 60px; padding: 0 16px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .field input, .field select {
+    height: 32px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--omnibox-bg);
+    font-size: 12px; user-select: text;
+  }
+  .color-grid { display: flex; gap: 7px; flex-wrap: wrap; }
+  .swatch {
+    width: 22px; height: 22px; border-radius: 7px; cursor: pointer;
+    border: 2px solid transparent; padding: 0;
+  }
+  .swatch.active { border-color: var(--text); }
+
+  /* === DEVELOPER TOOLBOX & STAGE PANES === */
+  .tool-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  }
+  .tool-tile {
+    display: flex; flex-direction: column; gap: 4px; padding: 9px 10px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--surface-bg);
+    text-align: left; cursor: pointer;
+  }
+  .tool-tile:hover { background: var(--hover-overlay); }
+  .tool-tile.active { border-color: var(--accent); background: var(--panel-bg); }
+  .tool-tile-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .tool-badge {
+    font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px;
+    background: var(--omnibox-bg); color: var(--muted); border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .tool-tile.active .tool-badge {
+    background: var(--accent); color: var(--accent-fg); border-color: var(--accent);
+  }
+  .toolbox-drawer .subtab { flex: 1; }
+  .tool-title { font-size: 12px; font-weight: 700; color: var(--text); }
+  .tool-sub { font-size: 11px; color: var(--muted); line-height: 1.3; }
+  .cfg-hdr {
+    padding: 8px 12px; font-size: 12px; font-weight: 700; color: var(--muted);
+    background: var(--surface-bg); border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .chk-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 12px; border-top: 1px solid var(--sep); cursor: pointer;
+  }
+  .chk-row:first-child { border-top: none; }
+  .chk-row:hover { background: var(--hover-overlay); }
+  .chk-row span { font-size: 11px; font-weight: 600; }
+  .diag-metrics {
+    padding: 8px 12px; font-size: 11px; line-height: 1.5; color: var(--text);
+    white-space: pre-line; border-top: 1px solid var(--sep);
+  }
+  .stage-bar {
+    width: 100%; height: 100%; display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 0 10px; background: var(--toolbar-bg); border-bottom: 1px solid var(--border);
+  }
+  .stage-bar-grp { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .stage-pill {
+    font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .stage-pill strong { color: var(--text); font-weight: 700; }
+  .drawer .setting-ctrl { max-width: 168px; }
+  .bezel-wrap {
+    width: 100%; height: 100%; background: #e9edf3;
+    display: flex; align-items: stretch; justify-content: stretch;
+  }
+  [data-theme="dark"] .bezel-wrap { background: #16191e; }
+  .bezel-cap {
+    width: 100%; height: 100%; background: #21252e; border: 2px solid #424a5c;
+    display: flex; align-items: center; justify-content: center; position: relative;
+  }
+  .bezel-mon-top { border-radius: 10px 10px 0 0; border-bottom: none; }
+  .bezel-mon-bot { border-radius: 0 0 10px 10px; border-top: 1px solid #343a48; }
+  .bezel-phone-top { border-radius: 15px 15px 0 0; border-bottom: none; }
+  .bezel-phone-bot { border-radius: 0 0 15px 15px; border-top: none; }
+  .bezel-cam {
+    width: 6px; height: 6px; border-radius: 50%; background: #12161e; border: 1px solid #384050;
+  }
+  .bezel-brand {
+    width: 28px; height: 3px; border-radius: 2px; background: #4c5466;
+  }
+  .bezel-led {
+    position: absolute; right: 14px; width: 5px; height: 5px; border-radius: 50%; background: #22c55e;
+  }
+  .bezel-island {
+    width: 64px; height: 11px; border-radius: 6px; background: #0d0f14;
+    border: 1px solid #2e3442; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 6px;
+  }
+  .bezel-speaker { width: 26px; height: 2px; border-radius: 1px; background: #262c3a; }
+  .bezel-lens { width: 5px; height: 5px; border-radius: 50%; background: #1e293b; border: 1px solid #3b82f6; }
+  .bezel-home { width: 76px; height: 4px; border-radius: 2px; background: #687286; }
+  .mob-btn-row {
+    display: flex; gap: 6px; padding: 8px 12px; flex-wrap: wrap;
+    border-top: 1px solid var(--sep);
+  }
+  .vk-bar {
+    width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: space-between;
+    padding: 8px 10px; background: var(--surface-bg); border-top: 1px solid var(--border);
+    border-radius: 0 0 8px 8px;
+  }
+  .vk-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; font-weight: 600; color: var(--muted);
+  }
+  .vk-rows { display: flex; flex-direction: column; gap: 5px; }
+  .vk-row { display: flex; justify-content: center; gap: 4px; }
+  .vk-key {
+    flex: 1; max-width: 34px; height: 26px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--panel-bg);
+    font-size: 11px; font-weight: 600; color: var(--text);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .vk-key.wide { max-width: 140px; flex: 3; font-size: 10px; color: var(--muted); }
+
+  /* === LOCK SCREEN === */
+  .lock-screen {
+    display: flex; flex-direction: column; width: 100%; height: 100%;
+    background: var(--panel-bg);
+  }
+  .lock-drag {
+    height: 36px; width: 100%; display: flex; align-items: center;
+    justify-content: flex-end; background: var(--strip-bg);
+  }
+  .lock-center {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px;
+  }
+  .lock-card {
+    width: 100%; max-width: 360px; background: var(--surface-bg);
+    border: 1px solid var(--border); border-radius: 12px; padding: 22px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .lock-hdr { display: flex; align-items: center; gap: 10px; }
+  .lock-hdr img { width: 28px; height: 28px; border-radius: 7px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const PANE = new URLSearchParams(location.search).get("pane") || "topbar";
+document.body.setAttribute("data-pane", PANE);
+const ROOT = document.getElementById("root");
+let S = null;
+let dragFromIdx = null;
+let lastDiskFlags = {};
+let lastWinTitle = "";
+let lastModalKey = "";
+let lastMonitorKey = "";
+let lastToolboxKey = "";
+let lastActiveTabId = null;
+let lastOmniInputAt = 0;
+let justNavigatedAt = 0;
+let suggestIdx = -1;
+const uiChan = typeof BroadcastChannel === "function" ? new BroadcastChannel("browserin-ui") : null;
+let formCache = { urlText: "", wsName: "", lockPass: "" };
+
+const ICO = {
+  back: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg>',
+  fwd: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+  reload: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6.5A5.2 5.2 0 1 0 12.6 11"/><path d="M13 3.2v3.3H9.7"/></svg>',
+  stop: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+  home: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5L8 2.8l5.5 4.7"/><path d="M4.2 6.5v6.5h7.6V6.5"/></svg>',
+  plus: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>',
+  close: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+  min: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3.5 8.5h9"/></svg>',
+  max: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>',
+  restore: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="4.5" y="3" width="8.5" height="8.5" rx="1"/><path d="M3 5.5v7.5h7.5"/></svg>',
+  chevDown: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
+  arrowR: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/></svg>',
+  lock: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.4"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>',
+  info: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.5v3.5M8 5.2v.4" stroke-linecap="round"/></svg>',
+  warn: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.4L14 13H2L8 2.4z"/><path d="M8 6.4v3.2M8 11.4v.3" stroke-linecap="round"/></svg>',
+  compass: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.8"/><path d="M10.2 5.8L8.8 8.8l-3 1.4 1.4-3z"/></svg>',
+  star: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>',
+  starFill: '<svg class="ico-sm" viewBox="0 0 16 16" fill="currentColor"><path d="M8 2.1l1.9 3.8 4.2.6-3 3 .7 4.2L8 11.7 4.2 13.7l.7-4.2-3-3 4.2-.6z"/></svg>',
+  shield: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2l5 2v3.7c0 3-2 5.1-5 6-3-.9-5-3-5-6V4.2z"/><path d="M5.7 8l1.6 1.6 3-3.2" stroke-linecap="round"/></svg>',
+  shieldOff: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2l5 2v3.7c0 3-2 5.1-5 6-3-.9-5-3-5-6V4.2z"/><path d="M4 4l8 8"/></svg>',
+  vol: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.2h2.4L8.8 3.6v8.8L5.4 9.8H3z"/><path d="M11 5.8a3.2 3.2 0 0 1 0 4.4"/></svg>',
+  volMute: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.2h2.4L8.8 3.6v8.8L5.4 9.8H3z"/><path d="M11 6l3 4M14 6l-3 4"/></svg>',
+  history: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.2 1.6"/></svg>',
+  dl: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v7M5.2 7l2.8 2.8L10.8 7"/><path d="M3 12.6h10"/></svg>',
+  layers: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.5L13.5 5.5 8 8.5 2.5 5.5z"/><path d="M2.5 8.5L8 11.5l5.5-3"/><path d="M2.5 11.2L8 14.2l5.5-3"/></svg>',
+  users: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><circle cx="6.2" cy="5.5" r="2.2"/><path d="M2.5 12.8c.5-2 2-3 3.7-3s3.2 1 3.7 3"/><circle cx="11.4" cy="6" r="1.7"/><path d="M11 9.8c1.4.2 2.4 1.2 2.7 2.8"/></svg>',
+  sliders: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--toolbar-bg)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--toolbar-bg)"/><circle cx="7" cy="11.5" r="1.4" fill="var(--toolbar-bg)"/></svg>',
+  search: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L13.5 13.5"/></svg>',
+  folder: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2.2 4.2h4.2l1.2 1.4h6.2v6.6H2.2z"/></svg>',
+  trash: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 4.5h10M6 2.8h4M5.2 4.5l.6 8.5h4.4l.6-8.5"/></svg>',
+  edit: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.8l2.2 2.2-7.3 7.3H3.7v-2.2z"/></svg>',
+  eye: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 8s2.3-3.8 6-3.8S14 8 14 8s-2.3 3.8-6 3.8S2 8 2 8z"/><circle cx="8" cy="8" r="1.6"/></svg>',
+  pin: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M5.5 3h5l-.6 3.6 1.8 1.8v1H4.3v-1l1.8-1.8zM8 9.4V14"/></svg>',
+  moon: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M11.8 10.5A4.8 4.8 0 0 1 6 3.2a5.2 5.2 0 1 0 5.8 7.3z"/></svg>',
+  globe: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8M8 2.4c1.8 1.6 1.8 9.6 0 11.2M8 2.4c-1.8 1.6-1.8 9.6 0 11.2"/></svg>',
+  pdf: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.2h5.2L12.5 5.5V13.8H4z"/><path d="M5.6 9.4h4.8M5.6 11.4h3.2" stroke-linecap="round"/></svg>',
+  img: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.4" y="3" width="11.2" height="10" rx="1.4"/><path d="M3.5 11l3-3 2.5 2.4 1.6-1.5 2 2.1"/></svg>',
+  vid: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="3.5" width="8.6" height="9" rx="1.4"/><path d="M10.8 6.4l3-1.8v6.8l-3-1.8z"/></svg>',
+  aud: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M6.4 11V4.2l5.8-1v7"/><circle cx="4.8" cy="11.5" r="1.6"/><circle cx="10.6" cy="10.5" r="1.6"/></svg>',
+  bm: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4 2.5h8v11l-4-2.5-4 2.5z"/></svg>',
+  toolbox: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="4.8" width="11.6" height="8.4" rx="1.4"/><path d="M5.6 4.8V3.4A1.2 1.2 0 0 1 6.8 2.2h2.4a1.2 1.2 0 0 1 1.2 1.2v1.4M2.2 8.2h11.6"/></svg>',
+  split: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2" y="3" width="7.2" height="10" rx="1.2"/><rect x="10.5" y="4.5" width="3.5" height="8.5" rx="1"/></svg>',
+  phone: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="4.5" y="2" width="7" height="12" rx="1.5"/><path d="M7.2 11.8h1.6"/></svg>',
+  code: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 4.8L2.5 8l3.3 3.2M10.2 4.8L13.5 8l-3.3 3.2M8.8 3.6l-1.6 8.8"/></svg>',
+  activity: '<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5h2.5l1.6-4.2 2.4 7.4 1.8-4.2 1.4 1H14"/></svg>',
+  rotate: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M12.8 6.8A5 5 0 1 0 12 11"/><path d="M13 3.6v3.2H9.8"/></svg>',
+  keyboard: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="4" width="12" height="8" rx="1.4"/><path d="M4.5 6.8h1M7.5 6.8h1M10.5 6.8h1M5 9.6h6"/></svg>',
+  pinLoc: '<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 13.8s4.2-3.9 4.2-7.2a4.2 4.2 0 1 0-8.4 0C3.8 9.9 8 13.8 8 13.8z"/><circle cx="8" cy="6.6" r="1.4"/></svg>',
+  moreVert: '<svg class="ico-sm" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="3.6" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="8" cy="12.4" r="1.25"/></svg>',
+};
+
+function send(action, payload) {
+  return fetch("/api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ action }, payload || {})),
+  }).catch(() => {});
+}
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function contrastFg(hex) {
+  const c = String(hex || "").replace("#", "");
+  if (c.length !== 6) return "#ffffff";
+  const r = parseInt(c.slice(0, 2), 16) || 0;
+  const g = parseInt(c.slice(2, 4), 16) || 0;
+  const b = parseInt(c.slice(4, 6), 16) || 0;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.62 ? "#111827" : "#ffffff";
+}
+
+function shortBadge(name, isEph) {
+  if (isEph) return "Eph";
+  const n = String(name || "").trim();
+  return n.length > 8 ? n.slice(0, 8) : n;
+}
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + " B";
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
+  if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + " MB";
+  return (v / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+}
+
+function tabMediaIcon(t) {
+  if (t.localMediaKind === "pdf") return ICO.pdf;
+  if (t.localMediaKind === "image") return ICO.img;
+  if (t.localMediaKind === "video") return ICO.vid;
+  if (t.localMediaKind === "audio") return ICO.aud;
+  if (t.faviconUrl) {
+    return `<img class="tab-fav" src="${esc(t.faviconUrl)}" onerror="this.style.display='none'" />`;
+  }
+  return ICO.globe;
+}
+
+function isEn() {
+  return !!(S && S.prefs && S.prefs.language === "en");
+}
+function L(id, en) {
+  return isEn() ? en : id;
+}
+function curLang() {
+  return (S && S.prefs && S.prefs.language) || "id";
+}
+function tlSummary(tl) {
+  if (!isEn()) return tl.summary;
+  if (tl.id === "dual_view") return "Responsive Desktop & Mobile split";
+  if (tl.id === "mobile_simulator") return "Mobile viewport & GPS emulation";
+  if (tl.id === "dev_tools") return "DOM, Console & Network inspector";
+  if (tl.id === "web_diagnostics") return "Latency, TTFB, 4G, 3G & offline";
+  return tl.summary;
+}
+function updateStatusTextL(txt) {
+  if (!isEn()) return txt || "";
+  if (txt === "Siap diperiksa") return "Ready to check";
+  return txt || "";
+}
+
+function applyThemeAttrs() {
+  if (!S) return;
+  document.documentElement.lang = isEn() ? "en" : "id";
+  document.documentElement.setAttribute("data-theme", S.effectiveTheme === "dark" ? "dark" : "light");
+  document.documentElement.setAttribute("data-density", S.prefs.uiDensity === "compact" ? "compact" : "comfortable");
+}
+
+let lastOmniKey = "";
+function syncOmniboxBounds() {
+  if (PANE !== "topbar") return;
+  const wrap = document.querySelector(".omnibox-wrap");
+  if (!wrap) return;
+  const r = wrap.getBoundingClientRect();
+  if (r.width < 40) return;
+  const x = Math.round(r.left);
+  const y = Math.round(r.bottom) + 3;
+  const width = Math.round(r.width);
+  const key = `${x},${y},${width}`;
+  if (key !== lastOmniKey) {
+    lastOmniKey = key;
+    send("set_omnibox_bounds", { x, y, width });
+  }
+}
+
+function syncDragRegions() {
+  syncOmniboxBounds();
+  if (PANE !== "topbar") return;
+  const spacer = document.querySelector("[data-drag-strip='1']");
+  const regions = [];
+  if (spacer) {
+    const r = spacer.getBoundingClientRect();
+    if (r.width >= 4 && r.height >= 4) {
+      regions.push({
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        draggable: true,
+      });
+    }
+  }
+  send("set_draggable_regions", { regions });
+}
+
+function renderTopbar() {
+  const tabs = S.tabs || [];
+  const active = tabs.find((t) => t.id === S.activeTabId) || tabs[0] || null;
+  const activeId = active ? active.id : null;
+
+  const tabsHtml = tabs.map((t, idx) => {
+    const cls = ["tab"];
+    if (t.id === activeId) cls.push("active");
+    if (t.isSleeping) cls.push("sleeping");
+    if (t.isPinned) cls.push("pinned");
+    const badgeHtml = t.hideRoleBadge ? "" :
+      `<span class="role-badge" style="background:${esc(t.profileColor)};color:${contrastFg(t.profileColor)}">${esc(shortBadge(t.profileName, t.isEphemeral))}</span>`;
+    const flagHtml = (t.isPinned ? `<span class="tab-flag">${ICO.pin}</span>` : "")
+      + (t.isSleeping ? `<span class="tab-flag">${ICO.moon}</span>` : "")
+      + (t.isMuted ? `<span class="tab-flag">${ICO.volMute}</span>` : "");
+    const closeHtml = t.isPinned ? "" :
+      `<button class="tab-close" data-close-tab="${t.id}" aria-label="${L("Tutup Tab", "Close Tab")}" title="${L("Tutup Tab", "Close Tab")}">${ICO.close}</button>`;
+    return `<div class="${cls.join(" ")}" draggable="true" data-tab-id="${t.id}" data-tab-idx="${idx}" title="${esc(t.title || t.url)}">
+      ${tabMediaIcon(t)}
+      ${badgeHtml}
+      <span class="tab-title">${esc(t.title || L("Tab Baru", "New Tab"))}</span>
+      ${flagHtml}
+      ${closeHtml}
+    </div>`;
+  }).join("");
+
+  const protoCls = active && active.hasCertWarning ? "warn" : (active && (active.url || "").startsWith("https://") ? "secure" : "");
+  const protoIco = active && active.hasCertWarning ? ICO.warn
+    : ((active && (active.url || "").startsWith("https://")) ? ICO.lock
+    : ((active && (active.url || "").startsWith("file://")) ? ICO.compass : ICO.info));
+  const roleColor = active ? active.profileColor : "#2563EB";
+  const roleLabel = active ? (active.isEphemeral ? "Ephemeral" : active.profileName) : L("Profil", "Profile");
+
+  const adBlocked = (S.activeTabAdStats && S.activeTabAdStats.blockedCount) || 0;
+  const abChip = S.prefs.adblockEnabled
+    ? `<button class="omni-chip ${S.activeSiteWhitelisted ? "warn" : "on"}" data-act="adblock_toggle_wl" title="${L("Ad Blocker situs ini", "Site Ad Blocker")}">${S.activeSiteWhitelisted ? ICO.shieldOff : ICO.shield}${adBlocked > 0 ? `<span>${adBlocked}</span>` : ""}</button>`
+    : "";
+  const zoomChip = active && active.zoomPercent && active.zoomPercent !== 100
+    ? `<button class="omni-chip on" data-act="zoom_reset" title="${L("Reset Zoom", "Reset Zoom")}">${active.zoomPercent}%</button>` : "";
+  const audioChip = S.prefs.soundMuted
+    ? `<button class="omni-chip warn" data-act="toggle_mute" title="${L("Suara Dibisukan", "Audio Muted")}">${ICO.volMute}</button>` : "";
+  const updPill = S.update && S.update.available
+    ? `<button class="update-pill" data-act="open_monitor_info">Update v${esc(S.update.latestVersion || "")}</button>` : "";
+
+  const winButtons = S.isMacos ? "" : `
+    <button class="caption-btn" data-act="win_min" aria-label="Minimize" title="Minimize">${ICO.min}</button>
+    <button class="caption-btn" data-act="win_max" aria-label="Maximize" title="${S.isMaximized ? "Restore" : "Maximize"}">${S.isMaximized ? ICO.restore : ICO.max}</button>
+    <button class="caption-btn close" data-act="win_close" aria-label="${L("Tutup", "Close")}" title="${L("Tutup", "Close")}">${ICO.close}</button>
+  `;
+
+  if (!document.getElementById("urlInput")) {
+    ROOT.innerHTML = `<div class="topbar">
+      <div class="tab-strip" id="tabStripRow"></div>
+      <div class="toolbar">
+        <button class="icon-btn" id="btnBack" data-act="back">${ICO.back}</button>
+        <button class="icon-btn" id="btnFwd" data-act="fwd">${ICO.fwd}</button>
+        <button class="icon-btn" id="btnReload" data-act="reload">${ICO.reload}</button>
+        <button class="icon-btn" id="btnHome" data-act="home">${ICO.home}</button>
+        <button class="role-pill" id="rolePillBtn" data-act="picker"></button>
+        <div class="omnibox-wrap">
+          <span class="omnibox-proto" id="omniProto"></span>
+          <input id="urlInput" type="text" spellcheck="false" autocomplete="off" />
+          <span id="omniChips" style="display:inline-flex;align-items:center;gap:2px"></span>
+          <button class="omni-chip" id="btnBmCur" data-act="bm_cur"></button>
+          <button class="omni-chip" id="btnGo" data-act="go">${ICO.arrowR}</button>
+        </div>
+        <span id="updSlot" style="display:contents"></span>
+        <button class="icon-btn" id="btnHist" data-drawer="history">${ICO.history}</button>
+        <button class="icon-btn" id="btnDlDrawer" data-drawer="downloads"></button>
+        <button class="icon-btn" id="btnWs" data-drawer="workspaces">${ICO.layers}</button>
+        <button class="icon-btn" id="btnProf" data-drawer="profiles">${ICO.users}</button>
+        <button class="icon-btn" id="btnToolbox" data-drawer="toolbox" style="display:none">${ICO.toolbox}</button>
+        <button class="icon-btn" id="btnMon" data-drawer="monitor">${ICO.sliders}</button>
+      </div>
+    </div>`;
+    const inpInit = document.getElementById("urlInput");
+    let blurTimer = null;
+    inpInit.addEventListener("input", () => {
+      lastOmniInputAt = Date.now();
+      syncOmniboxBounds();
+      suggestIdx = -1;
+      if (uiChan) uiChan.postMessage({ type: "suggest_idx", idx: -1 });
+      send("omnibox_input", { text: inpInit.value });
+    });
+    inpInit.addEventListener("keydown", (e) => {
+      const sugs = (S && S.suggestions) || [];
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && S && S.omniboxOpen && sugs.length > 0) {
+        e.preventDefault();
+        if (e.key === "ArrowDown") suggestIdx = suggestIdx + 1 >= sugs.length ? 0 : suggestIdx + 1;
+        else suggestIdx = suggestIdx <= 0 ? sugs.length - 1 : suggestIdx - 1;
+        if (uiChan) uiChan.postMessage({ type: "suggest_idx", idx: suggestIdx });
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const picked = (S && S.omniboxOpen && suggestIdx >= 0 && sugs[suggestIdx]) ? sugs[suggestIdx].url : inpInit.value;
+        justNavigatedAt = Date.now();
+        suggestIdx = -1;
+        if (uiChan) uiChan.postMessage({ type: "suggest_idx", idx: -1 });
+        inpInit.value = picked;
+        send("navigate", { text: picked });
+        inpInit.blur();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (S && S.omniboxOpen) {
+          suggestIdx = -1;
+          if (uiChan) uiChan.postMessage({ type: "suggest_idx", idx: -1 });
+          send("omnibox_dismiss");
+        } else {
+          const cur = S && S.tabs && S.tabs.find((t) => t.id === S.activeTabId);
+          inpInit.value = cur ? (cur.url === "about:blank" ? "" : cur.url) : "";
+          inpInit.blur();
+        }
+      }
+    });
+    inpInit.addEventListener("focus", () => {
+      if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+      send("omnibox_focus");
+      if (Date.now() - lastOmniInputAt > 400 && !(S && S.omniboxOpen)) {
+        inpInit.select();
+      }
+    });
+    inpInit.addEventListener("blur", () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (document.activeElement === inpInit) return;
+        suggestIdx = -1;
+        if (S && S.omniboxOpen) send("omnibox_dismiss");
+        if (Date.now() - justNavigatedAt > 1200) {
+          const cur = S && S.tabs && S.tabs.find((t) => t.id === S.activeTabId);
+          inpInit.value = cur ? (cur.url === "about:blank" ? "" : cur.url) : "";
+        }
+      }, 150);
+    });
+    ROOT.querySelectorAll(".toolbar [data-act]").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (b.dataset.act === "go") send("navigate", { text: inpInit.value });
+        else if (b.dataset.act === "back") send("back");
+        else if (b.dataset.act === "fwd") send("forward");
+        else if (b.dataset.act === "reload") send("reload");
+        else if (b.dataset.act === "home") send("home");
+        else if (b.dataset.act === "picker") {
+          const r = b.getBoundingClientRect();
+          send("open_profile_picker", { x: Math.round(r.left), y: Math.round(r.bottom + 2) });
+        }
+        else if (b.dataset.act === "bm_cur") send("toggle_bookmark_current");
+      });
+    });
+    ROOT.querySelectorAll(".toolbar [data-drawer]").forEach((b) => {
+      b.addEventListener("click", () => send("toggle_right_drawer", { tab: b.dataset.drawer }));
+    });
+  }
+
+  const prevTabsScroll = document.getElementById("tabsScroll");
+  const savedTabScrollLeft = prevTabsScroll ? prevTabsScroll.scrollLeft : 0;
+  document.getElementById("tabStripRow").innerHTML = `
+    ${S.isMacos ? '<div class="mac-traffic-pad"></div>' : ""}
+    <button class="strip-brand-btn ${S.leftDrawerOpen ? "active" : ""}" data-act="toggle_bm" aria-label="Bookmarks" title="${L("Bookmark (Ctrl+Shift+B)", "Bookmarks (Ctrl+Shift+B)")}">
+      <img src="browserin://shell/icon.png" alt="" />
+    </button>
+    <div class="tabs-scroll" id="tabsScroll">${tabsHtml}</div>
+    <button class="new-tab-btn" data-act="new_tab" aria-label="${L("Tab Baru", "New Tab")}" title="${L("Tab Baru (Ctrl+T, klik kanan pilih peran)", "New Tab (Ctrl+T, right-click to choose profile)")}">${ICO.plus}</button>
+    <div class="drag-spacer" data-drag-strip="1" title="${L("Seret jendela", "Drag window")}"></div>
+    <div class="strip-right">
+      <button class="strip-overflow-btn" data-act="picker" aria-label="${L("Menu Peran", "Profile Menu")}" title="${L("Tab & Profil Peran", "Tabs & Role Profiles")}">${ICO.chevDown}</button>
+      ${winButtons}
+    </div>`;
+  const tabsScroll = document.getElementById("tabsScroll");
+  if (tabsScroll) {
+    tabsScroll.scrollLeft = savedTabScrollLeft;
+    if (S.activeTabId !== lastActiveTabId) {
+      lastActiveTabId = S.activeTabId;
+      const actEl = tabsScroll.querySelector(".tab.active");
+      if (actEl) actEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    tabsScroll.addEventListener("wheel", (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        tabsScroll.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+  }
+
+  document.getElementById("btnBack").disabled = !(active && active.canBack);
+  document.getElementById("btnFwd").disabled = !(active && active.canFwd);
+  document.getElementById("btnBack").title = L("Kembali", "Back");
+  document.getElementById("btnFwd").title = L("Maju", "Forward");
+  document.getElementById("btnHome").title = L("Beranda", "Home");
+  document.getElementById("rolePillBtn").title = L("Pilih Profil Peran", "Choose Role Profile");
+  document.getElementById("btnBmCur").title = L("Bookmark halaman ini (Ctrl+D)", "Bookmark this page (Ctrl+D)");
+  document.getElementById("btnGo").title = L("Buka", "Go");
+  document.getElementById("btnHist").title = L("Riwayat (Ctrl+H)", "History (Ctrl+H)");
+  document.getElementById("btnDlDrawer").title = L("Unduhan (Ctrl+J)", "Downloads (Ctrl+J)");
+  document.getElementById("btnWs").title = L("Workspace", "Workspaces");
+  document.getElementById("btnProf").title = L("Kelola Profil", "Manage Profiles");
+  document.getElementById("btnToolbox").title = "Developer Toolbox";
+  document.getElementById("btnMon").title = L("Monitor & Setelan", "Monitor & Settings");
+  const urlInpEl = document.getElementById("urlInput");
+  if (urlInpEl) urlInpEl.placeholder = L("Cari atau masukkan URL situs...", "Search or enter URL...");
+  const bRel = document.getElementById("btnReload");
+  bRel.title = active && active.loading ? L("Hentikan", "Stop") : L("Muat Ulang", "Reload");
+  bRel.innerHTML = active && active.loading ? ICO.stop : ICO.reload;
+  document.getElementById("rolePillBtn").innerHTML = `<span class="role-dot" style="background:${esc(roleColor)}"></span><span class="role-pill-name">${esc(roleLabel)}</span>${ICO.chevDown}`;
+  const oProto = document.getElementById("omniProto");
+  oProto.className = "omnibox-proto " + protoCls;
+  oProto.innerHTML = protoIco;
+  document.getElementById("omniChips").innerHTML = `${abChip}${zoomChip}${audioChip}`;
+  const bBm = document.getElementById("btnBmCur");
+  bBm.className = "omni-chip " + (S.isCurrentBookmarked ? "on" : "");
+  bBm.innerHTML = S.isCurrentBookmarked ? ICO.starFill : ICO.star;
+  document.getElementById("updSlot").innerHTML = updPill;
+  document.getElementById("btnDlDrawer").innerHTML = `${ICO.dl}${S.activeDownloadsCount > 0 ? '<span class="dot-ind"></span>' : ""}`;
+  const bTb = document.getElementById("btnToolbox");
+  if (bTb) bTb.style.display = (S.prefs && S.prefs.appMode === "developer") ? "inline-flex" : "none";
+  ROOT.querySelectorAll(".toolbar [data-drawer]").forEach((b) => {
+    b.classList.toggle("active", S.rightDrawer === b.dataset.drawer);
+  });
+
+  const inp = document.getElementById("urlInput");
+  if (inp && document.activeElement !== inp) {
+    inp.value = active ? (active.url === "about:blank" ? "" : active.url) : "";
+  }
+  bindStripAndDynamicEvents(inp);
+  requestAnimationFrame(syncDragRegions);
+  const sig = "SHELL_RENDERED:" + tabs.length;
+  if (lastWinTitle !== sig) { lastWinTitle = sig; document.title = sig; }
+}
+
+function bindStripAndDynamicEvents(inp) {
+  const strip = document.getElementById("tabStripRow");
+  strip.querySelectorAll("[data-tab-id]").forEach((el) => {
+    const id = Number(el.dataset.tabId);
+    const idx = Number(el.dataset.tabIdx);
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-close-tab]")) return;
+      send("select_tab", { id });
+    });
+    el.addEventListener("auxclick", (e) => {
+      if (e.button === 1) { e.preventDefault(); send("close_tab", { id }); }
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      send("open_tab_context_menu", { id, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    el.addEventListener("dragstart", () => { dragFromIdx = idx; el.classList.add("dragging"); });
+    el.addEventListener("dragend", () => { dragFromIdx = null; el.classList.remove("dragging"); });
+    el.addEventListener("dragover", (e) => e.preventDefault());
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      if (dragFromIdx !== null && dragFromIdx !== idx) send("move_tab", { from_idx: dragFromIdx, to_idx: idx });
+      dragFromIdx = null;
+    });
+  });
+  strip.querySelectorAll("[data-close-tab]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      send("close_tab", { id: Number(btn.dataset.closeTab) });
+    });
+  });
+  const actMap = {
+    toggle_bm: () => send("toggle_left_drawer"),
+    new_tab: () => send("new_tab", { profile_id: null, is_ephemeral: false, url: null }),
+    picker: (b) => {
+      const r = b.getBoundingClientRect();
+      send("open_profile_picker", { x: Math.round(r.left - 140), y: Math.round(r.bottom + 2) });
+    },
+    adblock_toggle_wl: () => send("adblock_toggle_whitelist_current"),
+    zoom_reset: () => send("zoom_reset"),
+    toggle_mute: () => send("toggle_universal_mute"),
+    open_monitor_info: () => send("set_monitor_sub_tab", { sub: "info" }),
+    win_min: () => send("window_minimize"),
+    win_max: () => send("window_toggle_maximize"),
+    win_close: () => send("window_close"),
+  };
+  ROOT.querySelectorAll("#tabStripRow [data-act], #omniChips [data-act], #updSlot [data-act]").forEach((b) => {
+    b.addEventListener("click", () => { const fn = actMap[b.dataset.act]; if (fn) fn(b); });
+  });
+  const newBtn = strip.querySelector("[data-act='new_tab']");
+  if (newBtn) newBtn.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    send("open_profile_picker", { x: Math.round(e.clientX), y: Math.round(e.clientY) });
+  });
+  const drag = strip.querySelector("[data-drag-strip='1']");
+  if (drag) drag.addEventListener("dblclick", () => send("drag_titlebar_double_click"));
+  void inp;
+}
+
+function renderBookmarksDrawer() {
+  const bms = S.bookmarks || [];
+  const groups = new Map();
+  for (const bm of bms) {
+    const f = bm.folder || L("Umum", "General");
+    if (!groups.has(f)) groups.set(f, []);
+    groups.get(f).push(bm);
+  }
+  const notice = S.bookmarkNotice ? `<div class="notice ok">${esc(S.bookmarkNotice)}</div>` : "";
+  let body = "";
+  if (bms.length === 0) {
+    const filtered = !!(S.bookmarkQuery || "").trim() || S.bookmarkFilter === "active_profile";
+    body = `<div class="empty-box">
+      ${filtered ? ICO.search : ICO.bm}
+      <div class="empty-title">${filtered ? L("Tidak Ada Hasil (0)", "No Results (0)") : L("Bookmark Kosong (0)", "No Bookmarks (0)")}</div>
+      <div class="empty-sub">${filtered ? L("Ubah kata kunci cari atau pilih filter Semua.", "Change search keywords or select All filter.") : L("Tekan Ctrl+D atau klik bintang di Address Bar untuk menyimpan situs.", "Press Ctrl+D or click the star in the Address Bar to save sites.")}</div>
+    </div>`;
+  } else {
+    for (const [folder, items] of groups.entries()) {
+      body += `<div class="grp-label">${ICO.folder}<span>${esc(folder)} | ${items.length} ${items.length === 1 ? "link" : L("link", "links")}</span></div>`;
+      body += `<div class="card">` + items.map((bm) => {
+        const prof = bm.targetProfileId ? (S.profiles || []).find((p) => p.id === bm.targetProfileId) : null;
+        const pCol = prof ? prof.color : "var(--accent)";
+        const pPill = prof ? `<span class="small-pill" style="background:${esc(prof.color)};color:${contrastFg(prof.color)}">${esc((prof.name || "").slice(0, 7))}</span>` : "";
+        return `<div class="row-item" data-open-bm="${esc(bm.url)}" data-bm-pid="${esc(bm.targetProfileId || "")}">
+          <span class="ico-tile" style="color:${esc(pCol)}">${ICO.starFill}</span>
+          <div class="row-main">
+            <div style="display:flex;align-items:center;gap:5px"><div class="row-title" style="flex:1">${esc(bm.title || bm.url)}</div>${pPill}</div>
+            <div class="row-meta">${esc(bm.url)}</div>
+          </div>
+          <button class="icon-btn" data-edit-bm="${esc(bm.id)}" title="${L("Edit", "Edit")}">${ICO.edit}</button>
+          <button class="icon-btn" data-del-bm="${esc(bm.id)}" title="${L("Hapus", "Delete")}">${ICO.trash}</button>
+        </div>`;
+      }).join("") + `</div>`;
+    }
+  }
+
+  const expLink = bms.length > 0 ? `<button class="anchor-link muted" data-act="bm_exp">${L("Ekspor", "Export")}</button>` : "";
+  ROOT.innerHTML = `<div class="drawer drawer-left">
+    <div class="drawer-hdr">
+      <h2 class="drawer-title">${L("Bookmark", "Bookmarks")}</h2>
+      <div class="drawer-hdr-actions">
+        ${expLink}
+        <button class="icon-btn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+      </div>
+    </div>
+    <div class="pinned-bar"><div class="search-box">${ICO.search}<input id="bmSearch" type="text" placeholder="${L("Cari...", "Search...")}" value="${esc(S.bookmarkQuery)}" /></div></div>
+    <div class="subtab-strip">
+      <button class="subtab ${S.bookmarkFilter === "active_profile" ? "active" : ""}" style="flex:1" data-bm-scope="active_profile">${L("Profil Aktif", "Active Profile")}</button>
+      <button class="subtab ${S.bookmarkFilter === "all" ? "active" : ""}" style="flex:1" data-bm-scope="all">${L("Semua", "All")}</button>
+    </div>
+    <div class="drawer-body">${notice}${body}</div>
+    <div class="drawer-footer">
+      <button class="btn btn-primary" data-act="bm_add">${L("Tambah Bookmark", "Add Bookmark")}</button>
+      <button class="btn" data-act="bm_imp">${L("Impor HTML", "Import HTML")}</button>
+    </div>
+  </div>`;
+
+  const inp = document.getElementById("bmSearch");
+  if (inp) inp.addEventListener("input", () => send("bookmark_search", { query: inp.value }));
+  ROOT.querySelectorAll("[data-bm-scope]").forEach((b) => b.addEventListener("click", () => send("bookmark_set_filter", { filter: b.dataset.bmScope })));
+  ROOT.querySelectorAll("[data-open-bm]").forEach((row) => row.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    send("bookmark_open", { url: row.dataset.openBm, target_profile_id: row.dataset.bmPid || null });
+  }));
+  ROOT.querySelectorAll("[data-edit-bm]").forEach((b) => b.addEventListener("click", () => send("open_bookmark_modal", { id: b.dataset.editBm })));
+  ROOT.querySelectorAll("[data-del-bm]").forEach((b) => b.addEventListener("click", () => send("bookmark_delete", { id: b.dataset.delBm })));
+  ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+  ROOT.querySelector("[data-act='bm_imp']").onclick = () => send("pick_import_bookmarks_html");
+  const bexp = ROOT.querySelector("[data-act='bm_exp']"); if (bexp) bexp.onclick = () => send("pick_export_bookmarks_html");
+  ROOT.querySelector("[data-act='bm_add']").onclick = () => send("open_bookmark_modal", { id: null });
+}
+
+function renderRightDrawer() {
+  const tab = S.rightDrawer;
+  if (tab !== "monitor") lastMonitorKey = "";
+  if (tab !== "toolbox") lastToolboxKey = "";
+  if (!tab) { ROOT.innerHTML = ""; return; }
+  if (tab === "history") return renderHistoryTab();
+  if (tab === "downloads") return renderDownloadsTab();
+  if (tab === "workspaces") return renderWorkspacesTab();
+  if (tab === "profiles") return renderProfilesTab();
+  if (tab === "toolbox") return renderToolboxTab();
+  if (tab === "monitor") return renderMonitorTab();
+}
+
+function activeTabObj() {
+  const tabs = S.tabs || [];
+  return tabs.find((t) => t.id === S.activeTabId) || tabs[0] || null;
+}
+
+function renderToolboxTab() {
+  const act = activeTabObj();
+  const dualOn = !!(act && act.dualViewActive);
+  const mobOn = !!(act && act.mobileSim && act.mobileSim.enabled);
+  const diagOn = !!(act && act.diagnosticsOpen);
+  const tools = (S.devTools || []).filter((tl) => {
+    const q = (S.devQuery || "").trim().toLowerCase();
+    if (!q) return true;
+    return (tl.title + " " + tl.summary).toLowerCase().includes(q);
+  });
+
+  if (!ROOT.querySelector(".toolbox-drawer")) {
+    lastToolboxKey = "";
+    ROOT.innerHTML = `<div class="drawer drawer-right toolbox-drawer">
+      <div class="drawer-hdr">
+        <h2 class="drawer-title">Developer Toolbox</h2>
+        <button class="icon-btn" id="tbCloseBtn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+      </div>
+      <div class="pinned-bar"><div class="search-box"><span style="color:var(--muted);display:inline-flex">${ICO.search}</span><input id="devSearch" type="text" placeholder="${L("Cari alat developer...", "Search developer tools...")}" value="${esc(S.devQuery || "")}" /></div></div>
+      <div id="toolboxContent" style="display:flex;flex-direction:column;flex:1;min-height:0"></div>
+    </div>`;
+    const ds = document.getElementById("devSearch");
+    if (ds) ds.addEventListener("input", () => send("dev_search", { query: ds.value }));
+    ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+  } else {
+    const ds = document.getElementById("devSearch");
+    if (ds) ds.placeholder = L("Cari alat developer...", "Search developer tools...");
+    const tbClose = document.getElementById("tbCloseBtn");
+    if (tbClose) tbClose.title = L("Tutup", "Close");
+  }
+
+  const key = JSON.stringify({
+    lang: curLang(),
+    q: S.devQuery,
+    cfgTab: S.devActiveConfigTab,
+    dualOn, mobOn, diagOn,
+    split: act ? act.splitConfig : null,
+    dzoom: act ? act.desktopZoomPct : 100,
+    np: act ? act.netPresetKey : "normal",
+    ns: act ? act.netScopeKey : "desktop",
+    npend: act ? act.netPending : false,
+    nfail: act ? act.netFailed : false,
+    ttext: act ? act.diagTimingText : null,
+    tpend: act ? act.diagTimingPending : false,
+  });
+  if (key === lastToolboxKey) return;
+  lastToolboxKey = key;
+
+  const toolIco = (id) => {
+    if (id === "dual_view") return ICO.split;
+    if (id === "mobile_simulator") return ICO.phone;
+    if (id === "dev_tools") return ICO.code;
+    return ICO.activity;
+  };
+  const isToolActive = (id) => {
+    if (id === "dual_view") return dualOn;
+    if (id === "mobile_simulator") return mobOn;
+    if (id === "web_diagnostics") return diagOn;
+    return false;
+  };
+
+  const gridHtml = tools.length === 0
+    ? `<div class="empty-box">${ICO.toolbox}<div class="empty-title">${L("0 Alat Ditemukan", "0 Tools Found")}</div><div class="empty-sub">${L("Ubah kata kunci pencarian di atas.", "Change search keywords above.")}</div></div>`
+    : `<div class="tool-grid">` + tools.map((tl) => {
+      const on = isToolActive(tl.id);
+      return `<button class="tool-tile ${on ? "active" : ""}" data-dev-tool="${esc(tl.id)}">
+        <div class="tool-tile-top"><span style="color:${on ? "var(--accent)" : "var(--text)"}">${toolIco(tl.id)}</span><span class="tool-badge">${on ? L("Aktif", "Active") : L("Siap", "Ready")}</span></div>
+        <div class="tool-title">${esc(tl.title)}</div>
+        <div class="tool-sub">${esc(tlSummary(tl))}</div>
+      </button>`;
+    }).join("") + `</div>`;
+
+  const cfgTools = [];
+  if (dualOn) cfgTools.push(["dual_view", "Dual-View"]);
+  if (mobOn) cfgTools.push(["mobile_simulator", "Mobile Sim"]);
+  if (diagOn) cfgTools.push(["web_diagnostics", "Web Diagnostics"]);
+
+  let cfgHtml = "";
+  if (cfgTools.length > 0) {
+    const selTab = cfgTools.some(([id]) => id === S.devActiveConfigTab) ? S.devActiveConfigTab : cfgTools[0][0];
+    const strip = cfgTools.map(([id, lbl]) => `<button class="subtab ${selTab === id ? "active" : ""}" data-cfg-tab="${esc(id)}">${esc(lbl)}</button>`).join("");
+    let cfgBody = "";
+    if (selTab === "dual_view" && act) {
+      const sc = act.splitConfig || {};
+      const chkRow = (flag, lbl, on) => `<label class="chk-row"><span>${esc(lbl)}</span><input type="checkbox" data-dual-flag="${esc(flag)}" ${on ? "checked" : ""} /></label>`;
+      cfgBody = `
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">Preset Viewport</span><span class="card-sub">Zoom ${act.desktopZoomPct || 100}%</span></div>
+          <div class="setting-row"><span class="setting-lbl">Desktop</span><select class="setting-ctrl" id="dvDeskSel">
+            <option value="w1280" ${sc.desktop_preset === "w1280" ? "selected" : ""}>1280 px</option>
+            <option value="w1440" ${sc.desktop_preset === "w1440" ? "selected" : ""}>1440 px</option>
+            <option value="auto" ${sc.desktop_preset === "auto" ? "selected" : ""}>Auto</option>
+          </select></div>
+          <div class="setting-row"><span class="setting-lbl">Mobile</span><select class="setting-ctrl" id="dvMobSel">
+            <option value="phone360" ${sc.mobile_preset === "phone360" ? "selected" : ""}>360 px</option>
+            <option value="phone390" ${sc.mobile_preset === "phone390" ? "selected" : ""}>390 px</option>
+            <option value="phone430" ${sc.mobile_preset === "phone430" ? "selected" : ""}>430 px</option>
+          </select></div>
+        </div>
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">${L("Sinkronisasi & Emulasi", "Sync & Emulation")}</span></div>
+          ${chkRow("mobile_ua", "Mobile UA", !!sc.mobile_ua)}
+          ${chkRow("sync_scroll", "Sync Scroll", !!sc.sync_scroll)}
+          ${chkRow("sync_input", "Sync Input", !!sc.sync_input)}
+          ${chkRow("sync_click", "Sync Click", !!sc.sync_click)}
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-sm" style="flex:1" data-act="dv_devtools">${L("Buka DevTools", "Open DevTools")}</button>
+          <button class="btn btn-sm btn-danger" style="flex:1" data-dev-tool="dual_view">${L("Matikan", "Turn Off")}</button>
+        </div>`;
+    } else if (selTab === "web_diagnostics" && act) {
+      const np = act.netPresetKey || "normal";
+      const ns = act.netScopeKey || "desktop";
+      const statusTxt = act.netPending
+        ? L("Menerapkan simulasi...", "Applying simulation...")
+        : act.netFailed
+          ? L("Simulasi gagal. Pilih ulang preset atau Normal.", "Simulation failed. Choose a preset or Normal to retry.")
+          : np === "offline"
+            ? L("Cache situs masih dapat melayani halaman.", "Site cache can still serve pages.")
+            : np === "strict"
+              ? L("Cache dan service worker dilewati.", "Cache and service workers are bypassed.")
+              : L("Preset siap. Muat ulang untuk menguji.", "Preset ready. Reload to test.");
+      const metricsTxt = act.diagTimingPending
+        ? L("Mengukur...", "Measuring...")
+        : (act.diagTimingText || L("Buka halaman HTTP(S) lalu pilih Ukur Ulang.", "Open an HTTP(S) page and choose Measure Again."));
+      cfgBody = `
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">${L("Simulasi Jaringan", "Network Simulation")}</span></div>
+          <div class="setting-row"><span class="setting-lbl">${L("Jaringan", "Network")}</span><select class="setting-ctrl" id="diagNetSel">
+            <option value="normal" ${np === "normal" ? "selected" : ""}>Normal</option>
+            <option value="4g" ${np === "4g" ? "selected" : ""}>${L("4G Cepat", "Fast 4G")}</option>
+            <option value="3g" ${np === "3g" ? "selected" : ""}>${L("3G Lambat", "Slow 3G")}</option>
+            <option value="offline" ${np === "offline" ? "selected" : ""}>Offline</option>
+            <option value="strict" ${np === "strict" ? "selected" : ""}>${L("Offline Ketat", "Strict Offline")}</option>
+          </select></div>
+          ${dualOn ? `<div class="setting-row"><span class="setting-lbl">${L("Panel", "Pane")}</span><select class="setting-ctrl" id="diagScopeSel">
+            <option value="desktop" ${ns === "desktop" ? "selected" : ""}>Desktop</option>
+            <option value="mobile" ${ns === "mobile" ? "selected" : ""}>Mobile</option>
+            <option value="both" ${ns === "both" ? "selected" : ""}>${L("Keduanya", "Both")}</option>
+          </select></div>` : ""}
+          <div class="card-pad"><span class="card-sub">${esc(statusTxt)}</span></div>
+        </div>
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">${L("Navigasi & Timing", "Navigation & Timing")}</span></div>
+          <div class="mob-btn-row" style="border-top:none">
+            <button class="btn btn-sm btn-primary" data-act="diag_sample">${L("Ukur Ulang", "Measure Again")}</button>
+            <button class="btn btn-sm" data-act="diag_close">${L("Matikan", "Turn Off")}</button>
+          </div>
+          <div class="diag-metrics">${esc(metricsTxt)}</div>
+        </div>`;
+    } else if (selTab === "mobile_simulator" && act) {
+      const ms = act.mobileSim || {};
+      const devs = (S.mobileDevices || []).map((d) =>
+        `<option value="${esc(d.id)}" ${ms.preset === d.id ? "selected" : ""}>${esc(d.label)} (${d.width}x${d.height})</option>`
+      ).join("") + `<option value="custom" ${ms.preset === "custom" ? "selected" : ""}>Custom (${ms.custom_width}x${ms.custom_height})</option>`;
+      const geo = ms.geo || {};
+      const geoOpts = [["system", L("Sistem", "System")], ["medan", "Medan"], ["jakarta", "Jakarta"], ["surabaya", "Surabaya"], ["makassar", "Makassar"], ["singapore", "Singapore"], ["tokyo", "Tokyo"], ["london", "London"], ["custom", "Custom"]].map(
+        ([v, l]) => `<option value="${v}" ${geo.preset === v ? "selected" : ""}>${l}</option>`
+      ).join("");
+      cfgBody = `
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">${L("Perangkat & Layar", "Device & Display")}</span></div>
+          <div class="setting-row"><span class="setting-lbl">Model</span><select class="setting-ctrl" id="mobPresetSel">${devs}</select></div>
+          <div class="setting-row"><span class="setting-lbl">Zoom</span><select class="setting-ctrl" id="mobZoomSel">
+            <option value="auto_fit" ${ms.zoom_mode === "auto_fit" ? "selected" : ""}>Auto Fit</option>
+            <option value="scale100" ${ms.zoom_mode === "scale100" ? "selected" : ""}>100%</option>
+            <option value="scale75" ${ms.zoom_mode === "scale75" ? "selected" : ""}>75%</option>
+            <option value="scale50" ${ms.zoom_mode === "scale50" ? "selected" : ""}>50%</option>
+          </select></div>
+          <div class="mob-btn-row">
+            <button class="btn btn-sm" data-act="mob_rotate">${ICO.rotate}<span>${ms.orientation === "landscape" ? "Landscape" : "Portrait"}</span></button>
+            <button class="btn btn-sm" data-act="m_cust_dev">${L("Ukuran Custom", "Custom Size")}</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">${L("Emulasi", "Emulation")}</span></div>
+          <div class="setting-row"><span class="setting-lbl">${L("Skema Warna", "Color Scheme")}</span><select class="setting-ctrl" id="mobColSel">
+            <option value="system" ${ms.color_scheme === "system" ? "selected" : ""}>${L("Sistem", "System")}</option>
+            <option value="light" ${ms.color_scheme === "light" ? "selected" : ""}>${L("Terang", "Light")}</option>
+            <option value="dark" ${ms.color_scheme === "dark" ? "selected" : ""}>${L("Gelap", "Dark")}</option>
+          </select></div>
+          <div class="setting-row"><span class="setting-lbl">User-Agent</span><select class="setting-ctrl" id="mobUaSel">
+            <option value="device_default" ${ms.ua_mode === "device_default" ? "selected" : ""}>${L("Default Device", "Device Default")}</option>
+            <option value="android_chrome" ${ms.ua_mode === "android_chrome" ? "selected" : ""}>Android Chrome</option>
+            <option value="ios_safari" ${ms.ua_mode === "ios_safari" ? "selected" : ""}>iOS Safari</option>
+            <option value="desktop_pass_through" ${ms.ua_mode === "desktop_pass_through" ? "selected" : ""}>Desktop</option>
+          </select></div>
+          <div class="mob-btn-row">
+            <button class="btn btn-sm ${ms.virtual_keyboard ? "btn-primary" : ""}" data-act="m_kbd">${ICO.keyboard}<span>${L("Keyboard Virtual", "Virtual Keyboard")}</span></button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hdr"><span class="card-title">${L("Lokasi GPS", "GPS Location")}</span></div>
+          <div class="setting-row"><span class="setting-lbl">Preset</span><select class="setting-ctrl" id="mobGeoSel">${geoOpts}</select></div>
+          ${geo.preset && geo.preset !== "system" ? `<div class="card-pad"><span class="card-sub">${Number(geo.latitude || 0).toFixed(5)}, ${Number(geo.longitude || 0).toFixed(5)} (${Math.round(geo.accuracy || 15)} m)</span></div>` : ""}
+          <div class="mob-btn-row">
+            <button class="btn btn-sm" data-act="m_rand_geo">${ICO.pinLoc}<span>${L("Acak 5 km", "Random 5 km")}</span></button>
+            <button class="btn btn-sm" data-act="m_cust_geo">${L("Koordinat", "Coordinates")}</button>
+            <button class="btn btn-sm" data-act="m_rst_geo">Reset</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-sm" style="flex:1" data-act="m_reload">${L("Muat Ulang", "Reload")}</button>
+          <button class="btn btn-sm" style="flex:1" data-act="dv_devtools">DevTools</button>
+          <button class="btn btn-sm btn-danger" style="flex:1" data-dev-tool="mobile_simulator">${L("Matikan", "Turn Off")}</button>
+        </div>`;
+    }
+    cfgHtml = `<div class="cfg-hdr">${L("Konfigurasi Space", "Space Configuration")}</div><div class="subtab-strip">${strip}</div><div class="drawer-body" id="toolboxCfgBody">${cfgBody}</div>`;
+  }
+
+  const host = document.getElementById("toolboxContent");
+  const prevCfgScroll = document.getElementById("toolboxCfgBody")?.scrollTop || 0;
+  host.innerHTML = `<div class="drawer-body" style="flex:${cfgTools.length > 0 ? "0 0 auto;max-height:44%" : "1"}">${gridHtml}</div>${cfgHtml}`;
+  const nextCfgBody = document.getElementById("toolboxCfgBody");
+  if (nextCfgBody && prevCfgScroll > 0) nextCfgBody.scrollTop = prevCfgScroll;
+  host.querySelectorAll("[data-dev-tool]").forEach((b) => b.onclick = () => send("dev_toggle_tool", { tool: b.dataset.devTool }));
+  host.querySelectorAll("[data-cfg-tab]").forEach((b) => b.onclick = () => send("dev_select_config_tab", { tool: b.dataset.cfgTab }));
+  const dvD = document.getElementById("dvDeskSel");
+  if (dvD) dvD.onchange = () => send("dual_set_desktop_preset", { preset: dvD.value });
+  const dvM = document.getElementById("dvMobSel");
+  if (dvM) dvM.onchange = () => send("dual_set_mobile_preset", { preset: dvM.value });
+  host.querySelectorAll("[data-dual-flag]").forEach((c) => c.onchange = () => send("dual_toggle_flag", { flag: c.dataset.dualFlag }));
+  const dNet = document.getElementById("diagNetSel");
+  if (dNet) dNet.onchange = () => send("diag_set_network", { preset: dNet.value });
+  const dSc = document.getElementById("diagScopeSel");
+  if (dSc) dSc.onchange = () => send("diag_set_scope", { scope: dSc.value });
+  const smp = host.querySelector("[data-act='diag_sample']");
+  if (smp) smp.onclick = () => send("diag_measure_timing");
+  const dcl = host.querySelector("[data-act='diag_close']");
+  if (dcl) dcl.onclick = () => send("diag_close");
+  const dt = host.querySelector("[data-act='dv_devtools']");
+  if (dt) dt.onclick = () => send("dev_open_devtools", { target: null });
+  const mr = host.querySelector("[data-act='mob_rotate']");
+  if (mr) mr.onclick = () => send("mobile_rotate");
+  const mp = document.getElementById("mobPresetSel");
+  if (mp) mp.onchange = (e) => {
+    if (e.target.value === "custom") send("mobile_open_custom_device_modal");
+    else send("mobile_set_preset", { preset: e.target.value });
+  };
+  const mz = document.getElementById("mobZoomSel");
+  if (mz) mz.onchange = (e) => send("mobile_set_zoom", { zoom: e.target.value });
+  const mc = document.getElementById("mobColSel");
+  if (mc) mc.onchange = (e) => send("mobile_set_color_scheme", { scheme: e.target.value });
+  const mu = document.getElementById("mobUaSel");
+  if (mu) mu.onchange = (e) => send("mobile_set_ua_platform", { mode: e.target.value });
+  const mg = document.getElementById("mobGeoSel");
+  if (mg) mg.onchange = (e) => {
+    if (e.target.value === "custom") send("mobile_open_custom_geo_modal");
+    else send("mobile_set_geo_preset", { preset: e.target.value });
+  };
+  const mcd = host.querySelector("[data-act='m_cust_dev']");
+  if (mcd) mcd.onclick = () => send("mobile_open_custom_device_modal");
+  const mk = host.querySelector("[data-act='m_kbd']");
+  if (mk) mk.onclick = () => send("mobile_toggle_keyboard");
+  const mrg = host.querySelector("[data-act='m_rand_geo']");
+  if (mrg) mrg.onclick = () => send("mobile_randomize_geo", { radius: "km5" });
+  const mcg = host.querySelector("[data-act='m_cust_geo']");
+  if (mcg) mcg.onclick = () => send("mobile_open_custom_geo_modal");
+  const mrs = host.querySelector("[data-act='m_rst_geo']");
+  if (mrs) mrs.onclick = () => send("mobile_reset_geo");
+  const mrl = host.querySelector("[data-act='m_reload']");
+  if (mrl) mrl.onclick = () => send("mobile_reload");
+}
+
+function renderHistoryTab() {
+  const items = S.history || [];
+  const groups = new Map();
+  for (const h of items) {
+    if (!groups.has(h.groupLabel)) groups.set(h.groupLabel, []);
+    groups.get(h.groupLabel).push(h);
+  }
+  let body = items.length === 0
+    ? `<div class="empty-box">${ICO.history}<div class="empty-title">${L("Riwayat Kosong (0)", "No History (0)")}</div><div class="empty-sub">${L("Halaman yang Anda kunjungi di profil ini akan tercatat di sini.", "Pages you visit in this profile will appear here.")}</div></div>`
+    : Array.from(groups.entries()).map(([lbl, rows]) =>
+      `<div class="grp-label">${esc(lbl)} | ${rows.length} ${L("halaman", "pages")}</div><div class="card">` +
+      rows.map((h) => `<div class="row-item" data-open-h="${esc(h.url)}">
+        <span class="ico-tile" style="color:var(--muted)">${ICO.compass}</span>
+        <div class="row-main">
+          <div class="row-title">${esc(h.title || h.url)}</div>
+          <div class="row-meta">${esc(h.timeLabel)} | ${esc(h.url)}</div>
+        </div>
+        <button class="icon-btn" data-del-h="${esc(h.url)}" title="${L("Hapus", "Delete")}">${ICO.trash}</button>
+      </div>`).join("") + `</div>`
+    ).join("");
+
+  const clrLnk = items.length > 0 ? `<button class="anchor-link muted" data-act="clear_hist">${L("Bersihkan", "Clear")}</button>` : "";
+  ROOT.innerHTML = `<div class="drawer drawer-right">
+    <div class="drawer-hdr">
+      <h2 class="drawer-title">${L("Riwayat", "History")}</h2>
+      <div class="drawer-hdr-actions">
+        ${clrLnk}
+        <button class="icon-btn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+      </div>
+    </div>
+    <div class="pinned-bar"><div class="search-box">${ICO.search}<input id="histSearch" type="text" placeholder="${L("Cari...", "Search...")}" value="${esc(S.historyQuery)}" /></div></div>
+    <div class="drawer-body">${body}</div>
+  </div>`;
+  const inp = document.getElementById("histSearch");
+  if (inp) inp.addEventListener("input", () => send("history_search", { query: inp.value }));
+  ROOT.querySelectorAll("[data-open-h]").forEach((r) => r.addEventListener("click", (e) => {
+    if (!e.target.closest("button")) send("history_open", { url: r.dataset.openH });
+  }));
+  ROOT.querySelectorAll("[data-del-h]").forEach((b) => b.addEventListener("click", () => send("history_delete", { url: b.dataset.delH })));
+  const ch = ROOT.querySelector("[data-act='clear_hist']");
+  if (ch) ch.onclick = () => send("open_confirm_modal", {
+    title: L("Bersihkan Riwayat", "Clear History"),
+    message: L("Seluruh riwayat kunjungan untuk profil tab aktif akan dihapus permanen.", "All browsing history for the active profile will be permanently deleted."),
+    confirm_label: L("Bersihkan", "Clear"),
+    is_warning: true,
+    pending: { kind: "clear_history" }
+  });
+  ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+}
+
+function renderDownloadsTab() {
+  const rows = S.downloads || [];
+  let body = rows.length === 0
+    ? `<div class="empty-box">${ICO.dl}<div class="empty-title">${L("Belum Ada Unduhan (0)", "No Downloads Yet (0)")}</div><div class="empty-sub">${L("Unduhan web maupun torrent akan muncul dan dipantau di sini.", "Web and torrent downloads will appear and be tracked here.")}</div><button class="anchor-link" data-act="dl_dir" style="margin-top:4px">${L("Buka Folder Unduhan", "Open Downloads Folder")}</button></div>`
+    : `<div style="display:flex;justify-content:flex-end;margin-bottom:-4px"><button class="anchor-link muted" data-act="dl_dir">${L("Buka Folder Unduhan", "Open Downloads Folder")}</button></div><div class="card">` + rows.map((d) => {
+      const isTor = d.kind === "torrent";
+      const torLabel = isTor ? `<span class="plain-tag">torrent</span>` : "";
+      const bar = d.progressRatio != null
+        ? `<div class="prog-track"><div class="prog-fill ${d.status === "paused" ? "paused" : ""}" style="width:${Math.round(d.progressRatio * 100)}%"></div></div>` : "";
+      const actions = [];
+      if (d.canPause) actions.push(`<button class="btn btn-sm" data-dl-pause="${esc(d.id)}" data-tor="${isTor ? 1 : 0}">${L("Jeda", "Pause")}</button>`);
+      if (d.canResume) actions.push(`<button class="btn btn-sm btn-primary" data-dl-resume="${esc(d.id)}" data-tor="${isTor ? 1 : 0}">${L("Lanjut", "Resume")}</button>`);
+      if (d.canCancel) actions.push(`<button class="btn btn-sm btn-danger" data-dl-cancel="${esc(d.id)}">${L("Batal", "Cancel")}</button>`);
+      if (d.canOpen) {
+        if (isTor && d.canMediaTab) actions.push(`<button class="anchor-link" data-tor-media="${esc(d.id)}">${L("Buka Media", "Open Media")}</button>`);
+        else actions.push(`<button class="anchor-link" data-dl-open="${esc(d.path)}" data-os="0">${L("Buka File", "Open File")}</button>`);
+        if (d.canMediaTab && !isTor) actions.push(`<button class="anchor-link muted" data-dl-open="${esc(d.path)}" data-os="1">${L("Aplikasi OS", "OS App")}</button>`);
+        actions.push(`<button class="anchor-link" data-dl-reveal="${esc(d.path)}">${L("Buka Folder", "Open Folder")}</button>`);
+      }
+      const checked = lastDiskFlags[d.id] ? "checked" : "";
+      actions.push(`<label class="disk-chk" style="margin-left:auto"><input type="checkbox" data-disk-chk="${esc(d.id)}" ${checked}/>${L("Hapus dari disk", "Delete from disk")}</label>`);
+      actions.push(`<button class="icon-btn" data-dl-rm="${esc(d.id)}" data-tor="${isTor ? 1 : 0}" title="${L("Hapus", "Delete")}">${ICO.trash}</button>`);
+      return `<div class="row-item" style="cursor:default">
+        <span class="role-dot" style="margin-top:5px;background:${esc(d.profileColor)}"></span>
+        <div class="row-main">
+          <div class="row-title">${esc(d.fileName)}${torLabel}</div>
+          <div class="row-meta">${esc(d.statusLine)}</div>
+          ${bar}
+          <div class="row-actions">${actions.join("")}</div>
+        </div>
+      </div>`;
+    }).join("") + `</div>`;
+
+  const hasClear = rows.some((d) => d.status === "completed" || d.status === "failed" || d.status === "cancelled" || d.status === "error");
+  const clrLnk = hasClear ? `<button class="anchor-link muted" data-act="dl_clear">${L("Bersihkan", "Clear")}</button>` : "";
+
+  ROOT.innerHTML = `<div class="drawer drawer-right">
+    <div class="drawer-hdr">
+      <h2 class="drawer-title">${L("Unduhan", "Downloads")}</h2>
+      <div class="drawer-hdr-actions">
+        ${clrLnk}
+        <button class="icon-btn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+      </div>
+    </div>
+    <div class="pinned-bar"><div class="search-box">${ICO.search}<input id="dlSearch" type="text" placeholder="${L("Cari...", "Search...")}" value="${esc(S.downloadQuery)}" /></div></div>
+    <div class="subtab-strip">
+      <button class="subtab ${S.downloadFilter === "all" ? "active" : ""}" style="flex:1" data-dl-f="all">${L("Semua", "All")}</button>
+      <button class="subtab ${S.downloadFilter === "active" ? "active" : ""}" style="flex:1" data-dl-f="active">${L("Aktif", "Active")}</button>
+      <button class="subtab ${S.downloadFilter === "completed" ? "active" : ""}" style="flex:1" data-dl-f="completed">${L("Selesai", "Completed")}</button>
+    </div>
+    <div class="drawer-body">${body}</div>
+    <div class="drawer-footer">
+      <button class="btn btn-primary" data-act="dl_magnet">${L("Tambah Magnet", "Add Magnet")}</button>
+      <button class="btn" data-act="dl_tor">${L("Unduh Torrent", "Download Torrent")}</button>
+    </div>
+  </div>`;
+
+  const inp = document.getElementById("dlSearch");
+  if (inp) inp.addEventListener("input", () => send("download_search", { query: inp.value }));
+  ROOT.querySelectorAll("[data-dl-f]").forEach((b) => b.onclick = () => send("download_set_filter", { filter: b.dataset.dlF }));
+  ROOT.querySelectorAll("[data-dl-pause]").forEach((b) => b.onclick = () => send("download_pause", { id: b.dataset.dlPause, is_torrent: b.dataset.tor === "1" }));
+  ROOT.querySelectorAll("[data-dl-resume]").forEach((b) => b.onclick = () => send("download_resume", { id: b.dataset.dlResume, is_torrent: b.dataset.tor === "1" }));
+  ROOT.querySelectorAll("[data-dl-cancel]").forEach((b) => b.onclick = () => send("download_cancel", { id: b.dataset.dlCancel }));
+  ROOT.querySelectorAll("[data-dl-open]").forEach((b) => b.onclick = () => send("download_open", { path: b.dataset.dlOpen, force_os: b.dataset.os === "1" }));
+  ROOT.querySelectorAll("[data-tor-media]").forEach((b) => b.onclick = () => send("download_open_torrent_media", { id: b.dataset.torMedia }));
+  ROOT.querySelectorAll("[data-dl-reveal]").forEach((b) => b.onclick = () => send("download_reveal", { path: b.dataset.dlReveal }));
+  ROOT.querySelectorAll("[data-disk-chk]").forEach((c) => c.onchange = () => { lastDiskFlags[c.dataset.diskChk] = c.checked; });
+  ROOT.querySelectorAll("[data-dl-rm]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.dlRm;
+    send("download_remove", { id, is_torrent: b.dataset.tor === "1", delete_from_disk: !!lastDiskFlags[id] });
+  });
+  const dc = ROOT.querySelector("[data-act='dl_clear']"); if (dc) dc.onclick = () => send("download_clear_finished");
+  ROOT.querySelector("[data-act='dl_magnet']").onclick = () => send("open_magnet_modal");
+  ROOT.querySelector("[data-act='dl_tor']").onclick = () => send("pick_torrent_file");
+  ROOT.querySelectorAll("[data-act='dl_dir']").forEach((b) => b.onclick = () => send("download_open_folder"));
+  ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+}
+
+function renderWorkspacesTab() {
+  const list = S.workspaces || [];
+  const notice = S.workspaceNotice ? `<div class="notice ok">${esc(S.workspaceNotice)}</div>` : "";
+  const body = list.length === 0
+    ? `<div class="empty-box">${ICO.layers}<div class="empty-title">${L("Belum Ada Workspace (0)", "No Workspaces Yet (0)")}</div><div class="empty-sub">${L("Ketik nama di atas lalu Simpan untuk menyimpan susunan tab multi-peran saat ini.", "Enter a name above and click Save to store the current multi-role tab layout.")}</div></div>`
+    : `<div class="card">` + list.map((w) => `<div class="row-item" style="cursor:default">
+      <div class="row-main">
+        <div class="row-title">${esc(w.name)}</div>
+        <div class="row-meta">${w.tabCount} ${w.tabCount === 1 ? "tab" : L("tab", "tabs")} | ${esc(w.tabsSummary || L("Profil", "Profile"))}</div>
+      </div>
+      <button class="btn btn-sm btn-primary" data-ws-open="${esc(w.id)}">${L("Buka", "Open")}</button>
+      <button class="btn btn-sm btn-danger" data-ws-del="${esc(w.id)}">${L("Hapus", "Delete")}</button>
+    </div>`).join("") + `</div>`;
+
+  ROOT.innerHTML = `<div class="drawer drawer-right">
+    <div class="drawer-hdr">
+      <h2 class="drawer-title">${L("Workspace", "Workspaces")}</h2>
+      <button class="icon-btn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+    </div>
+    <div class="pinned-bar">
+      <div class="search-box" style="flex:1"><input id="wsName" type="text" placeholder="${L("Nama preset workspace...", "Workspace preset name...")}" value="${esc(formCache.wsName)}" /></div>
+      <button class="btn btn-primary" style="width:88px;height:32px" data-act="ws_save">${L("Simpan", "Save")}</button>
+    </div>
+    <div class="drawer-body">${notice}${body}</div>
+  </div>`;
+  const inp = document.getElementById("wsName");
+  if (inp) {
+    inp.oninput = () => { formCache.wsName = inp.value; };
+    inp.onkeydown = (e) => { if (e.key === "Enter") { send("workspace_save", { name: inp.value }); formCache.wsName = ""; } };
+  }
+  ROOT.querySelector("[data-act='ws_save']").onclick = () => {
+    const v = inp ? inp.value : "";
+    formCache.wsName = "";
+    send("workspace_save", { name: v });
+  };
+  ROOT.querySelectorAll("[data-ws-open]").forEach((b) => b.onclick = () => send("workspace_launch", { id: b.dataset.wsOpen }));
+  ROOT.querySelectorAll("[data-ws-del]").forEach((b) => b.onclick = () => send("workspace_delete", { id: b.dataset.wsDel }));
+  ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+}
+
+function renderProfilesTab() {
+  const list = S.profiles || [];
+  const activeTab = (S.tabs || []).find((t) => t.id === S.activeTabId);
+  const activePid = activeTab && !activeTab.isEphemeral ? activeTab.profileId : null;
+  const totalOpenTabs = list.reduce((acc, p) => acc + (p.openTabs || 0), 0);
+  const err = S.profileError ? `<div class="notice err">${esc(S.profileError)}</div>` : "";
+  const ok = S.profileNotice ? `<div class="notice ok">${esc(S.profileNotice)}</div>` : "";
+  const body = list.length === 0
+    ? `<div class="empty-box">${ICO.users}<div class="empty-title">${L("Tidak Ada Hasil (0)", "No Results (0)")}</div><div class="empty-sub">${L("Coba kata kunci nama profil, URL default, atau DNS/Proxy.", "Try searching by profile name, default URL, or DNS/Proxy.")}</div></div>`
+    : `<div class="grp-label">${L("Daftar Profil", "Profiles")} | ${list.length} ${L("profil", list.length === 1 ? "profile" : "profiles")} | ${totalOpenTabs} ${L("tab", totalOpenTabs === 1 ? "tab" : "tabs")}</div><div class="card">` +
+      list.map((p) => {
+        let meta = `${fmtBytes(p.sizeBytes)} | ${p.openTabs} ${L("tab", p.openTabs === 1 ? "tab" : "tabs")}`;
+        if (p.dnsMode && p.dnsMode !== "system") meta += ` | DNS ${p.dnsMode}`;
+        if (p.proxyMode && p.proxyMode !== "direct") meta += ` | ${p.proxyMode.toUpperCase()}`;
+        const subUrl = p.defaultUrl ? `<div class="row-meta">${esc(p.defaultUrl)}</div>` : "";
+        const pills = (p.id === activePid ? `<span class="small-pill act">${L("Aktif", "Active")}</span>` : "")
+          + (p.isDefault ? `<span class="small-pill def">Default</span>` : "");
+        return `<div class="row-item" data-p-tab="${esc(p.id)}">
+          <div class="prof-avatar" style="background:${esc(p.color)};color:${contrastFg(p.color)}">${esc((p.name || "R").slice(0, 1).toUpperCase())}</div>
+          <div class="row-main">
+            <div style="display:flex;align-items:center;gap:4px"><div class="row-title" style="flex:1">${esc(p.name)}</div>${pills}</div>
+            <div class="row-meta">${meta}</div>
+            ${subUrl}
+          </div>
+          <button class="icon-btn" data-p-menu="${esc(p.id)}" aria-label="${L("Menu Profil", "Profile Menu")}" title="${L("Opsi Profil", "Profile Options")}">${ICO.moreVert}</button>
+        </div>`;
+      }).join("") + `</div>`;
+
+  const clearAllLnk = list.length > 0 ? `<button class="anchor-link muted" data-act="clear_all_cache">${L("Bersihkan Cache", "Clear Cache")}</button>` : "";
+  ROOT.innerHTML = `<div class="drawer drawer-right">
+    <div class="drawer-hdr">
+      <h2 class="drawer-title">${L("Profil Peran", "Role Profiles")}</h2>
+      <div class="drawer-hdr-actions">
+        ${clearAllLnk}
+        <button class="icon-btn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+      </div>
+    </div>
+    <div class="pinned-bar"><div class="search-box">${ICO.search}<input id="profSearch" type="text" placeholder="${L("Cari...", "Search...")}" value="${esc(S.profileQuery)}" /></div></div>
+    <div class="drawer-body">${err}${ok}${body}</div>
+    <div class="drawer-footer">
+      <button class="btn btn-primary" data-act="p_new">${L("Buat Profil", "Create Profile")}</button>
+      <button class="btn" data-act="p_imp">${L("Impor Zip", "Import Zip")}</button>
+    </div>
+  </div>`;
+
+  const inp = document.getElementById("profSearch");
+  if (inp) inp.oninput = () => send("profile_search", { query: inp.value });
+  ROOT.querySelectorAll("[data-p-tab]").forEach((row) => row.onclick = (e) => {
+    if (e.target.closest("button")) return;
+    send("new_tab", { profile_id: row.dataset.pTab, is_ephemeral: false, url: null });
+  });
+  ROOT.querySelectorAll("[data-p-menu]").forEach((b) => b.onclick = (e) => {
+    e.stopPropagation();
+    const r = b.getBoundingClientRect();
+    send("open_profile_context_menu", { id: b.dataset.pMenu, x: Math.round(r.right), y: Math.round(r.bottom + 2) });
+  });
+  const cac = ROOT.querySelector("[data-act='clear_all_cache']");
+  if (cac) cac.onclick = () => send("open_confirm_modal", {
+    title: L("Bersihkan Semua Cache", "Clear All Cache"),
+    message: L("Cache seluruh profil akan dihapus tanpa menghilangkan cookies dan sesi login.", "Cache for all profiles will be cleared without removing cookies or login sessions."),
+    confirm_label: L("Bersihkan", "Clear"),
+    is_warning: false,
+    pending: { kind: "clear_all_profile_cache" }
+  });
+  ROOT.querySelector("[data-act='p_imp']").onclick = () => send("pick_import_profile_zip");
+  ROOT.querySelector("[data-act='p_new']").onclick = () => send("open_profile_modal", { id: null });
+  ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+}
+
+function renderMonitorTab() {
+  const sub = S.monitorSubTab || "info";
+  const key = JSON.stringify({
+    lang: curLang(),
+    sub,
+    tabs: sub === "info" ? (S.tabs || []).map((t) => [t.id, t.title, t.url, t.profileColor, t.isSleeping]) : null,
+    update: sub === "info" ? S.update : null,
+    lock: (sub === "info" || sub === "settings") ? S.lockStatus : null,
+    prefs: sub === "settings" ? S.prefs : (sub === "dns" ? { t: S.prefs && S.prefs.torrentSocks5Proxy } : null),
+    selProf: (sub === "dns" || sub === "passwords") ? S.selectedNetworkProfileId : null,
+    profiles: (sub === "dns" || sub === "passwords") ? S.profiles : null,
+    passwords: sub === "passwords" ? [S.passwords, S.passwordVaultUnavailable, S.passwordNeverCount] : null,
+  });
+  if (key === lastMonitorKey) return;
+  lastMonitorKey = key;
+  let body = "";
+  if (sub === "info") body = buildMonitorInfo();
+  else if (sub === "settings") body = buildMonitorSettings();
+  else if (sub === "dns") body = buildMonitorDns();
+  else body = buildMonitorPasswords();
+
+  ROOT.innerHTML = `<div class="drawer drawer-right">
+    <div class="drawer-hdr">
+      <h2 class="drawer-title">${L("Monitor & Setelan", "Monitor & Settings")}</h2>
+      <button class="icon-btn" data-act="close" title="${L("Tutup", "Close")}">${ICO.close}</button>
+    </div>
+    <div class="subtab-strip">
+      <button class="subtab ${sub === "info" ? "active" : ""}" style="flex:0.68" data-sub="info">Info</button>
+      <button class="subtab ${sub === "settings" ? "active" : ""}" style="flex:1.14" data-sub="settings">${L("Pengaturan", "Settings")}</button>
+      <button class="subtab ${sub === "dns" ? "active" : ""}" style="flex:1.09" data-sub="dns">${L("Jaringan", "Network")}</button>
+      <button class="subtab ${sub === "passwords" ? "active" : ""}" style="flex:1.09" data-sub="passwords">${L("Kata Sandi", "Passwords")}</button>
+    </div>
+    <div class="drawer-body">${body}</div>
+  </div>`;
+
+  ROOT.querySelectorAll("[data-sub]").forEach((b) => b.onclick = () => send("set_monitor_sub_tab", { sub: b.dataset.sub }));
+  ROOT.querySelector("[data-act='close']").onclick = () => send("close_drawers");
+  bindMonitorBody(sub);
+}
+
+function buildMonitorInfo() {
+  const tabs = S.tabs || [];
+  const awake = tabs.filter((t) => !t.isSleeping).length;
+  const sleeping = tabs.length - awake;
+  const memRows = tabs.length === 0
+    ? `<div class="card-pad"><span class="card-sub">${L("Tidak ada tab terbuka (0).", "No open tabs (0).")}</span></div>`
+    : tabs.map((t) => `<div class="setting-row">
+      <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
+        <span class="role-dot" style="background:${esc(t.profileColor)}"></span>
+        <span class="row-title">${esc(t.title || t.url)}</span>
+      </div>
+      ${t.isSleeping ? `<span class="card-sub">${L("Sleep", "Sleeping")}</span>` : `<button class="anchor-link" data-tab-sleep="${t.id}">Sleep</button>`}
+    </div>`).join("");
+
+  const u = S.update;
+  const bar = u.progressPercent != null
+    ? `<div class="prog-track"><div class="prog-fill" style="width:${u.progressPercent}%"></div></div>` : "";
+  const installLnk = u.available && u.downloadUrl
+    ? `<button class="anchor-link" data-act="upd_install">${L("Pasang Update", "Install Update")}</button>` : "";
+
+  const lockRow = S.lockStatus.enabled
+    ? `<div class="setting-row"><div><div class="setting-lbl">${L("Kunci Browser Aktif", "Browser Lock Active")}</div><div class="setting-sub">${L("Kunci layar saat meninggalkan perangkat.", "Lock screen when stepping away.")}</div></div><button class="btn btn-sm btn-primary" data-act="lock_now">${L("Kunci Sekarang", "Lock Now")}</button></div>`
+    : `<div class="setting-row"><div><div class="setting-lbl">${L("Kunci Browser Nonaktif", "Browser Lock Inactive")}</div><div class="setting-sub">${L("Aktifkan sandi utama di tab Pengaturan.", "Enable master password in Settings tab.")}</div></div></div>`;
+
+  return `
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Status Tab Aktif", "Active Tabs Status")}</span><span class="card-sub">${awake} ${L("aktif", "active")} | ${sleeping} ${L("sleep", "sleeping")}</span></div>
+      ${memRows}
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Versi & Pembaruan", "Version & Updates")}</span></div>
+      <div class="card-pad">
+        <div class="card-sub">Browserin v${esc(u.currentVersion)} | ${esc(u.engineVersion || "Browser Engine")}</div>
+        ${bar}
+        <div class="card-sub">${esc(updateStatusTextL(u.statusText))}</div>
+        <div style="display:flex;align-items:center;gap:14px">
+          <button class="anchor-link" data-act="upd_check">${L("Cek Pembaruan", "Check Updates")}</button>
+          ${installLnk}
+        </div>
+      </div>
+    </div>
+    <div class="card">${lockRow}</div>`;
+}
+
+function buildMonitorSettings() {
+  const p = S.prefs;
+  const sel = (key, cur, opts) => `<select class="setting-ctrl" data-pref="${key}">`
+    + opts.map(([v, l]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")
+    + `</select>`;
+
+  const wl = (p.adblockWhitelist || []).map((d) =>
+    `<div class="setting-row"><span class="setting-lbl">${esc(d)}</span><button class="anchor-link danger" data-wl-rm="${esc(d)}">${L("Hapus", "Remove")}</button></div>`
+  ).join("") || `<div class="card-pad"><span class="card-sub">${L("Belum ada domain pengecualian (0).", "No excluded domains yet (0).")}</span></div>`;
+
+  const lockAction = S.lockStatus.enabled
+    ? `<div style="display:flex;gap:6px"><button class="btn btn-sm" data-lock-modal="change">${L("Ubah", "Change")}</button><button class="btn btn-sm btn-danger" data-lock-modal="disable">${L("Nonaktifkan", "Disable")}</button></div>`
+    : `<button class="btn btn-sm btn-primary" data-lock-modal="setup">${L("Aktifkan", "Enable")}</button>`;
+
+  const mins = L("menit", "min");
+  return `
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Mode Aplikasi", "App Mode")}</span></div>
+      <div class="setting-row"><div><div class="setting-lbl">${L("Mode Kerja", "Work Mode")}</div><div class="setting-sub">${L("Aktifkan alat uji responsif dan jaringan di Mode Developer.", "Enable responsive and network test tools in Developer Mode.")}</div></div>${sel("app_mode", p.appMode, [["casual", L("Kasual", "Casual")], ["developer", "Developer"]])}</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Tampilan & Tab", "Appearance & Tabs")}</span></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Bahasa", "Language")}</span>${sel("language", p.language, [["id", "Indonesia"], ["en", "English"]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Mesin Pencari", "Search Engine")}</span>${sel("search_provider", p.searchProvider, [["google", "Google"], ["duckduckgo", "DuckDuckGo"], ["bing", "Bing"]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Pulihkan Sesi", "Restore Session")}</span>${sel("restore_session", p.restoreSession, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Tema Tampilan", "Theme")}</span>${sel("theme", p.theme, [["system", L("Sistem", "System")], ["dark", L("Gelap", "Dark")], ["light", L("Terang", "Light")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Kepadatan UI", "UI Density")}</span>${sel("ui_density", p.uiDensity, [["comfortable", L("Nyaman", "Comfortable")], ["compact", L("Ringkas", "Compact")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Sleep Otomatis", "Auto Sleep")}</span>${sel("sleep_idle_minutes", p.sleepIdleMinutes, [[0, L("Mati", "Off")], [5, `5 ${mins}`], [15, `15 ${mins}`], [30, `30 ${mins}`], [60, `60 ${mins}`]])}</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Privasi & Data", "Privacy & Data")}</span></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Simpan Riwayat", "Save History")}</span>${sel("save_history", p.saveHistory, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Simpan Sandi", "Save Passwords")}</span>${sel("save_passwords", p.savePasswords, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Batas Cache Profil", "Profile Cache Limit")}</span>${sel("cache_limit_mb", p.cacheLimitMb, [[0, L("Nonaktif", "Off")], [128, "128 MB"], [256, "256 MB"], [512, "512 MB"]])}</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">Ad Blocker</span><button class="btn btn-sm" data-act="wl_add">${L("Tambah Domain", "Add Domain")}</button></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Status Global", "Global Status")}</span><button class="btn btn-sm ${p.adblockEnabled ? "btn-primary" : ""}" data-act="ab_toggle">${p.adblockEnabled ? L("Aktif", "On") : L("Mati", "Off")}</button></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Tingkat Blokir", "Block Level")}</span><select class="setting-ctrl" id="abLevelSel"><option value="standard" ${p.adblockLevel === "standard" ? "selected" : ""}>${L("Standar", "Standard")}</option><option value="aggressive" ${p.adblockLevel === "aggressive" ? "selected" : ""}>${L("Agresif", "Aggressive")}</option></select></div>
+      <div class="setting-row"><span class="setting-lbl">Cosmetic Filter</span><button class="btn btn-sm" data-act="ab_cosmetic">${p.adblockCosmetic ? L("Aktif", "On") : L("Mati", "Off")}</button></div>
+      ${wl}
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Unduhan & Torrent", "Downloads & Torrent")}</span></div>
+      <div class="setting-row"><div style="min-width:0;flex:1"><div class="setting-lbl">${L("Folder Unduhan", "Downloads Folder")}</div><div class="setting-sub" style="overflow:hidden;text-overflow:ellipsis">${esc(p.downloadsDirDisplay)}</div></div><div style="display:flex;gap:6px"><button class="btn btn-sm" data-act="pick_dl_dir">${L("Ubah", "Change")}</button>${p.customDownloadsDir ? `<button class="btn btn-sm" data-act="reset_dl_dir">Reset</button>` : ""}</div></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Folder per Profil", "Per-Profile Folder")}</span>${sel("group_downloads_by_profile", p.groupDownloadsByProfile, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Buka Media di Tab", "Open Media in Tab")}</span>${sel("open_downloaded_media_in_tab", p.openDownloadedMediaInTab, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Engine Torrent", "Torrent Engine")}</span>${sel("torrent_enabled", p.torrentEnabled, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Stop Seed Otomatis", "Auto Stop Seed")}</span>${sel("torrent_auto_stop_seed", p.torrentAutoStopSeed, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+      <div class="setting-row"><span class="setting-lbl">${L("Aktifkan DHT", "Enable DHT")}</span>${sel("torrent_enable_dht", p.torrentEnableDht, [[true, L("Aktif", "On")], [false, L("Mati", "Off")]])}</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Suara Universal", "Universal Audio")}</span></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Status Suara", "Audio Status")}</span><button class="btn btn-sm ${p.soundMuted ? "btn-danger" : ""}" data-act="snd_mute">${p.soundMuted ? L("Dibisukan", "Muted") : L("Aktif", "Active")}</button></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Volume Suara", "Audio Volume")}</span>${sel("sound_volume", p.soundVolume, [[100, "100%"], [75, "75%"], [50, "50%"], [25, "25%"], [0, "0%"]])}</div>
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Keamanan & Kunci Browser", "Security & Browser Lock")}</span></div>
+      <div class="setting-row"><span class="setting-lbl">${L("Sandi Pengunci", "Lock Password")}</span>${lockAction}</div>
+      ${S.lockStatus.enabled ? `<div class="setting-row"><span class="setting-lbl">${L("Kunci Otomatis", "Auto Lock")}</span>${sel("auto_lock_minutes", p.autoLockMinutes, [[0, L("Mati", "Off")], [5, `5 ${mins}`], [15, `15 ${mins}`], [30, `30 ${mins}`]])}</div>` : ""}
+    </div>`;
+}
+
+function buildMonitorDns() {
+  const prof = (S.profiles || []).find((x) => x.id === S.selectedNetworkProfileId) || (S.profiles || [])[0];
+  const opts = (S.profiles || []).map((p) => `<option value="${esc(p.id)}" ${prof && p.id === prof.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  const proxyStr = prof && prof.proxyMode !== "direct" ? `${prof.proxyMode.toUpperCase()} | ${prof.proxyAddress || ""}` : "Direct";
+  const dnsStr = prof ? `${prof.dnsMode === "system" ? L("Sistem", "System") : prof.dnsMode}${prof.dnsTemplate ? " | " + prof.dnsTemplate : ""}` : L("Sistem", "System");
+  const torProxy = S.prefs.torrentSocks5Proxy || "Direct";
+
+  return `
+    <div class="card"><div class="setting-row"><span class="setting-lbl">${L("Profil Target", "Target Profile")}</span><select class="setting-ctrl" id="netProfSel">${opts}</select></div></div>
+    ${prof ? `
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Proxy Per Profil", "Per-Profile Proxy")}</span><button class="btn btn-sm" data-act="edit_proxy" data-pid="${esc(prof.id)}">${L("Ubah", "Change")}</button></div>
+      <div class="card-pad"><span class="card-sub">${esc(proxyStr)}</span></div>
+    </div>
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">DNS over HTTPS</span><button class="btn btn-sm" data-act="edit_dns" data-pid="${esc(prof.id)}">${L("Ubah", "Change")}</button></div>
+      <div class="card-pad"><span class="card-sub">${esc(dnsStr)}</span></div>
+    </div>` : ""}
+    <div class="card">
+      <div class="card-hdr"><span class="card-title">${L("Proxy Torrent", "Torrent Proxy")}</span><button class="btn btn-sm" data-act="edit_tor_proxy">${L("Ubah", "Change")}</button></div>
+      <div class="card-pad"><span class="card-sub">${esc(torProxy)}</span></div>
+    </div>`;
+}
+
+function buildMonitorPasswords() {
+  const prof = (S.profiles || []).find((x) => x.id === S.selectedNetworkProfileId) || (S.profiles || [])[0];
+  const opts = (S.profiles || []).map((p) => `<option value="${esc(p.id)}" ${prof && p.id === prof.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  const rows = S.passwords || [];
+  const items = S.passwordVaultUnavailable
+    ? `<div class="card-pad"><span class="card-sub">${L("Brankas kata sandi tidak tersedia.", "Password vault unavailable.")}</span></div>`
+    : rows.length === 0
+      ? `<div class="card-pad"><span class="card-sub">${L("Belum ada kata sandi tersimpan (0).", "No saved passwords yet (0).")}</span></div>`
+      : rows.map((pw) => `<div class="row-item" style="cursor:default">
+        <div class="row-main">
+          <div class="row-title">${esc(pw.username)} | ${esc(pw.origin)}</div>
+          <div class="row-meta">${esc(pw.password)}</div>
+          <div class="row-actions">
+            <button class="btn btn-sm" data-pw-rev="${esc(pw.id)}">${pw.revealed ? L("Sembunyi", "Hide") : L("Tampil", "Show")}</button>
+            <button class="btn btn-sm" data-pw-edit="${esc(pw.id)}">${L("Edit", "Edit")}</button>
+            <button class="btn btn-sm btn-danger" data-pw-del="${esc(pw.id)}">${L("Hapus", "Delete")}</button>
+          </div>
+        </div>
+      </div>`).join("");
+
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title">${L("Kata Sandi", "Passwords")}</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <select class="setting-ctrl" id="pwProfSel">${opts}</select>
+          ${prof ? `<button class="btn btn-sm btn-primary" data-pw-add="${esc(prof.id)}">${L("Tambah", "Add")}</button>` : ""}
+        </div>
+      </div>
+      ${items}
+    </div>
+    ${S.passwordNeverCount > 0 && prof ? `<div class="card"><div class="setting-row"><span class="setting-lbl">${L("Situs Diabaikan", "Ignored Sites")} (${S.passwordNeverCount})</span><button class="btn btn-sm" data-pw-never="${esc(prof.id)}">${L("Reset Daftar", "Reset List")}</button></div></div>` : ""}`;
+}
+
+function bindMonitorBody(sub) {
+  if (sub === "info") {
+    ROOT.querySelectorAll("[data-tab-sleep]").forEach((b) => b.onclick = () => send("sleep_tab", { id: Number(b.dataset.tabSleep) }));
+    const chk = ROOT.querySelector("[data-act='upd_check']");
+    if (chk) chk.onclick = () => send("check_update");
+    const ins = ROOT.querySelector("[data-act='upd_install']");
+    if (ins) ins.onclick = () => send("install_update");
+    const lck = ROOT.querySelector("[data-act='lock_now']");
+    if (lck) lck.onclick = () => send("lock_now");
+  } else if (sub === "settings") {
+    ROOT.querySelectorAll("[data-pref]").forEach((sel) => sel.onchange = () => {
+      let v = sel.value;
+      if (v === "true") v = true;
+      else if (v === "false") v = false;
+      else if (/^\d+$/.test(v)) v = Number(v);
+      send("set_pref", { key: sel.dataset.pref, value: v });
+    });
+    ROOT.querySelector("[data-act='ab_toggle']").onclick = () => send("adblock_toggle_global");
+    ROOT.querySelector("[data-act='ab_cosmetic']").onclick = () => send("adblock_toggle_cosmetic");
+    ROOT.querySelector("#abLevelSel").onchange = (e) => send("adblock_set_level", { level: e.target.value });
+    ROOT.querySelector("[data-act='wl_add']").onclick = () => send("open_whitelist_modal");
+    ROOT.querySelectorAll("[data-wl-rm]").forEach((b) => b.onclick = () => send("adblock_remove_whitelist", { domain: b.dataset.wlRm }));
+    ROOT.querySelector("[data-act='pick_dl_dir']").onclick = () => send("pick_downloads_dir");
+    const rdl = ROOT.querySelector("[data-act='reset_dl_dir']");
+    if (rdl) rdl.onclick = () => send("reset_downloads_dir");
+    ROOT.querySelector("[data-act='snd_mute']").onclick = () => send("toggle_universal_mute");
+    ROOT.querySelectorAll("[data-lock-modal]").forEach((b) => b.onclick = () => send("open_lock_modal", { kind: b.dataset.lockModal }));
+  } else if (sub === "dns") {
+    ROOT.querySelector("#netProfSel").onchange = (e) => send("select_network_profile", { id: e.target.value });
+    const ep = ROOT.querySelector("[data-act='edit_proxy']");
+    if (ep) ep.onclick = () => send("open_proxy_modal", { profile_id: ep.dataset.pid });
+    const ed = ROOT.querySelector("[data-act='edit_dns']");
+    if (ed) ed.onclick = () => send("open_dns_modal", { profile_id: ed.dataset.pid });
+    ROOT.querySelector("[data-act='edit_tor_proxy']").onclick = () => send("open_torrent_proxy_modal");
+  } else {
+    const pid = S.selectedNetworkProfileId;
+    ROOT.querySelector("#pwProfSel").onchange = (e) => send("select_network_profile", { id: e.target.value });
+    const add = ROOT.querySelector("[data-pw-add]");
+    if (add) add.onclick = () => send("open_password_modal", { profile_id: add.dataset.pwAdd, entry_id: null });
+    ROOT.querySelectorAll("[data-pw-rev]").forEach((b) => b.onclick = () => send("password_toggle_reveal", { id: b.dataset.pwRev }));
+    ROOT.querySelectorAll("[data-pw-edit]").forEach((b) => b.onclick = () => send("open_password_modal", { profile_id: pid, entry_id: b.dataset.pwEdit }));
+    ROOT.querySelectorAll("[data-pw-del]").forEach((b) => b.onclick = () => send("password_delete", { profile_id: pid, entry_id: b.dataset.pwDel }));
+    const never = ROOT.querySelector("[data-pw-never]");
+    if (never) never.onclick = () => send("password_clear_never", { profile_id: never.dataset.pwNever });
+  }
+}
+
+function applySuggestHighlight() {
+  if (PANE !== "suggest") return;
+  const rows = ROOT.querySelectorAll(".suggest-row");
+  rows.forEach((r, i) => {
+    const active = i === suggestIdx;
+    r.classList.toggle("active", active);
+    if (active) r.scrollIntoView({ block: "nearest" });
+  });
+}
+
+if (uiChan) {
+  uiChan.onmessage = (ev) => {
+    if (PANE === "suggest" && ev && ev.data && ev.data.type === "suggest_idx") {
+      suggestIdx = Number(ev.data.idx);
+      applySuggestHighlight();
+    } else if (PANE === "topbar" && ev && ev.data && ev.data.type === "omnibox_picked") {
+      const inp = document.getElementById("urlInput");
+      justNavigatedAt = Date.now();
+      suggestIdx = -1;
+      if (inp) {
+        inp.value = String(ev.data.url || "");
+        inp.blur();
+      }
+    }
+  };
+}
+
+function renderSuggest() {
+  const list = S.suggestions || [];
+  if (suggestIdx >= list.length) suggestIdx = -1;
+  ROOT.innerHTML = `<div class="suggest-list">${list.map((s, idx) => `<div class="suggest-row ${idx === suggestIdx ? "active" : ""}" data-url="${esc(s.url)}">
+    ${s.isBookmark ? ICO.starFill : ICO.globe}
+    <span class="suggest-title">${esc(s.title || s.url)}</span>
+    <span class="suggest-url">${esc(s.url)}</span>
+  </div>`).join("")}</div>`;
+  ROOT.querySelectorAll("[data-url]").forEach((r) => {
+    r.onmousedown = (e) => {
+      if (e.button === 0) {
+        e.preventDefault();
+        const target = r.dataset.url;
+        if (uiChan) uiChan.postMessage({ type: "omnibox_picked", url: target });
+        send("navigate", { text: target });
+      }
+    };
+  });
+}
+
+let lastPwKey = "";
+function renderPasswordPrompt() {
+  const p = S.pendingPasswordPrompt;
+  const key = JSON.stringify({ lang: curLang(), p: p || null });
+  if (key === lastPwKey) return;
+  lastPwKey = key;
+  if (!p) { ROOT.innerHTML = ""; return; }
+  const prof = (S.profiles || []).find((x) => x.id === p.profileId);
+  const pCol = prof ? prof.color : "var(--accent)";
+  ROOT.innerHTML = `<div class="modal-card" style="border:1px solid var(--border);border-radius:8px">
+    <div class="modal-body" style="padding:12px 14px 8px;gap:6px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <span class="role-dot" style="background:${esc(pCol)}"></span>
+          <span style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${L("Simpan Kata Sandi?", "Save Password?")}</span>
+          <span class="small-pill def">${esc(p.profileName || L("Profil", "Profile"))}</span>
+        </div>
+        <button class="icon-btn" style="width:24px;height:24px" data-act="pw_dismiss" aria-label="${L("Tutup", "Close")}" title="${L("Tutup", "Close")}">${ICO.close}</button>
+      </div>
+      <div style="font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.username)}</div>
+      <div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.origin)}</div>
+    </div>
+    <div class="modal-footer" style="height:46px;padding:0 14px">
+      <button class="btn btn-sm" data-act="pw_never">${L("Jangan Pernah", "Never")}</button>
+      <button class="btn btn-sm btn-primary" data-act="pw_accept">${L("Simpan", "Save")}</button>
+    </div>
+  </div>`;
+  ROOT.querySelector("[data-act='pw_dismiss']").onclick = () => send("password_prompt_dismiss");
+  ROOT.querySelector("[data-act='pw_never']").onclick = () => send("password_prompt_never");
+  ROOT.querySelector("[data-act='pw_accept']").onclick = () => send("password_prompt_accept");
+}
+
+function renderModal() {
+  const m = S.modal;
+  const key = JSON.stringify({ lang: curLang(), m: m || null });
+  if (key === lastModalKey) return;
+  lastModalKey = key;
+  if (!m) { ROOT.innerHTML = ""; return; }
+  const errHtml = m.error ? `<div class="notice err">${esc(m.error)}</div>` : "";
+  // Judul & tombol tutup disediakan oleh title bar OS pada Window Dialog.
+  const hdr = () => "";
+  const ftr = (lbl, warn) => `<div class="modal-footer"><button class="btn" data-act="m_close">${L("Batal", "Cancel")}</button><button class="btn ${warn ? "btn-danger" : "btn-primary"}" data-act="m_ok">${esc(lbl)}</button></div>`;
+
+  if (m.kind === "confirm") {
+    ROOT.innerHTML = `<div class="modal-card">
+      ${hdr(m.title)}
+      <div class="modal-body"><div class="confirm-row">
+        <div class="status-badge ${m.isWarning ? "warn" : "info"}">${m.isWarning ? ICO.warn : ICO.info}</div>
+        <div class="confirm-msg">${esc(m.message)}</div>
+      </div></div>
+      ${ftr(m.confirmLabel, m.isWarning)}
+    </div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("confirm_modal_submit");
+    return;
+  }
+  if (m.kind === "profile_form") {
+    let chosenColor = m.color || "#2563EB";
+    const swatches = (S.colorPresets || []).map((c) => `<button type="button" class="swatch ${c === chosenColor ? "active" : ""}" data-col="${esc(c)}" style="background:${esc(c)}"></button>`).join("");
+    ROOT.innerHTML = `<div class="modal-card">
+      ${hdr(m.id ? "Edit Profil" : "Buat Profil")}
+      <div class="modal-body">${errHtml}
+        <div class="field"><label>${L("Nama Profil", "Profile Name")}</label><input id="mName" type="text" value="${esc(m.name)}" /></div>
+        <div class="field"><label>${L("URL Awal (Opsional)", "Start URL (Optional)")}</label><input id="mUrl" type="text" placeholder="https://..." value="${esc(m.defaultUrl)}" /></div>
+        <div class="field"><label>${L("Warna Badge", "Badge Color")}</label><div class="color-grid">${swatches}</div></div>
+      </div>${ftr(L("Simpan", "Save"), false)}
+    </div>`;
+    ROOT.querySelectorAll(".swatch").forEach((s) => s.onclick = () => {
+      chosenColor = s.dataset.col;
+      ROOT.querySelectorAll(".swatch").forEach((x) => x.classList.toggle("active", x === s));
+    });
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_profile_modal", {
+      id: m.id, name: document.getElementById("mName").value, color: chosenColor, default_url: document.getElementById("mUrl").value
+    });
+    return;
+  }
+  if (m.kind === "bookmark_form") {
+    const actTab = activeTabObj();
+    const actPid = actTab && !actTab.isEphemeral ? actTab.profileId : ((S.profiles && S.profiles[0]) ? S.profiles[0].id : null);
+    const curTarget = m.targetProfileId || "";
+    const profOpts = `<option value="" ${!curTarget ? "selected" : ""}>${L("Semua Profil", "All Profiles")}</option>` +
+      (S.profiles || []).map((p) => `<option value="${esc(p.id)}" ${curTarget === p.id ? "selected" : ""}>${esc(p.name)}${p.id === actPid ? ` (${L("Profil Aktif", "Active Profile")})` : ""}</option>`).join("");
+    ROOT.innerHTML = `<div class="modal-card">
+      ${hdr(m.id ? "Edit Bookmark" : "Tambah Bookmark")}
+      <div class="modal-body">${errHtml}
+        <div class="field"><label>${L("Judul", "Title")}</label><input id="bTitle" type="text" value="${esc(m.title)}" /></div>
+        <div class="field"><label>URL</label><input id="bUrl" type="text" value="${esc(m.url)}" /></div>
+        <div class="field"><label>Folder</label><input id="bFolder" type="text" value="${esc(m.folder || L("Umum", "General"))}" /></div>
+        <div class="field"><label>${L("Simpan di Profil", "Save to Profile")}</label><select id="bProfile">${profOpts}</select></div>
+        <label class="chk-row" style="padding:2px 0"><span>${L("Hanya tampil di profil terpilih", "Show only in selected profile")}</span><input id="bProfOnly" type="checkbox" ${curTarget && m.profileOnly ? "checked" : ""} ${!curTarget ? "disabled" : ""} /></label>
+      </div>${ftr(L("Simpan", "Save"), false)}
+    </div>`;
+    const bProf = document.getElementById("bProfile");
+    const bOnly = document.getElementById("bProfOnly");
+    bProf.onchange = () => {
+      const hasProf = !!bProf.value;
+      bOnly.disabled = !hasProf;
+      if (!hasProf) bOnly.checked = false;
+    };
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_bookmark_modal", {
+      id: m.id,
+      title: document.getElementById("bTitle").value,
+      url: document.getElementById("bUrl").value,
+      folder: document.getElementById("bFolder").value,
+      target_profile_id: bProf.value || null,
+      profile_only: !!(bProf.value && bOnly.checked)
+    });
+    return;
+  }
+  if (m.kind === "proxy_form") {
+    ROOT.innerHTML = `<div class="modal-card">
+      ${hdr("Proxy: " + m.profileName)}
+      <div class="modal-body">${errHtml}
+        <div class="field"><label>${L("Mode Proxy", "Proxy Mode")}</label><select id="pxMode"><option value="direct" ${m.mode === "direct" ? "selected" : ""}>Direct</option><option value="http" ${m.mode === "http" ? "selected" : ""}>HTTP</option><option value="socks5" ${m.mode === "socks5" ? "selected" : ""}>SOCKS5</option></select></div>
+        <div class="field"><label>${L("Alamat Host:Port", "Host:Port Address")}</label><input id="pxAddr" type="text" placeholder="127.0.0.1:8080" value="${esc(m.address)}" /></div>
+      </div>${ftr(L("Simpan", "Save"), false)}
+    </div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_proxy_modal", {
+      profile_id: m.profileId, mode: document.getElementById("pxMode").value, address: document.getElementById("pxAddr").value
+    });
+    return;
+  }
+  if (m.kind === "dns_form") {
+    ROOT.innerHTML = `<div class="modal-card">
+      ${hdr("DNS over HTTPS: " + m.profileName)}
+      <div class="modal-body">${errHtml}
+        <div class="field"><label>${L("Provider DNS", "DNS Provider")}</label><select id="dnsMode">${[["system", L("Sistem", "System")],["cloudflare","Cloudflare"],["google","Google"],["quad9","Quad9"],["adguard","AdGuard"],["custom","Custom"]].map(([v,l]) => `<option value="${v}" ${m.mode === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        <div class="field"><label>${L("Template DoH Custom", "Custom DoH Template")}</label><input id="dnsTpl" type="text" placeholder="https://..." value="${esc(m.template)}" /></div>
+      </div>${ftr(L("Simpan", "Save"), false)}
+    </div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_dns_modal", {
+      profile_id: m.profileId, mode: document.getElementById("dnsMode").value, template: document.getElementById("dnsTpl").value
+    });
+    return;
+  }
+  if (m.kind === "magnet_form") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Tambah Tautan Magnet")}<div class="modal-body">${errHtml}<div class="field"><label>Magnet URI</label><input id="magUri" type="text" placeholder="magnet:?xt=urn:btih:..." value="${esc(m.uri)}" /></div></div>${ftr(L("Unduh", "Download"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_magnet_modal", { uri: document.getElementById("magUri").value });
+    return;
+  }
+  if (m.kind === "torrent_proxy_form") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Proxy Torrent (SOCKS5)")}<div class="modal-body">${errHtml}<div class="field"><label>${L("Alamat SOCKS5 (Kosongkan untuk Direct)", "SOCKS5 Address (Leave empty for Direct)")}</label><input id="tpxAddr" type="text" placeholder="127.0.0.1:1080" value="${esc(m.address)}" /></div></div>${ftr(L("Simpan", "Save"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_torrent_proxy_modal", { address: document.getElementById("tpxAddr").value });
+    return;
+  }
+  if (m.kind === "whitelist_add") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Tambah Pengecualian Iklan")}<div class="modal-body">${errHtml}<div class="field"><label>${L("Nama Domain", "Domain Name")}</label><input id="wlDom" type="text" placeholder="${L("contoh.com", "example.com")}" value="${esc(m.domain)}" /></div></div>${ftr(L("Simpan", "Save"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_whitelist_modal", { domain: document.getElementById("wlDom").value });
+    return;
+  }
+  if (m.kind === "password_form") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr(m.entryId ? "Edit Kata Sandi" : "Tambah Kata Sandi")}<div class="modal-body">${errHtml}
+      <div class="field"><label>${L("Asal Situs (Origin)", "Site Origin")}</label><input id="pwOrig" type="text" placeholder="${L("https://contoh.com", "https://example.com")}" value="${esc(m.origin)}" /></div>
+      <div class="field"><label>Username / Email</label><input id="pwUser" type="text" value="${esc(m.username)}" /></div>
+      <div class="field"><label>${L("Kata Sandi", "Password")}</label><input id="pwPass" type="password" value="${esc(m.password)}" /></div>
+    </div>${ftr(L("Simpan", "Save"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_password_modal", {
+      profile_id: m.profileId, entry_id: m.entryId, origin: document.getElementById("pwOrig").value, username: document.getElementById("pwUser").value, password: document.getElementById("pwPass").value
+    });
+    return;
+  }
+  if (m.kind === "lock_setup") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Aktifkan Kunci Browser")}<div class="modal-body">${errHtml}
+      <div class="field"><label>${L("Sandi Utama Baru", "New Master Password")}</label><input id="lk1" type="password" /></div>
+      <div class="field"><label>${L("Konfirmasi Sandi", "Confirm Password")}</label><input id="lk2" type="password" /></div>
+    </div>${ftr(L("Aktifkan", "Enable"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_lock_setup", { password: document.getElementById("lk1").value, confirm: document.getElementById("lk2").value });
+    return;
+  }
+  if (m.kind === "lock_change") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Ubah Sandi Pengunci")}<div class="modal-body">${errHtml}
+      <div class="field"><label>${L("Sandi Saat Ini", "Current Password")}</label><input id="lk0" type="password" /></div>
+      <div class="field"><label>${L("Sandi Baru", "New Password")}</label><input id="lk1" type="password" /></div>
+      <div class="field"><label>${L("Konfirmasi Sandi Baru", "Confirm New Password")}</label><input id="lk2" type="password" /></div>
+    </div>${ftr(L("Simpan", "Save"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_lock_change", { current: document.getElementById("lk0").value, password: document.getElementById("lk1").value, confirm: document.getElementById("lk2").value });
+    return;
+  }
+  if (m.kind === "lock_disable") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Nonaktifkan Kunci Browser")}<div class="modal-body">${errHtml}
+      <div class="field"><label>${L("Masukkan Sandi Pengunci", "Enter Lock Password")}</label><input id="lk0" type="password" /></div>
+    </div>${ftr(L("Nonaktifkan", "Disable"), true)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("submit_lock_disable", { current: document.getElementById("lk0").value });
+    return;
+  }
+  if (m.kind === "mobile_device_custom") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Perangkat Custom")}<div class="modal-body">${errHtml}
+      <div class="field"><label>${L("Lebar (px, 240-1600)", "Width (px, 240-1600)")}</label><input id="mdW" type="text" value="${esc(m.width)}" /></div>
+      <div class="field"><label>${L("Tinggi (px, 320-2400)", "Height (px, 320-2400)")}</label><input id="mdH" type="text" value="${esc(m.height)}" /></div>
+      <div class="field"><label>Device Pixel Ratio (1.0-4.0)</label><input id="mdDpr" type="text" value="${esc(m.dpr)}" /></div>
+    </div>${ftr(L("Terapkan", "Apply"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("mobile_submit_custom_device", {
+      width: document.getElementById("mdW").value, height: document.getElementById("mdH").value, dpr: document.getElementById("mdDpr").value
+    });
+    return;
+  }
+  if (m.kind === "mobile_geo_custom") {
+    ROOT.innerHTML = `<div class="modal-card">${hdr("Koordinat GPS Custom")}<div class="modal-body">${errHtml}
+      <div class="field"><label>Latitude (-90..90)</label><input id="mgLat" type="text" value="${esc(m.lat)}" /></div>
+      <div class="field"><label>Longitude (-180..180)</label><input id="mgLon" type="text" value="${esc(m.lon)}" /></div>
+      <div class="field"><label>${L("Akurasi (meter, 1-5000)", "Accuracy (meters, 1-5000)")}</label><input id="mgAcc" type="text" value="${esc(m.accuracy || "15")}" /></div>
+    </div>${ftr(L("Terapkan", "Apply"), false)}</div>`;
+    ROOT.querySelectorAll("[data-act='m_close']").forEach((b) => b.onclick = () => send("dismiss_modal"));
+    ROOT.querySelector("[data-act='m_ok']").onclick = () => send("mobile_submit_custom_geo", {
+      lat: document.getElementById("mgLat").value, lon: document.getElementById("mgLon").value, accuracy: document.getElementById("mgAcc").value
+    });
+  }
+}
+
+function renderStageBar() {
+  const act = activeTabObj();
+  if (!act) { ROOT.innerHTML = ""; return; }
+  if (act.dualViewActive) {
+    const sc = act.splitConfig || {};
+    ROOT.innerHTML = `<div class="stage-bar">
+      <div class="stage-bar-grp">
+        <span class="stage-pill"><strong>Dual-View</strong> | Desktop ${esc(sc.desktop_preset === "w1440" ? "1440" : (sc.desktop_preset === "auto" ? "Auto" : "1280"))} (${act.desktopZoomPct || 100}%) | Mobile ${esc(sc.mobile_preset === "phone360" ? "360" : (sc.mobile_preset === "phone430" ? "430" : "390"))} px</span>
+      </div>
+      <div class="stage-bar-grp">
+        <button class="btn btn-sm" data-act="dv_dt_desk">${L("DevTools Desktop", "Desktop DevTools")}</button>
+        <button class="btn btn-sm" data-act="dv_dt_mob">${L("DevTools Mobile", "Mobile DevTools")}</button>
+        <button class="btn btn-sm btn-danger" data-act="dv_off">${L("Tutup Split", "Close Split")}</button>
+      </div>
+    </div>`;
+    ROOT.querySelector("[data-act='dv_dt_desk']").onclick = () => send("dev_open_devtools", { target: "desktop" });
+    ROOT.querySelector("[data-act='dv_dt_mob']").onclick = () => send("dev_open_devtools", { target: "mobile" });
+    ROOT.querySelector("[data-act='dv_off']").onclick = () => send("dev_toggle_tool", { tool: "dual_view" });
+    return;
+  }
+  const ms = act.mobileSim || {};
+  if (ms.enabled) {
+    const dev = (S.mobileDevices || []).find((d) => d.id === ms.preset);
+    const name = dev ? dev.label : "Custom";
+    const baseW = dev ? dev.width : (ms.custom_width || 390);
+    const baseH = dev ? dev.height : (ms.custom_height || 844);
+    const dispW = ms.orientation === "landscape" ? baseH : baseW;
+    const dispH = ms.orientation === "landscape" ? baseW : baseH;
+    const geo = (ms.geo && ms.geo.preset !== "system") ? ` | GPS: ${ms.geo.preset}` : "";
+    ROOT.innerHTML = `<div class="stage-bar" style="border:1px solid var(--border);border-radius:8px">
+      <div class="stage-bar-grp">
+        <span class="stage-pill"><strong>${esc(name)}</strong> | ${dispW}x${dispH} | ${ms.orientation === "landscape" ? "Landscape" : "Portrait"}${esc(geo)}</span>
+      </div>
+      <div class="stage-bar-grp">
+        <button class="btn btn-sm" data-act="m_rot">${ICO.rotate}<span>${L("Putar", "Rotate")}</span></button>
+        <button class="btn btn-sm" data-act="m_kbd">${ICO.keyboard}<span>Keyboard</span></button>
+        <button class="btn btn-sm" data-act="m_cfg">${L("Pengaturan", "Settings")}</button>
+        <button class="btn btn-sm btn-danger" data-act="m_off">${L("Tutup Mobile", "Close Mobile")}</button>
+      </div>
+    </div>`;
+    ROOT.querySelector("[data-act='m_rot']").onclick = () => send("mobile_rotate");
+    ROOT.querySelector("[data-act='m_kbd']").onclick = () => send("mobile_toggle_keyboard");
+    ROOT.querySelector("[data-act='m_cfg']").onclick = () => send("dev_select_config_tab", { tool: "mobile_simulator", open_drawer: true });
+    ROOT.querySelector("[data-act='m_off']").onclick = () => send("dev_toggle_tool", { tool: "mobile_simulator" });
+    return;
+  }
+  ROOT.innerHTML = "";
+}
+
+function renderVirtualKeyboard() {
+  const rows = [
+    ["q","w","e","r","t","y","u","i","o","p"],
+    ["a","s","d","f","g","h","j","k","l"],
+    ["z","x","c","v","b","n","m"],
+  ];
+  ROOT.innerHTML = `<div class="vk-bar">
+    <div class="vk-top"><span>${L("Keyboard Virtual (Simulasi Tinggi Viewport)", "Virtual Keyboard (Viewport Height Simulation)")}</span><button class="btn btn-sm" data-act="vk_off">${L("Tutup Keyboard", "Close Keyboard")}</button></div>
+    <div class="vk-rows">
+      ${rows.map((r) => `<div class="vk-row">${r.map((k) => `<span class="vk-key">${k}</span>`).join("")}</div>`).join("")}
+      <div class="vk-row"><span class="vk-key wide">${L("Spasi", "Space")}</span></div>
+    </div>
+  </div>`;
+  ROOT.querySelector("[data-act='vk_off']").onclick = () => send("mobile_toggle_keyboard");
+}
+
+function renderLockScreen() {
+  const err = S.lockError ? `<div class="notice err">${esc(S.lockError)}</div>` : "";
+  const winBtns = S.isMacos ? "" : `
+    <button class="caption-btn" data-act="win_min">${ICO.min}</button>
+    <button class="caption-btn" data-act="win_max">${S.isMaximized ? ICO.restore : ICO.max}</button>
+    <button class="caption-btn close" data-act="win_close">${ICO.close}</button>`;
+  ROOT.innerHTML = `<div class="lock-screen">
+    <div class="lock-drag">${winBtns}</div>
+    <div class="lock-center"><div class="lock-card">
+      <div class="lock-hdr"><img src="browserin://shell/icon.png" alt=""/><div><div style="font-size:15px;font-weight:700">${L("Browserin Terkunci", "Browserin Locked")}</div><div class="card-sub">${L("Masukkan sandi utama untuk melanjutkan.", "Enter master password to continue.")}</div></div></div>
+      ${err}
+      <div class="field"><label>${L("Sandi Utama", "Master Password")}</label><input id="unlockInp" type="password" value="${esc(formCache.lockPass)}" autofocus /></div>
+      <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" data-act="unlock_btn">${L("Buka Kunci", "Unlock")}</button></div>
+    </div></div>
+  </div>`;
+  const inp = document.getElementById("unlockInp");
+  if (inp) {
+    inp.oninput = () => { formCache.lockPass = inp.value; };
+    inp.onkeydown = (e) => { if (e.key === "Enter") { send("unlock_attempt", { password: inp.value }); formCache.lockPass = ""; } };
+  }
+  ROOT.querySelector("[data-act='unlock_btn']").onclick = () => { const v = inp ? inp.value : ""; formCache.lockPass = ""; send("unlock_attempt", { password: v }); };
+  const mn = ROOT.querySelector("[data-act='win_min']"); if (mn) mn.onclick = () => send("window_minimize");
+  const mx = ROOT.querySelector("[data-act='win_max']"); if (mx) mx.onclick = () => send("window_toggle_maximize");
+  const cl = ROOT.querySelector("[data-act='win_close']"); if (cl) cl.onclick = () => send("window_close");
+}
+
+function renderBezel() {
+  const part = new URLSearchParams(location.search).get("part") || "";
+  if (document.body.dataset.bezelBuilt === part) return;
+  document.body.dataset.bezelBuilt = part;
+  let inner = "";
+  if (part === "mon_top") {
+    inner = `<div class="bezel-cap bezel-mon-top"><span class="bezel-cam"></span></div>`;
+  } else if (part === "mon_bot") {
+    inner = `<div class="bezel-cap bezel-mon-bot"><span class="bezel-brand"></span><span class="bezel-led"></span></div>`;
+  } else if (part === "phone_top") {
+    inner = `<div class="bezel-cap bezel-phone-top"><div class="bezel-island"><span class="bezel-speaker"></span><span class="bezel-lens"></span></div></div>`;
+  } else if (part === "phone_bot") {
+    inner = `<div class="bezel-cap bezel-phone-bot"><span class="bezel-home"></span></div>`;
+  }
+  ROOT.innerHTML = `<div class="bezel-wrap">${inner}</div>`;
+}
+
+function render() {
+  if (!S) return;
+  applyThemeAttrs();
+  const hasWinFocus = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+  const act = hasWinFocus ? document.activeElement : null;
+  const fId = act && act.id ? act.id : null;
+  const fVal = fId && "value" in act ? act.value : null;
+  const fStart = fId && typeof act.selectionStart === "number" ? act.selectionStart : null;
+  const fEnd = fId && typeof act.selectionEnd === "number" ? act.selectionEnd : null;
+  const prevModalOpen = lastModalKey !== "" && lastModalKey !== "null";
+  const prevDrawerBody = ROOT.querySelector(".drawer-body");
+  const savedDrawerScroll = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
+
+  if (PANE === "topbar") renderTopbar();
+  else if (PANE === "bookmarks") renderBookmarksDrawer();
+  else if (PANE === "drawer") renderRightDrawer();
+  else if (PANE === "suggest") renderSuggest();
+  else if (PANE === "pw_prompt") renderPasswordPrompt();
+  else if (PANE === "modal") renderModal();
+  else if (PANE === "lock") renderLockScreen();
+  else if (PANE === "stage_bar") renderStageBar();
+  else if (PANE === "vk") renderVirtualKeyboard();
+  else if (PANE === "bezel") renderBezel();
+
+  if ((PANE === "bookmarks" || PANE === "drawer") && savedDrawerScroll > 0) {
+    const nextDrawerBody = ROOT.querySelector(".drawer-body");
+    if (nextDrawerBody) nextDrawerBody.scrollTop = savedDrawerScroll;
+  }
+
+  if (PANE === "modal" && !prevModalOpen && S.modal) {
+    const firstInput = ROOT.querySelector(".modal-body input, .modal-body select, [data-act='m_ok']");
+    if (firstInput) requestAnimationFrame(() => firstInput.focus());
+  }
+
+  if (fId && PANE !== "topbar") {
+    const next = document.getElementById(fId);
+    if (next) {
+      if (fVal !== null && next.value !== fVal) next.value = fVal;
+      next.focus();
+      if (fStart !== null && fEnd !== null && typeof next.setSelectionRange === "function") {
+        try { next.setSelectionRange(fStart, fEnd); } catch (_) {}
+      }
+    }
+  }
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (PANE === "modal") { e.preventDefault(); send("dismiss_modal"); }
+    else if (PANE === "bookmarks" || PANE === "drawer") { e.preventDefault(); send("close_drawers"); }
+  } else if (e.key === "Enter" && PANE === "modal") {
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "SELECT")) {
+      const ok = ROOT.querySelector("[data-act='m_ok']");
+      if (ok) { e.preventDefault(); ok.click(); }
+    }
+  }
+});
+
+window.__browserinUpdateState = function (nextState) {
+  S = nextState;
+  render();
+};
+
+window.addEventListener("resize", () => requestAnimationFrame(syncDragRegions));
+if (PANE === "bezel") renderBezel();
+send("ready");
+</script>
+</body>
+</html>

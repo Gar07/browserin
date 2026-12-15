@@ -1051,6 +1051,17 @@ pub fn build_geolocation_cdp_json(geo: &MobileGeoOverride) -> Option<String> {
     )
 }
 
+/// Urutan perintah CDP untuk memulihkan tab dari simulasi mobile kembali ke browser desktop normal.
+pub const DESKTOP_EMULATION_RESET_CDP_CALLS: [(&str, &str); 7] = [
+    ("Emulation.setUserAgentOverride", r#"{"userAgent":""}"#),
+    ("Emulation.resetPageScaleFactor", "{}"),
+    ("Emulation.clearDeviceMetricsOverride", "{}"),
+    ("Emulation.setTouchEmulationEnabled", r#"{"enabled":false}"#),
+    ("Emulation.setEmitTouchEventsForMouse", r#"{"enabled":false}"#),
+    ("Emulation.setEmulatedMedia", r#"{"media":"","features":[]}"#),
+    ("Emulation.clearGeolocationOverride", "{}"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1222,5 +1233,25 @@ mod tests {
 
         cfg.geo.apply_preset(GeoPresetId::System);
         assert!(build_geolocation_cdp_json(&cfg.geo).is_none());
+    }
+
+    #[test]
+    fn desktop_reset_cdp_calls_omit_invalid_touch_points_and_clear_ua_media() {
+        assert_eq!(DESKTOP_EMULATION_RESET_CDP_CALLS.len(), 7);
+        for (method, params) in DESKTOP_EMULATION_RESET_CDP_CALLS {
+            let parsed: Value = serde_json::from_str(params).expect("valid CDP JSON");
+            if method == "Emulation.setTouchEmulationEnabled" {
+                assert_eq!(parsed["enabled"], false);
+                assert!(
+                    parsed.get("maxTouchPoints").is_none(),
+                    "maxTouchPoints:0 ditolak CDP saat touch dimatikan"
+                );
+            } else if method == "Emulation.setUserAgentOverride" {
+                assert_eq!(parsed["userAgent"], "");
+            } else if method == "Emulation.setEmulatedMedia" {
+                assert_eq!(parsed["media"], "");
+                assert_eq!(parsed["features"].as_array().map(|a| a.len()), Some(0));
+            }
+        }
     }
 }

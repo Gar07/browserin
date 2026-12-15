@@ -1,34 +1,64 @@
-# Build, uji, dan rilis
+# Build, Uji, dan Rilis
 
 [English](../RELEASE.md) | [Dukungan platform](PLATFORM.md)
 
-Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Tools x64, WebView2 Runtime, dan Inno Setup 6. Jalankan `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked`, dan `cargo build --release --locked -p browserin`. Untuk Ubuntu 24.04 pasang `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, dan `libx11-dev`. Untuk Apple Silicon siapkan Xcode Command Line Tools dan `MACOSX_DEPLOYMENT_TARGET=14.0`. Pada Ubuntu atau macOS jalankan `cargo test --locked -p roletab_core -p browserin-webkit` dan `cargo build --locked --release -p browserin-webkit`.
+## 1. Alur Rilis Terpadu Lintas OS (`ports/desktop-cef`)
 
-Isi `BROWSERIN_BUILD_VERSION` dengan versi rilis saat build. Workflow Windows mencocokkan `ProductVersion` pada EXE dan memeriksa bahwa checksum executable yang terpasang sama dengan versi portabel. Di Linux dan macOS, `packaging/unix/package.sh` mencocokkan keluaran `--version` dengan versi yang diminta. Versi yang sama tampil di Pengaturan.
+Browserin kini dibangun dan dirilis dari satu basis desktop terpadu untuk **Windows (`x64`)**, **Linux (`x64`)**, dan **macOS (`arm64`)** pada direktori `ports/desktop-cef/` (menggunakan core bersama di `core/`).
 
-Jalankan **WebKit isolation probe** dengan dua ID run **Release Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
+### Prasyarat
 
-Untuk `v1.1.0`, kualifikasi paket macOS pada Apple Silicon mencakup macOS 15 dan 26. Paket masih dibangun dengan target minimum macOS 14. Pengujian langsung macOS 14 masih tertunda. Pada VM Windows 10, catat versi dan nomor build dari `winver`. Target kualifikasi ialah Windows 10 22H2 x64, build 19045, dengan WebView2 Evergreen yang mutakhir. Catat hasilnya terpisah dari Windows 11 dan runner CI Windows Server.
+- **Semua OS**: Rust stable sesuai `ports/desktop-cef/Cargo.lock` dan variabel lingkungan `CEF_PATH` menuju bundel CEF yang sesuai (lihat [CONTRIBUTING.md](../../CONTRIBUTING.md)).
+- **Windows (`x64`)**: Visual Studio Build Tools x64 (MSVC), Windows SDK, dan Inno Setup 6 (`iscc`).
+- **Linux (`x64`)**: `libgtk-3-dev`, `libnss3-dev`, `libasound2-dev`, `libxtst-dev`, dan `dpkg-deb`.
+- **macOS (`arm64`)**: Xcode Command Line Tools (`MACOSX_DEPLOYMENT_TARGET=14.0`).
 
-1. Jalankan workflow paket pada commit kandidat dan simpan hasil uji tiga platform. Gunakan profil sekali pakai untuk menguji popup login, Ephemeral, pemasangan bersih, upgrade dan uninstall.
-2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Workflow menghentikan pembuatan paket jika EXE mentah melebihi 10.000.000 byte.
-3. Cocokkan tag, commit, artefak dan `SHA256SUMS.txt`. Gunakan `Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256` sesuai sistem. Tandai versi `-rc.N` sebagai prarilis di GitHub. Catat status tanda tangan penerbit dan hasil uji platform pada catatan rilis.
+### Verifikasi & Pemaketan Lokal
 
-Pada desktop Windows, jalankan benchmark berikut dengan Python 3.10 ke atas dan `psutil`.
+Jalankan pengujian unit, pemeriksaan lint, dan penyusunan runtime dari dalam `ports/desktop-cef/`:
 
-```powershell
-python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5
+```sh
+cargo test --locked
+cargo clippy --all-targets --locked
+cargo run --locked --bin bundle-app -- --release -o dist
 ```
 
-Uji ini bergantian menjalankan kedua build dengan direktori data baru dan halaman lokal yang sama. Hasilnya mencakup waktu hingga omnibox siap, waktu pindah tab hingga alamat berubah, memori privat aplikasi dan proses turunannya dengan dua tab, serta ukuran EXE. Ringkasan mencatat build Windows dan runtime WebView2 yang benar-benar dipakai. Catat penggunaan memori dengan satu tab, sepuluh tab, dan setelah tab tidur secara terpisah.
+Setelah `dist/` tersusun, paketkan per platform dari `ports/desktop-cef/`:
 
-Tambahkan `--open-urls` untuk membandingkan dengan versi sebelum pemulihan sesi, seperti `v1.0.9`. Tiap executable membuka URL uji pertama saat diluncurkan dan menerima URL kedua melalui alur tautan eksternal. Pada mode ini, perpindahan pertama diukur saat kembali ke halaman pertama yang sudah dimuat. Tutup jendela Browserin lain sebelum menjalankan pengukuran.
+- **Windows (`x64`)**: Arsipkan `dist/` ke `dist-packages/Browserin-win-x64.zip` serta buat installer per-user lewat `iscc packaging/browserin-cef.iss` (`dist-packages/Browserin-win-x64-setup.exe`).
+- **Linux (`x64` `.deb`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `/opt/browserin/`, peluncur `/usr/bin/browserin`, entri desktop, ikon, dan pemberitahuan lisensi ke `dist-packages/Browserin-linux-x64.deb`.
+- **macOS (`arm64` `.dmg`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `Browserin.app` beserta ikon dan helper ke `dist-packages/Browserin-macos-arm64.dmg`. Untuk rilis publik macOS, aplikasi wajib ditandatangani dengan **Apple Developer ID** dan melalui **Notarization** agar tidak diblokir Gatekeeper.
 
-Untuk uji Toolbox Windows, gunakan server HTTP lokal dengan respons tertunda, halaman yang bisa disimpan di cache, dan halaman yang dilayani service worker. Catat waktu navigasi dan jumlah permintaan server. Uji 3G, Offline, Offline Ketat, dan reset ke Normal. Periksa cakupan Desktop, Mobile, dan Keduanya pada Dual-View, termasuk saat pane baru dibuat. Coba reset dengan keluar dari Mode Developer di jendela lain.
+Untuk memverifikasi pemasangan bersih, migrasi profil otomatis non-destruktif `v1.1.x` -> `v2.0` (menjaga data `com.browserin.browser` asli + cadangan `backups/v1-pre-cef`), upgrade, dan uninstall di tiap OS:
 
-Buka Web Diagnostics dari kartu Toolbox dan `Ctrl+Shift+Y`. Periksa fokus dan urutan keyboard, nama dropdown dengan Narrator, tab konfigurasi ketika dua alat aktif, jendela sempit, serta tema kontras tinggi. Pindah tab atau halaman saat pengukuran berlangsung untuk memastikan hasil lama tidak muncul di panel aktif.
+```sh
+python3 packaging/verify-lifecycle.py <jalur-paket> --version <versi>
+```
 
-Untuk rollback, tutup Browserin, cadangkan direktori data dan pengaturan, pasang kembali paket sebelumnya, lalu pulihkan cadangan yang cocok bila skema berbeda. Uji bookmark dan pemisahan akun dengan profil uji sebelum memakai profil utama. [Paket sebelumnya](https://github.com/insansimple/browserin/releases) | [Langkah build dan paket terperinci](../RELEASE.md)
+### Workflow CI & Rilis GitHub
+
+- **Rilis tag (`v*`)**: Push tag `v*` memicu [`.github/workflows/release.yml`](../../.github/workflows/release.yml) untuk mem-build paket Windows (`x64` ZIP + Setup EXE), Linux (`x64` `.deb`), dan macOS (`arm64` `.dmg`), menyusun `SHA256SUMS.txt`, serta membuat Draft Release GitHub (tag `-rc.N` ditandai sebagai prarilis).
+- **Probe runtime & isolasi lintas OS**: Jalankan [`.github/workflows/cef-probe.yml`](../../.github/workflows/cef-probe.yml) secara manual untuk menguji isolasi profil/Ephemeral, penangkapan sandi, dan siklus upgrade pada runner Windows, Ubuntu, dan macOS.
+
+## 2. Daftar Periksa Sebelum Publikasi
+
+1. Pastikan seluruh job CI dan `cef-probe.yml` lulus pada commit kandidat yang sama dengan tag rilis.
+2. Cocokkan `--version` / `ProductVersion` dan verifikasi checksum `SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256`).
+3. Uji smoke menggunakan profil sekali pakai di ketiga platform: isolasi cookie antar profil, pembersihan tab Ephemeral, reset Developer Toolbox Dual-View / Mobile Sim kembali ke Desktop Normal, prompt simpan sandi dan Kunci Browser, unduhan, bookmark, serta upgrade/rollback.
+4. Untuk rilis stabil, cek skala DPI 100-200%, layout jendela sempit, navigasi keyboard, serta perbandingan cold-start dan memori dengan rilis sebelumnya.
+5. Publikasikan kandidat `-rc.N` sebagai prarilis terlebih dahulu sebelum mempromosikan rilis final.
+
+---
+
+## 3. Referensi Legacy `v1.1.x`
+
+Rilis hingga `v1.1.0` memakai crate terpisah (`desktop/` dan `ports/desktop/`). Untuk rollback ke `v1.1.x`, tutup Browserin sepenuhnya, pastikan snapshot pra-migrasi tersimpan di `backups/v1-pre-cef` pada direktori data profil, pasang ulang paket versi sebelumnya dari [halaman rilis](https://github.com/insansimple/browserin/releases), lalu uji profil salinan terlebih dahulu. [Panduan lengkap (English)](../RELEASE.md)
+
+Untuk memverifikasi instalasi bersih, migrasi data profil `v1.1.x` secara non-destruktif (menyimpan data asli `com.browserin.browser` dan cadangan `backups/v1-pre-cef` untuk rollback aman), upgrade, serta uninstall di ketiga OS, jalankan:
+
+```sh
+python3 packaging/verify-lifecycle.py <path-paket> --version <versi>
+```
 
 Untuk menguji upgrade Windows di kanal resmi, simpan setiap installer terverifikasi di folder yang sama dengan EXE portable pasangannya. Gunakan akun Windows khusus pengujian yang bebas dari instalasi Browserin resmi.
 

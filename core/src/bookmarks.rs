@@ -442,9 +442,17 @@ pub fn parse_bookmarks_html(html: &str, now_secs: u64) -> Vec<BookmarkEntry> {
             folder_stack.pop();
         }
 
-        if let Some(a_start) = lower.find("<a ") {
+        let mut pos = 0_usize;
+        while let Some(rel) = lower[pos..].find("<a") {
+            let a_start = pos + rel;
+            let next_ch = lower.as_bytes().get(a_start + 2).copied();
+            if next_ch != Some(b' ') && next_ch != Some(b'\t') {
+                pos = a_start + 2;
+                continue;
+            }
             let tag_region = &line[a_start..];
             let lower_tag = &lower[a_start..];
+            let mut advance = a_start + 2;
             if let Some(href_pos) = lower_tag.find("href=") {
                 let after_eq = &tag_region[href_pos + 5..];
                 let href_val = if let Some(stripped) = after_eq.strip_prefix('"') {
@@ -455,39 +463,39 @@ pub fn parse_bookmarks_html(html: &str, now_secs: u64) -> Vec<BookmarkEntry> {
                     after_eq.split([' ', '>']).next().unwrap_or("")
                 };
                 let href_unescaped = unescape_html(href_val.trim());
-                if let Ok(url) = normalize_bookmark_url(&href_unescaped) {
-                    let title = if let Some(gt) = tag_region.find('>') {
-                        let after_a = &tag_region[gt + 1..];
-                        let end_a = after_a
-                            .to_ascii_lowercase()
-                            .find("</a>")
-                            .unwrap_or(after_a.len());
+                if let Some(gt) = tag_region.find('>') {
+                    let after_a = &tag_region[gt + 1..];
+                    let end_a = after_a
+                        .to_ascii_lowercase()
+                        .find("</a>")
+                        .unwrap_or(after_a.len());
+                    advance = a_start + gt + 1 + end_a;
+                    if let Ok(url) = normalize_bookmark_url(&href_unescaped) {
                         let t = unescape_html(after_a[..end_a].trim());
-                        if t.is_empty() {
+                        let title = if t.is_empty() {
                             url.clone()
                         } else {
                             t.chars().take(120).collect()
-                        }
-                    } else {
-                        url.clone()
-                    };
-                    let folder = folder_stack
-                        .last()
-                        .cloned()
-                        .unwrap_or_else(|| DEFAULT_BOOKMARK_FOLDER.to_string());
-                    out.push(BookmarkEntry {
-                        id: Uuid::new_v4().simple().to_string(),
-                        title,
-                        url,
-                        folder,
-                        target_profile_id: None,
-                        profile_only: false,
-                        favicon_url: None,
-                        created_at: now_secs,
-                        updated_at: now_secs,
-                    });
+                        };
+                        let folder = folder_stack
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| DEFAULT_BOOKMARK_FOLDER.to_string());
+                        out.push(BookmarkEntry {
+                            id: Uuid::new_v4().simple().to_string(),
+                            title,
+                            url,
+                            folder,
+                            target_profile_id: None,
+                            profile_only: false,
+                            favicon_url: None,
+                            created_at: now_secs,
+                            updated_at: now_secs,
+                        });
+                    }
                 }
             }
+            pos = advance;
         }
     }
     out

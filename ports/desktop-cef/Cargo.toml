@@ -1,0 +1,44 @@
+[package]
+name = "browserin-cef"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "browserin-cef"
+path = "src/main.rs"
+
+[[bin]]
+name = "browserin-cef-helper"
+path = "src/helper.rs"
+
+[[bin]]
+name = "bundle-app"
+path = "src/bundle.rs"
+
+[dependencies]
+cef = { version = "158.1", default-features = false, features = ["build-util", "resources"] }
+roletab_core = { path = "../../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(windows))'.dependencies]
+zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSObject"] }
+semver = "1"
+
+[package.metadata.cef.bundle]
+helper_name = "browserin-cef-helper"
+
+[patch.crates-io]
+# Keep parity with app/Cargo.toml for roletab_core's librqbit-utp advisory fix.
+librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp", rev = "f119a999657d66fe2c2322613428241ce8a69f23" }

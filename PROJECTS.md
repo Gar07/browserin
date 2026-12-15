@@ -2,26 +2,24 @@
 
 [English](docs/PROJECTS.en.md) | [Panduan pengguna](docs/id/PENGGUNAAN.md) | [Matriks platform](docs/id/PLATFORM.md) | [Rancangan pemilik](docs/ROADMAP.md)
 
-Browserin adalah browser desktop untuk memakai beberapa akun pada situs yang sama, membandingkan pengalaman antarpengguna, dan menguji tampilan web. Mode Kasual mengutamakan navigasi dan sesi harian. Mode Developer menambahkan inspektor dan alat pengujian sesuai kemampuan mesin browser di tiap OS.
+Browserin adalah browser desktop lintas platform untuk memakai beberapa akun pada situs yang sama, membandingkan peran pengguna, dan menguji tampilan serta perilaku web. Mode Kasual mengutamakan penjelajahan harian yang bersih, sedangkan Mode Developer menghadirkan **Developer Toolbox** terpadu (**Dual-View**, **Mobile Sim**, **Web Diagnostics**, dan **DevTools**) dengan paritas penuh di Windows, Linux, dan macOS.
 
 ## Keputusan arsitektur
 
 | Bagian | Tanggung jawab |
 |---|---|
-| `core/` (`roletab_core`) | Preferensi, profil, penyimpanan atomik, sesi, bookmark, riwayat, workspace, unduhan, dan kebijakan filter. Uji logika di sini sebelum menghubungkannya ke UI. |
-| `desktop/` | Shell desktop Windows, pengelola tampilan web, aksesibilitas, dan integrasi Windows. |
-| `ports/desktop/` | Shell desktop lintas platform untuk Linux dan macOS beserta adaptor penyimpanan dan unduhan. |
-| `ports/webkit-isolation/` | Uji dua profil persisten, dua tab Ephemeral, restart, dan pewarisan sesi pada popup. |
-| `packaging/` | Installer, arsip portabel, `.deb`, `.dmg`, dan fixture uji aplikasi terpasang. |
+| `core/` (`roletab_core`) | Single source of truth untuk preferensi, profil, penyimpanan atomik, sesi, bookmark, riwayat, workspace, unduhan & torrent, vault sandi, lock aplikasi, filter iklan, serta generator payload QA. |
+| `ports/desktop-cef/` | Shell desktop terpadu berbasis CEF untuk Windows, Linux, dan macOS: isolasi `RequestContext` per profil, *Tab Strip*, *Omnibox*, sidebar floating, *Developer Toolbox*, migrasi data `v1.1.x`, dan pemaketan `.exe`/`.zip`/`.deb`/`.dmg`. |
+| `desktop/` & `ports/desktop/` | Implementasi legacy `v1.1.x` (Win32+WebView2 dan WebKit preview), dipertahankan sementara selama proses transisi dan siap diarsipkan saat cutover final `v2.0.0`. |
 
-Profil reguler memiliki penyimpanan sendiri. Tab Ephemeral memiliki konteks sementara sendiri. Popup login mengikuti konteks pembukanya. Dual-View berbagi sesi profil yang sama karena fungsinya membandingkan tampilan. Pemulihan sesi menyimpan tab HTTP(S) reguler yang profilnya masih tersedia. Browserin Windows mengenali jalur data lama RoleTab. Gunakan salinan profil untuk menguji migrasi atau rollback.
+Setiap profil reguler memiliki ruang penyimpanan terisolasi sendiri, dan tab Ephemeral memakai konteks memori sementara yang bersih setelah ditutup. Popup login OAuth/SSO mewarisi konteks tab pembukanya. Dual-View sengaja berbagi sesi profil agar tampilan Desktop dan Mobile dapat dibandingkan pada status login yang sama. Saat ditingkatkan dari `v1.1.x` (`com.browserin.browser`), Browserin memigrasikan profil, bookmark, riwayat, dan vault secara non-destruktif sambil menyimpan salinan cadangan untuk rollback aman.
 
-Halaman situs adalah input tak tepercaya. UI Browserin memiliki hak untuk membuat tab, mengubah preferensi, dan mengakses berkas. Validasi pesan yang melintasi batas tersebut terhadap asal, tampilan, profil, dan navigasi yang berwenang. Simpan kredensial melalui penyimpanan aman OS yang tersedia. [Penyimpanan dan arsitektur](docs/ARCHITECTURE.md)
+Konten web selalu diperlakukan sebagai input tak tepercaya; skema internal `browserin://shell/` terpisah dari halaman web, dan pesan lintas batas divalidasi menurut asal, profil, dan navigasi aktif. [Penyimpanan dan arsitektur](docs/ARCHITECTURE.md)
 
 ## Alur kontribusi
 
-1. Mulai dari branch `main` terbaru dan buat branch topik untuk satu perubahan yang dapat ditinjau.
-2. Uji perilaku dengan `Cargo.lock`, fixture lokal, dan paket bila menyentuh distribusi. Catat OS dan versi runtime aktual.
-3. Jalankan CI sebelum merge dan rilis.
+1. Mulai dari branch `main` terbaru dan buat branch topik untuk satu perubahan yang terarah.
+2. Tambahkan unit test (`#[cfg(test)]`) untuk setiap perubahan logika, parser, serialisasi, atau perbaikan bug.
+3. Jalankan uji penuh (`cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, dan probe lifecycle) sebelum merge dan rilis.
 
 [Kontribusi](CONTRIBUTING.md) | [Build dan rilis](docs/id/RILIS.md)

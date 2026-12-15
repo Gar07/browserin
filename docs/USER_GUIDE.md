@@ -2,52 +2,35 @@
 
 ## Installation and profiles
 
-Download a Windows x64 installer or portable archive from the appropriate repository's releases page. The upstream installer runs per user. The portable executable still needs WebView2 Runtime and uses the app's normal Windows data directories.
+Download the package for your operating system from the [official releases page](https://github.com/insansimple/browserin/releases):
+- **Windows x64:** Per-user setup installer (`.exe`) or portable `.zip`.
+- **Ubuntu 22.04 / 24.04 x64:** Install with `sudo apt install ./Browserin-linux-x64.deb` (runs via `/usr/bin/browserin`).
+- **macOS 14+ Apple Silicon:** Open `Browserin-macos-arm64.dmg` and drag `Browserin.app` to `Applications`.
 
-On Ubuntu 24.04 x64, install the downloaded package with `sudo apt install ./Browserin-linux-x64.deb`. On Apple Silicon, open the disk image and copy Browserin into Applications. Check the release notes for signature and verification details. [Supported features by platform](PLATFORMS.md)
+Open the **Profiles** sidebar to create separate role profiles (for example `Admin` and `User`). Each regular profile isolates its own cookies, local storage, browsing history, and saved credentials. Tabs opened within the same role share that role's session, while **Ephemeral** tabs (`Ctrl+Shift+N` on Windows/Linux) provide disposable temporary sessions cleared automatically when closed.
 
-Open the Profiles panel and create a role. Keep a separate role profile for each account whose cookies and site storage need isolation. Tabs opened within the same role can share that role's session. An Ephemeral tab is useful for a temporary login. Its site data is kept separately and cleaned up after use. Downloaded files have their own lifecycle and can remain after the tab closes.
+When upgrading from `v1.1.x` (`com.browserin.browser`), Browserin automatically copies your existing profiles, bookmarks, history, preferences, and saved password vault on first launch while keeping your original `v1.1.x` folder and a pre-migration backup intact for safe rollback.
 
 ## Everyday browsing
 
-Use the omnibox for URLs, searches, and locally generated bookmark and history suggestions. Use `Ctrl+D` to add a bookmark and `Ctrl+Shift+B` to open the bookmarks panel. A workspace saves a collection of role and URL pairs for repeated use. Set the target role explicitly when opening links from another application.
-
-Use `Ctrl+Shift+A` to search the current window's tabs by title, address, or profile. Use `Ctrl+Shift+T` to reopen a regular web tab with its original profile. In **Settings → Appearance & tabs**, choose Google, DuckDuckGo, or Brave Search. The search provider receives a query when you submit it.
-
-Enable **Restore session** in the same section to save regular web tabs and their order on this device. Browserin restores the active tab first and opens background pages as you select them. Ephemeral and local-file tabs stay outside the saved session. Turning the setting off removes the local session file. Treat that file like browsing history when backing up your data.
-
-Use the per-site shield to inspect or change ad blocking for the current site. Use the Downloads panel to monitor transfers and open completed files. Cache clearing targets browser cache files. Use profile removal only when you intend to remove that role's local data.
-
-The torrent client has its own SOCKS5 setting. With that proxy enabled, use a magnet or local torrent file with HTTP(S)-only trackers. Browserin uses the proxy to resolve tracker hostnames and turns off direct peer discovery. BitTorrent still shares torrent and peer information with its configured trackers and peers.
+- **Omnibox & Tab Strip:** Switch tabs in a desktop-style tab bar, search open tabs by title, URL, or role (`Ctrl+Shift+A`), reopen recently closed regular tabs (`Ctrl+Shift+T`), or focus the address bar (`Ctrl+L`). Choose Google, DuckDuckGo, or Brave Search under **Monitor & Settings -> Settings**.
+- **Bookmarks (`Ctrl+Shift+B` / `Ctrl+D`):** Open the left Bookmarks sidebar from the top-left tab button, filter by **Active Profile** or **All**, assign profile bindings, or import/export Chrome/Edge `bookmarks.html` files.
+- **Workspaces & Session Restore:** Save role + URL tab groups into 1-click **Workspaces**. Enable opt-in **Restore session** in Settings to reopen regular HTTP(S) tabs after restarting (Ephemeral and local-file tabs remain excluded).
+- **Ad & Pop-Up Shield:** View per-site blocking status in the address bar shield, toggle site exceptions (**Bypass Site**), or switch between **Standard** and **Aggressive** protection in Settings.
+- **Downloads & Media Viewer:** Monitor segmented HTTP(S) transfers and torrents (`magnet:` or `.torrent`, with optional SOCKS5 proxy routing) in the **Downloads** sidebar. Opening local PDF, video, audio, or image files displays them in an isolated Ephemeral tab with matching media icons.
 
 ## Developer tools
 
-Enable Developer mode in Settings. Dual-View shows the same session in two viewports. Enable synchronization only while testing a page where repeating interaction is appropriate. Mobile Sim previews a site with a device viewport and simulated inputs. Confirm behavior on a physical device before relying on a simulation for release QA.
+Enable **Developer mode** in **Monitor & Settings -> Settings** to reveal the **Developer Toolbox** button and `F12` DevTools across Windows, Linux, and macOS:
 
-Press `F12` for DevTools and choose a pane in Dual-View. Press `Ctrl+Shift+Y` for Web Diagnostics in Tool Configuration. Multiple active tools appear as configuration tabs. Choose **Measure Again** to sample DNS, TCP, TLS, TTFB, transfer, first contentful paint, DOMContentLoaded, and load timing from the current HTTP(S) document. A dash indicates unavailable timing. The sample stays in memory.
+- **Dual-View (`Konfigurasi Space`):** Compare Desktop and Mobile viewports side by side in the same logged-in role session, with device width presets, optional Mobile UA, **Sync Scroll / Input / Click**, and per-pane DevTools (`DevTools Desktop` / `DevTools Mobile`).
+- **Mobile Sim (`Ctrl+Shift+M`):** Preview pages inside an interactive device frame (`iPhone SE`, `15 Pro`, `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, or custom size) with Portrait/Landscape rotation, touch emulation, virtual keyboard toggle, Dark/Light color-scheme emulation, zoom fit, and GPS coordinate spoofing (city presets or randomized radius).
+- **Web Diagnostics (`Ctrl+Shift+Y`):** Measure DNS, TCP, TLS, TTFB, FCP, DOMContentLoaded, and Load timings, and test per-tab network presets (`4G`, `3G`, `Offline`, or **Strict Offline** bypassing caches and service workers) scoped to Desktop, Mobile, or Both in Dual-View. Turning off Mobile Sim, Dual-View, or switching back to Casual mode restores normal desktop mode cleanly.
 
-Choose **Offline** to test a disconnected network while site caches and service workers can still serve responses. **Strict Offline** also bypasses HTTP cache and service workers for the selected WebView without clearing site data. In Dual-View, choose Desktop, Mobile, or Both. Wait for the preset to apply before reloading and choose Normal to reset.
+## Password vault & App Lock
 
-Native downloads and other tabs keep their own network conditions. Returning to Casual mode resets Browserin's simulations across windows.
-
-On Linux and macOS, Tool Configuration in the library offers Web Inspector, **Measure Again**, and a **Viewport width** dropdown. Choose a device width or **Window width**, then close the library to see the site. The selection follows the current tab until it closes. The viewport fits within the available window width. Select a profile next to the new-tab button for a separate browsing session. The library shows the selected profile's history and shared bookmarks. Ephemeral tabs leave no Browserin history or saved session.
-
-Enable **Dual-View** there to compare Desktop and Mobile panes with the same site session. The address bar and navigation buttons operate on both panes. Links and forms operate within the selected page. Choose **Desktop Inspector** or **Mobile Inspector** to inspect each view. Choose Desktop or Mobile in **Measurement pane**, then select **Measure Again**. Each pane retains its own sample until its next navigation.
-
-Turn on **iPhone User Agent** and reload to test how a site responds to that user agent in the Mobile pane. Turn it off and reload to restore the WebKit default. The Mobile pane still runs on the system WebKit engine, with its existing device and input capabilities.
-
-In the library, use **Save Workspace** to keep a group of open HTTP(S) tabs and their profiles. **Include Ephemeral addresses** saves the addresses of temporary tabs for a fresh Ephemeral session the next time you open the workspace. Browserin loads the selected tab first and loads the other tabs when you switch to them.
-
-In **Settings → Ad Blocker**, Aggressive protection adds offline third-party tracker rules from EasyPrivacy and its compatibility exceptions. Switch to Standard or use the site shield if a site's features need the blocked resource. Localhost and site exceptions retain their existing bypass.
-
-In the rc.5 preview for Linux and macOS, open the address bar shield to see filter status and settings. **Exclude Site** pauses the bundled third-party domain filter for that domain and its subdomains. Open the domain where you added the exception, select **Enable Filter**, and reload to restore protection. Local development hosts are excluded automatically.
-
-## Password vault
-
-In Linux and macOS development builds, select a regular tab and open the vault in **Settings and library**. Enter an HTTPS origin or a local development address, then save the account. **Fill Password** is available on a matching site and leaves form submission to you. Ephemeral tabs lack access to saved passwords.
-
-Browserin stores vault credentials using the operating system's secure credential storage. If Browserin reports that secure storage or the vault key is unavailable, unlock the OS credential store and reopen the vault. Back up both your OS credential store and Browserin data before moving to another account or computer.
+When **Save passwords** is enabled in regular tabs, Browserin prompts to save credentials after login submissions without blocking navigation, and offers autofill when revisiting matching origins (never exposed to Ephemeral tabs). Credentials and **App Lock** (`Ctrl+Shift+L` with idle auto-lock) are protected locally by your operating system account.
 
 ## Backup and recovery
 
-Close Browserin and back up the local and roaming app directories before testing an upgrade. A profile archive may include sensitive site state. Store it privately. Cookies and password vault data can be tied to the original device and Windows account. Use a separate test profile when rehearsing a restore.
+Before testing a major upgrade or migrating across devices, close Browserin and back up your application data folder (or export individual profiles as `.zip` from **Manage Profiles**). To roll back after upgrading from `v1.1.x`, restore the previous installer; original `v1.1.x` data remains untouched alongside `backups/v1-pre-cef`. [Platform matrix](PLATFORMS.md) | [Release guide](RELEASE.md)

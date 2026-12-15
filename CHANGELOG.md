@@ -2,6 +2,14 @@
 
 Release versions use Semantic Versioning. See [GitHub Releases](https://github.com/insansimple/browserin/releases) for historical binaries and published notes.
 
+## 2.0.0
+
+- Unified the desktop application across Windows x64, Ubuntu Linux x64, and macOS Apple Silicon (`ports/desktop-cef`) over the shared `roletab_core` engine with full feature parity in both Casual and Developer modes.
+- Redesigned the browser Chrome-like tab strip with concave top flares, role badges, inline top-left Bookmark toggle tab, and vector iconography.
+- Unified Developer Toolbox with integrated `Konfigurasi Space` for **Dual-View**, **Mobile Sim** (device bezels, portrait/landscape, touch emulation, virtual keyboard, dark/light emulation, custom presets, and GPS spoofing), and **Web Diagnostics** (`4G`, `3G`, `Offline`, `Strict Offline`) with clean desktop restoration on exit.
+- Added automatic login credential capture with non-blocking Save Password prompt, native OS modal dialog windows, bookmark profile scoping (`Active Profile` / `All`) + HTML import/export fixes, and live Indonesian/English localization across all panels.
+- Added non-destructive `v1.1.x` (`com.browserin.browser`) -> `v2.0` profile, vault, history, bookmark, and session migration with automatic rollback backup preservation (`backups/v1-pre-cef`), plus unified `.exe`/`.zip`, `.deb`, and `.dmg` packaging and lifecycle verification.
+
 ## 1.1.0
 
 - Added Windows Web Diagnostics, per-tab network simulation presets (`4G`, `3G`, `Offline`, `Strict Offline`), and unified Developer Toolbox configuration for Dual-View and Mobile Sim.

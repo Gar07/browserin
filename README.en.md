@@ -2,30 +2,47 @@
 
 [Bahasa Indonesia](README.md) | [User guide](docs/USER_GUIDE.md) | [Platform support](docs/PLATFORMS.md) | [Architecture](docs/PROJECTS.en.md) | [Build and release](docs/RELEASE.md) | [Contributing](CONTRIBUTING.md)
 
-Browserin is a multi-role desktop browser for people who work with several accounts or test several roles in the same web app. Tabs for different roles can share a window while using separate browser profile data. Windows Developer mode provides Dual-View and Mobile Sim for inspecting desktop and mobile layouts.
+Browserin is a cross-platform multi-role desktop browser for signing into multiple accounts simultaneously and testing web apps across Windows, Linux, and macOS. Role tabs isolate cookies, site storage, history, and credentials, while **Ephemeral** tabs provide disposable temporary sessions. Both **Casual** and **Developer** modes share identical behavior across all three operating systems.
+
+![Multi-Profile Session Isolation](docs/media/browserin-multi-profile.png)
+
+## Highlights
+
+- **Multi-Role & Ephemeral Isolation:** Open `Admin`, `User`, and disposable `Eph` tabs side by side in one desktop window, with isolated login popups and 1-click **Workspaces**.
+- **Bookmarks & Everyday Tools (`Ctrl+Shift+B`):** Role-scoped left Bookmarks sidebar with HTML import/export, open-tab search (`Ctrl+Shift+A`), closed-tab recovery (`Ctrl+Shift+T`), smart tab sleep, audio controls, and live Indonesian/English UI switching.
+- **Developer Toolbox (`Konfigurasi Space`):** Unified **Dual-View** (Desktop + Mobile split with Sync Scroll/Input/Click & per-pane DevTools), **Mobile Sim** (device bezels, rotation, touch, virtual keyboard, dark/light, GPS spoofing), and **Web Diagnostics** (`4G`, `3G`, `Offline`, `Strict Offline`).
+- **Privacy, Downloads & Vault:** Offline Ad Blocker (+ EasyPrivacy Aggressive & pop-up shield), per-profile Proxy & DoH, HTTP + Torrent Download Manager, isolated local Media/PDF Viewer, non-blocking auto-capture password prompt, and App Lock.
+
+![Dual-View & Web Diagnostics](docs/media/browserin-toolbox.png)
 
 ## Get started
 
-1. Choose the stable Windows release or a cross-platform prerelease. Use the installer or portable ZIP on Windows, the Debian package on Ubuntu x64, or the disk image on Apple Silicon Macs. [Official stable release](https://github.com/insansimple/browserin/releases/latest) | [All official releases](https://github.com/insansimple/browserin/releases)
-2. Windows, Ubuntu, and macOS use their respective system browser runtimes. [Platform and feature support](docs/PLATFORMS.md)
-3. Create profiles for your roles, then open the same site in each profile. Use an Ephemeral tab for a temporary session.
-4. On Windows, enable Developer mode to access Dual-View, Mobile Sim, F12 DevTools, and Web Diagnostics. On Ubuntu and macOS, open the library menu for Web Inspector and per-tab viewport width presets. [Developer tools guide](docs/USER_GUIDE.md#developer-tools)
+1. Download the release package for your OS (Windows `.exe` installer / `.zip`, Ubuntu `.deb`, or macOS `.dmg` for Apple Silicon). [Official stable release](https://github.com/insansimple/browserin/releases/latest) | [All official releases](https://github.com/insansimple/browserin/releases)
+2. Upgrading from `v1.1.x` automatically performs a safe, non-destructive migration of existing profiles, bookmarks, history, preferences, and credentials while preserving backups for rollback.
+3. Create role profiles, open tabs side by side, or enable **Developer mode** in **Monitor & Settings -> Settings**. [Developer tools guide](docs/USER_GUIDE.md#developer-tools)
 
-Browserin also includes role-aware bookmarks, local history, workspaces, offline ad and tracker filters, tab sleep, local media viewing, downloads, and a Windows-protected password vault. See the [platform matrix](docs/PLATFORMS.md) for availability and [architecture notes](docs/ARCHITECTURE.md) for how data is stored.
+## Screenshots & media
 
-## Build and test
+- [Multi-profile & Profiles sidebar](docs/media/browserin-multi-profile.png)
+- [Bookmarks left sidebar](docs/media/browserin-bookmarks.png)
+- [Dual-View split mode](docs/media/browserin-dual-view.png)
+- [Developer Toolbox & Web Diagnostics](docs/media/browserin-toolbox.png)
+- [Mobile Sim](docs/media/browserin-mobile-sim.png)
+- [Interactive workflow demo (GIF)](docs/media/browserin-toolbox-demo.gif)
 
-Use Windows with Rust stable, the MSVC x64 build tools, the Windows SDK, and WebView2 Runtime.
+## Build and test (for contributors)
 
-```powershell
-cargo test --workspace --locked
-cargo run -p browserin --locked
+Requires Rust stable, `Cargo.lock`, and `CEF_PATH` pointing to the platform Chromium Embedded Framework distribution.
+
+```sh
+cargo test --manifest-path core/Cargo.toml --locked
+cargo test --manifest-path ports/desktop-cef/Cargo.toml --bin browserin-cef --locked
+cargo build --manifest-path ports/desktop-cef/Cargo.toml --release --bin browserin-cef --locked
+cargo run --manifest-path ports/desktop-cef/Cargo.toml --bin bundle-app --release -- -o dist
 ```
 
-See the [release guide](docs/RELEASE.md) for installer builds, package verification, and rollbacks. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+See the [release guide](docs/RELEASE.md) for cross-OS packaging and lifecycle verification, and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ## Project and community
-
-[Windows Toolbox screenshot](docs/media/browserin-toolbox.png) | [Toolbox demo](docs/media/browserin-toolbox-demo.gif)
 
 [Development roadmap](docs/ROADMAP.en.md) | [Contributors](https://github.com/insansimple/browserin/graphs/contributors) | [Star history](https://www.star-history.com/#insansimple/browserin&Date)

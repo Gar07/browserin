@@ -1,9 +1,9 @@
 # Security policy
 
-Laporkan kerentanan keamanan secara privat melalui kontak maintainer pada profil GitHub [insansimple](https://github.com/insansimple) atau GitHub Security Advisories di repositori resmi `insansimple/browserin`.
+Laporkan kerentanan keamanan secara privat melalui kontak maintainer pada profil GitHub [insansimple](https://github.com/insansimple) atau fitur GitHub Security Advisories di repositori resmi `insansimple/browserin`.
 
 Report security vulnerabilities privately through the maintainer contact on [insansimple](https://github.com/insansimple) or GitHub Security Advisories in the official `insansimple/browserin` repository.
 
-Include the Browserin version, operating system, runtime version, affected feature, and a description of the impact. Use a test profile and remove credentials, session files, private URLs, and personal information from attachments. Allow the maintainer time to investigate before disclosing details publicly.
+Please include the Browserin version, operating system, affected component, and clear reproduction steps or impact description. Use a disposable test profile and strip credentials, session caches, private URLs, and personal data from logs or attachments. Give the maintainer reasonable time to investigate and ship a fix before public disclosure.
 
-Start with the latest published release on a supported OS. Keep your operating system and browser runtime updated through their vendor. Browserin application updates and operating-system runtime security updates are separate.
+Always test against the latest published release on a supported OS (Windows 10/11 x64, Ubuntu 22.04/24.04 x64, or macOS 14+ Apple Silicon) and keep both your operating system and Browserin updated.
