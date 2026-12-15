@@ -185,10 +185,10 @@ pub fn hex_decode_32(raw: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 struct OsKeyringStore;
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 impl VaultKeyStore for OsKeyringStore {
     fn load(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
         #[cfg(target_os = "macos")]
@@ -284,14 +284,36 @@ impl VaultKeyStore for OsKeyringStore {
     }
 }
 
+#[cfg(all(not(windows), test))]
+#[derive(Default)]
+struct InMemoryKeyStore {
+    key: std::sync::Mutex<Option<Zeroizing<[u8; 32]>>>,
+}
+
+#[cfg(all(not(windows), test))]
+impl VaultKeyStore for InMemoryKeyStore {
+    fn load(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+        Ok(self.key.lock().unwrap().clone())
+    }
+
+    fn store(&self, key: &[u8; 32]) -> Result<(), String> {
+        *self.key.lock().unwrap() = Some(Zeroizing::new(*key));
+        Ok(())
+    }
+}
+
 pub fn build_password_vault_manager(vault_dir: PathBuf) -> PasswordVaultManager {
     #[cfg(windows)]
     {
         PasswordVaultManager::new(vault_dir)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(test)))]
     {
         PasswordVaultManager::with_key_store(vault_dir, OsKeyringStore)
+    }
+    #[cfg(all(not(windows), test))]
+    {
+        PasswordVaultManager::with_key_store(vault_dir, InMemoryKeyStore::default())
     }
 }
 

@@ -228,10 +228,12 @@ enum UiEvent {
         callback: Option<DownloadItemCallback>,
     },
     UpdateChecked(Result<UpdateCheckResult, String>),
+    #[cfg(windows)]
     UpdateDownloadProgress {
         downloaded: u64,
         total: Option<u64>,
     },
+    #[cfg(windows)]
     UpdateDownloadFinished(Result<PathBuf, String>),
     FileDialogPicked {
         purpose: FileDialogPurpose,
@@ -336,10 +338,12 @@ enum NativeMenuAction {
 enum BgEvent {
     AdblockBlocked,
     UpdateChecked(Result<UpdateCheckResult, String>),
+    #[cfg(windows)]
     UpdateDownloadProgress {
         downloaded: u64,
         total: Option<u64>,
     },
+    #[cfg(windows)]
     UpdateDownloadFinished(Result<PathBuf, String>),
 }
 
@@ -402,9 +406,11 @@ fn drain_all_ui_work() {
             let ui_ev = match bg {
                 BgEvent::AdblockBlocked => UiEvent::AdblockBlocked,
                 BgEvent::UpdateChecked(r) => UiEvent::UpdateChecked(r),
+                #[cfg(windows)]
                 BgEvent::UpdateDownloadProgress { downloaded, total } => {
                     UiEvent::UpdateDownloadProgress { downloaded, total }
                 }
+                #[cfg(windows)]
                 BgEvent::UpdateDownloadFinished(r) => UiEvent::UpdateDownloadFinished(r),
             };
             host.handle_event(ui_ev);
@@ -3110,10 +3116,12 @@ impl ShellHost {
                 }
                 self.push_snapshot();
             }
+            #[cfg(windows)]
             UiEvent::UpdateDownloadProgress { downloaded, total } => {
                 self.state.apply_update_download_progress(downloaded, total);
                 self.push_snapshot();
             }
+            #[cfg(windows)]
             UiEvent::UpdateDownloadFinished(outcome) => {
                 self.state.update_downloading = false;
                 self.state.update_progress = None;

@@ -55,7 +55,9 @@ use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, resolve_torrent_open_path,
     TorrentManager, TorrentState,
 };
-use roletab_core::updater::{compute_download_percent, UpdateCheckResult};
+#[cfg(any(windows, test))]
+use roletab_core::updater::compute_download_percent;
+use roletab_core::updater::UpdateCheckResult;
 use roletab_core::workspace::{
     create_workspace_preset, delete_workspace_preset, load_workspaces, WorkspacePreset,
     WorkspaceTabSpec,
@@ -2595,6 +2597,7 @@ impl ShellState {
         self.update_result = Some(res);
     }
 
+    #[cfg(any(windows, test))]
     pub fn apply_update_download_progress(&mut self, downloaded: u64, total: Option<u64>) {
         self.update_downloading = true;
         self.update_progress = compute_download_percent(downloaded, total);
@@ -3240,6 +3243,23 @@ mod tests {
         assert!(st.lock.lock());
         st.drop_vault_cache_when_locked();
         assert!(st.autofill_origin_for_tab(reg_tab.id).is_none());
+
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn apply_update_download_progress_formats_percentage_and_bytes() {
+        let root = temp_root();
+        let mut st = ShellState::load(root.clone()).unwrap();
+
+        st.apply_update_download_progress(50, Some(200));
+        assert!(st.update_downloading);
+        assert_eq!(st.update_progress, Some(25));
+        assert!(st.update_status_text.contains("25%"));
+
+        st.apply_update_download_progress(2048, None);
+        assert_eq!(st.update_progress, None);
+        assert!(st.update_status_text.contains("KB"));
 
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
