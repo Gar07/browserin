@@ -16,7 +16,7 @@ Di Windows, aktifkan Mode Developer untuk mengakses F12, Dual-View, Mobile Sim, 
 
 Di build pengembangan Linux dan macOS, pilih tab reguler lalu buka brankas dari **Pengaturan dan pustaka**. Masukkan alamat origin HTTPS atau alamat pengembangan lokal, nama pengguna, dan kata sandi. **Isi Sandi** tersedia di situs dengan origin yang cocok. Kirim formulir login sendiri setelah bidang terisi. Tab Ephemeral tidak dapat mengakses sandi tersimpan.
 
-macOS menggunakan Keychain. Ubuntu memerlukan `libsecret-tools` dan Secret Service seperti GNOME Keyring yang dapat diakses. Jika Browserin melaporkan penyimpanan aman atau kunci tidak tersedia, buka kunci penyimpanan OS lalu coba lagi. Cadangkan penyimpanan kredensial OS dan data Browserin sebelum memindahkannya ke akun atau perangkat lain.
+Browserin menyimpan kredensial brankas melalui penyimpanan kredensial terlindungi sistem operasi. Jika Browserin melaporkan penyimpanan aman atau kunci tidak tersedia, buka kunci penyimpanan kredensial OS lalu buka ulang brankas. Cadangkan penyimpanan kredensial OS dan data Browserin sebelum memindahkannya ke akun atau perangkat lain.
 
 ## Filter konten
 

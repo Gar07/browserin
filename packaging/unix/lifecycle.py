@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from smoke import stop
 
 
-APP_ID = "com.gar07.browserin.preview"
+APP_ID = "com.browserin.browser"
 MARKER = "browserin-lifecycle-fixture"
 
 
@@ -52,13 +52,13 @@ def run(*args):
 
 
 class InstalledBrowser:
-    def __init__(self, root, *, preview=True):
+    def __init__(self, root):
         self.root = root
-        self.name = "Browserin Preview" if preview else "Browserin"
-        self.package_name = "browserin-preview" if preview else "browserin"
-        self.app_id = APP_ID if preview else "com.browserin.browser"
-        self.registry_key = "Gar07BrowserinPreview" if preview else "Browserin"
-        self.program_id = "Gar07BrowserinPreviewHTML" if preview else "BrowserinHTML"
+        self.name = "Browserin"
+        self.package_name = "browserin"
+        self.app_id = APP_ID
+        self.registry_key = "Browserin"
+        self.program_id = "BrowserinHTML"
         if sys.platform == "linux":
             self.binary = Path("/usr/bin") / self.package_name
         elif sys.platform == "darwin":
@@ -164,13 +164,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--official", action="store_true", help="Test two official-channel packages")
+    parser.add_argument("--official", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     baseline = args.baseline.resolve(strict=True)
     candidate = args.candidate.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="browserin-lifecycle-", ignore_cleanup_errors=True) as temporary:
         root = Path(temporary).resolve()
-        browser = InstalledBrowser(root, preview=not args.official)
+        browser = InstalledBrowser(root)
         browser.assert_clear()
         env = environment(root, browser.app_id)
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:

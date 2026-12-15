@@ -15,9 +15,9 @@ The portable executable is at `target/release/browserin.exe`. Inno Setup puts it
 
 Record the raw EXE, portable ZIP, and installer sizes in bytes. The Windows packaging job fails above the raw EXE budget of 10,000,000 bytes. The preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
 
-For the Gar07 Windows preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select its install, registry, and app data identity. Push a `release/*` branch to build the release candidate for review. The Windows job builds one executable for the installer and portable packages, tests both installer languages, and writes Windows checksums. Check a manually downloaded package against the published manifest with `Get-FileHash -Algorithm SHA256`.
+Push a `v*` tag (for example `v1.1.0` or `v1.1.0-rc.1`) to build and prepare the multi-platform GitHub Draft Release. The Windows job builds one executable for the installer and portable packages, tests both installer languages, and writes release checksums. Check a manually downloaded package against the published manifest with `Get-FileHash -Algorithm SHA256`.
 
-The Windows app checks the release metadata for its own repository and opens the version's release page after validating the asset record and published checksum. Download and install from that page once you have verified the package.
+The Windows app checks the release metadata for its own repository, verifies the installer integrity, and opens or runs the downloaded package.
 
 ## Native Linux and macOS packages
 
@@ -30,13 +30,11 @@ BROWSERIN_BUILD_VERSION=1.1.0-rc.5 cargo build --release --locked -p browserin-w
 bash packaging/unix/package.sh 1.1.0-rc.5
 ```
 
-The native package script checks the binary's `--version` output against the requested package version. The installed Linux and macOS binaries report the same version in Settings.
-
-The fork workflow builds with `browserin-webkit/gar07-preview` and passes the `preview` channel to `package.sh`. It installs as `browserin-preview` on Linux or `Browserin Preview.app` on macOS and uses the separate `com.gar07.browserin.preview` data directory. The default build and package command select the official identity.
+The native package script checks the binary's `--version` output against the requested package version. The installed Linux and macOS binaries report the same version in Settings. It packages as `browserin` on Linux or `Browserin.app` on macOS using the `com.browserin.browser` data directory.
 
 The package job installs and removes the same Debian artifact on Ubuntu 24.04 and 22.04. On macOS it mounts the disk image and copies out the app. The installed apps run an HTTP fixture that verifies site JavaScript, downloading an attachment, and absence of the host bridge inside site WebViews. The separate WebKit workflow covers persistent and Ephemeral isolation, popup inheritance, and restart.
 
-In the Gar07 fork, run **WebKit isolation probe** with the two successful **Package Browserin** run IDs to test an upgrade and rollback. The hosted matrix includes Windows, Ubuntu 22.04 and 24.04, and macOS 15 and 26. Record separate results on each Windows desktop version claimed for the release.
+Run **WebKit isolation probe** with two successful **Release Browserin** run IDs to test an upgrade and rollback. The hosted matrix includes Windows, Ubuntu 22.04 and 24.04, and macOS 15 and 26. Record separate results on each Windows desktop version claimed for the release.
 
 For `v1.1.0`, qualify the macOS package on Apple Silicon running macOS 15 and 26. The package retains its macOS 14 deployment target. Direct qualification on macOS 14 is pending. In a Windows 10 VM, record the guest version and build from `winver`. The qualification target is Windows 10 22H2 x64, build 19045, with a current Evergreen WebView2 runtime. Record it separately from Windows 11 and the hosted Windows Server CI results.
 
@@ -50,10 +48,10 @@ The macOS app uses an ad-hoc signature. Public prerelease notes must identify th
 4. Benchmark five cold starts against the preceding release on the same machine and runtime. Use the median for time to usable omnibox and tab switching. Compare the application's total private working set with one tab and ten tabs, before and after tab sleep. Record package size and investigate changes above 10%.
 5. Collect all three platform artifacts from one successful packaging run. Verify their digests and notices, write a single SHA-256 manifest, and attach the five packages and manifest to a GitHub draft. Confirm the tag points at the same commit the workflow tested. Publish the candidate as a prerelease and retain the last good release.
 
-On a Windows desktop with Python 3.10+ and `psutil` installed, compare two extracted executables. Use `--preview` when both builds use the Gar07 identity.
+On a Windows desktop with Python 3.10+ and `psutil` installed, compare two extracted executables.
 
 ```powershell
-python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5 --preview
+python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5
 ```
 
 The benchmark alternates build order and uses a fresh data directory and the same loopback site for each run. It records startup until the enabled omnibox shows the restored address, first and warm tab switches until the displayed address changes, private resident memory for the browser and its process tree with two tabs, and the raw EXE size. The summary includes the OS build and the observed WebView2 runtime. Record one-tab, ten-tab, and post-sleep memory separately.

@@ -6,7 +6,7 @@ Gunakan Rust stable dan `Cargo.lock`. Di Windows siapkan Visual Studio Build Too
 
 Isi `BROWSERIN_BUILD_VERSION` dengan versi rilis saat build. Workflow Windows mencocokkan `ProductVersion` pada EXE dan memeriksa bahwa checksum executable yang terpasang sama dengan versi portabel. Di Linux dan macOS, `packaging/unix/package.sh` mencocokkan keluaran `--version` dengan versi yang diminta. Versi yang sama tampil di Pengaturan.
 
-Di fork Gar07, jalankan **WebKit isolation probe** dengan dua ID run **Package Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
+Jalankan **WebKit isolation probe** dengan dua ID run **Release Browserin** yang lulus untuk menguji upgrade dan rollback. Matriks runner mencakup Windows, Ubuntu 22.04 dan 24.04, serta macOS 15 dan 26. Catat hasil uji terpisah untuk setiap versi Windows desktop yang diklaim pada rilis.
 
 Untuk `v1.1.0`, kualifikasi paket macOS pada Apple Silicon mencakup macOS 15 dan 26. Paket masih dibangun dengan target minimum macOS 14. Pengujian langsung macOS 14 masih tertunda. Pada VM Windows 10, catat versi dan nomor build dari `winver`. Target kualifikasi ialah Windows 10 22H2 x64, build 19045, dengan WebView2 Evergreen yang mutakhir. Catat hasilnya terpisah dari Windows 11 dan runner CI Windows Server.
 
@@ -14,10 +14,10 @@ Untuk `v1.1.0`, kualifikasi paket macOS pada Apple Silicon mencakup macOS 15 dan
 2. Ukur startup, perpindahan tab, dan penggunaan memori pada mesin dan runtime yang sama sebanyak minimal lima kali. Bandingkan median dan selidiki regresi di atas 10%. Workflow menghentikan pembuatan paket jika EXE mentah melebihi 10.000.000 byte.
 3. Cocokkan tag, commit, artefak dan `SHA256SUMS.txt`. Gunakan `Get-FileHash -Algorithm SHA256`, `sha256sum`, atau `shasum -a 256` sesuai sistem. Tandai versi `-rc.N` sebagai prarilis di GitHub. Catat status tanda tangan penerbit dan hasil uji platform pada catatan rilis.
 
-Pada desktop Windows, jalankan benchmark berikut dengan Python 3.10 ke atas dan `psutil`. Gunakan `--preview` apabila kedua build memakai identitas Gar07.
+Pada desktop Windows, jalankan benchmark berikut dengan Python 3.10 ke atas dan `psutil`.
 
 ```powershell
-python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5 --preview
+python packaging/windows/benchmark.py .\baseline\Browserin-win-x64.exe .\candidate\Browserin-win-x64.exe --pairs 5
 ```
 
 Uji ini bergantian menjalankan kedua build dengan direktori data baru dan halaman lokal yang sama. Hasilnya mencakup waktu hingga omnibox siap, waktu pindah tab hingga alamat berubah, memori privat aplikasi dan proses turunannya dengan dua tab, serta ukuran EXE. Ringkasan mencatat build Windows dan runtime WebView2 yang benar-benar dipakai. Catat penggunaan memori dengan satu tab, sepuluh tab, dan setelah tab tidur secara terpisah.

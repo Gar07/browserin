@@ -3,21 +3,12 @@
   #define AppVersion "1.1.0"
 #endif
 
-#ifdef ForkPreview
-  #define BrowserinId "{{913BE552-A964-4630-9D13-949859DBB9C7}"
-  #define BrowserinName "Browserin Preview"
-  #define BrowserinKey "Gar07BrowserinPreview"
-  #define BrowserinClass "Gar07BrowserinPreviewHTML"
-  #define BrowserinMutex "Local\Gar07.Browserin.Preview.SingleInstance.Mutex"
-  #define BrowserinOwner "Gar07"
-#else
-  #define BrowserinId "{{7B6F19A4-83D2-4A9E-9A51-6D4C2F9E4A01}"
-  #define BrowserinName "Browserin"
-  #define BrowserinKey "Browserin"
-  #define BrowserinClass "BrowserinHTML"
-  #define BrowserinMutex "Local\Browserin.Native.SingleInstance.Mutex"
-  #define BrowserinOwner "insansimple"
-#endif
+#define BrowserinId "{{7B6F19A4-83D2-4A9E-9A51-6D4C2F9E4A01}"
+#define BrowserinName "Browserin"
+#define BrowserinKey "Browserin"
+#define BrowserinClass "BrowserinHTML"
+#define BrowserinMutex "Local\Browserin.Native.SingleInstance.Mutex"
+#define BrowserinOwner "insansimple"
 
 [Setup]
 AppId={#BrowserinId}

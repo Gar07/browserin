@@ -9,8 +9,8 @@ Browserin adalah browser desktop untuk memakai beberapa akun pada situs yang sam
 | Bagian | Tanggung jawab |
 |---|---|
 | `core/` (`roletab_core`) | Preferensi, profil, penyimpanan atomik, sesi, bookmark, riwayat, workspace, unduhan, dan kebijakan filter. Uji logika di sini sebelum menghubungkannya ke UI. |
-| `desktop/` | Jendela Win32, chrome Direct2D, pengendali WebView2, aksesibilitas, dan integrasi Windows. |
-| `ports/desktop/` | Jendela Tao, Wry dengan WebKitGTK atau WKWebView, UI tepercaya terpisah, serta adaptor penyimpanan dan unduhan. |
+| `desktop/` | Shell desktop Windows, pengelola tampilan web, aksesibilitas, dan integrasi Windows. |
+| `ports/desktop/` | Shell desktop lintas platform untuk Linux dan macOS beserta adaptor penyimpanan dan unduhan. |
 | `ports/webkit-isolation/` | Uji dua profil persisten, dua tab Ephemeral, restart, dan pewarisan sesi pada popup. |
 | `packaging/` | Installer, arsip portabel, `.deb`, `.dmg`, dan fixture uji aplikasi terpasang. |
 
@@ -20,8 +20,8 @@ Halaman situs adalah input tak tepercaya. UI Browserin memiliki hak untuk membua
 
 ## Alur kontribusi
 
-1. Mulai dari `main` fork yang telah dibandingkan dengan upstream. Buat branch `release/browserin-*` untuk satu perubahan yang dapat ditinjau.
+1. Mulai dari branch `main` terbaru dan buat branch topik untuk satu perubahan yang dapat ditinjau.
 2. Uji perilaku dengan `Cargo.lock`, fixture lokal, dan paket bila menyentuh distribusi. Catat OS dan versi runtime aktual.
-3. Push ke fork dan tinjau CI pada SHA akhir. Buka draft PR upstream setelah hasil di fork tersedia. Gunakan hasil CI upstream sebelum merge dan rilis.
+3. Jalankan CI sebelum merge dan rilis.
 
-[Aturan proyek](AGENTS.md) | [Kontribusi](CONTRIBUTING.md) | [Build dan rilis](docs/id/RILIS.md)
+[Kontribusi](CONTRIBUTING.md) | [Build dan rilis](docs/id/RILIS.md)

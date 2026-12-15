@@ -3,21 +3,10 @@ set -euo pipefail
 
 version=${1:?Pass the Browserin release version}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-case "${2:-official}" in
-  official)
-    package=browserin
-    app_name=Browserin
-    bundle_id=com.browserin.browser
-    website=https://github.com/insansimple/browserin
-    ;;
-  preview)
-    package=browserin-preview
-    app_name='Browserin Preview'
-    bundle_id=com.gar07.browserin.preview
-    website=https://github.com/Gar07/browserin
-    ;;
-  *) printf 'Unknown package channel: %s\n' "$2" >&2; exit 1 ;;
-esac
+package=browserin
+app_name=Browserin
+bundle_id=com.browserin.browser
+website=https://github.com/insansimple/browserin
 binary=target/release/browserin-webkit
 test -x "$binary"
 actual_version=$("$binary" --version)

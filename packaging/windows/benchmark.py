@@ -188,7 +188,6 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
-    parser.add_argument("--preview", action="store_true", help="Use the Gar07 preview identity for both builds")
     parser.add_argument(
         "--open-urls", action="store_true",
         help="Open both tabs through the executable, including in releases before session restore",
@@ -199,7 +198,7 @@ def main():
     if find_window():
         parser.error("close other Browserin windows before benchmarking")
     builds = {label: getattr(args, label).resolve(strict=True) for label in ("baseline", "candidate")}
-    app_id = "com.gar07.browserin.preview" if args.preview else "com.browserin.browser"
+    app_id = "com.browserin.browser"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_port}"

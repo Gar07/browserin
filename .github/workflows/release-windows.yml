@@ -1,8 +1,9 @@
-name: Package Browserin
+name: Release Browserin (Windows, Linux & macOS)
 
 on:
   push:
-    branches: [main, 'release/**']
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       candidate:
@@ -15,7 +16,6 @@ permissions:
 
 jobs:
   package:
-    if: github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -28,23 +28,20 @@ jobs:
           $manifest = Get-Content -LiteralPath 'desktop/Cargo.toml'
           $versionLine = $manifest | Select-String '^version\s*=\s*"([^"]+)"$' | Select-Object -First 1
           $baseVersion = $versionLine.Matches[0].Groups[1].Value
-          $version = $baseVersion
-          if ($env:BROWSERIN_CANDIDATE) {
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME.StartsWith('v')) {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          } elseif ($env:BROWSERIN_CANDIDATE) {
             if ($env:BROWSERIN_CANDIDATE -cnotmatch '^[1-9][0-9]*$') { throw 'Candidate must be a positive number' }
             $version = "$baseVersion-rc.$env:BROWSERIN_CANDIDATE"
-          } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $version = "$baseVersion-rc.1"
+          } else {
+            $version = $baseVersion
           }
           $env:BROWSERIN_BUILD_VERSION = $version
-          $features = @()
-          if ($env:GITHUB_REPOSITORY -eq 'Gar07/browserin') {
-            $features = @('--features', 'browserin/gar07-preview')
-          }
-          cargo +stable test --workspace --locked @features
+          cargo +stable test --workspace --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable test -p browserin --locked @features webview_host::runtime_tests::samples_real_navigation_and_bounds_network_simulation_to_one_webview -- --ignored --exact
+          cargo +stable test -p browserin --locked webview_host::runtime_tests::samples_real_navigation_and_bounds_network_simulation_to_one_webview -- --ignored --exact
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --release -p browserin --locked @features
+          cargo +stable build --release -p browserin --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "BROWSERIN_BUILD_VERSION=$version" >> $env:GITHUB_ENV
 
@@ -52,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item -LiteralPath target/release/browserin.exe -Destination dist/Browserin-win-x64.exe
+          Copy-Item -LiteralPath target/release/browserin.exe -Destination dist/Browserin-win-x64.exe -Force
           $actual = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).VersionInfo.ProductVersion
           if ($actual -cne $env:BROWSERIN_BUILD_VERSION) {
             throw "Windows executable reports '$actual'. Expected '$env:BROWSERIN_BUILD_VERSION'."
@@ -68,9 +65,7 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $installerArgs = @("/DAppVersion=$env:BROWSERIN_BUILD_VERSION")
-          if ($env:GITHUB_REPOSITORY -eq 'Gar07/browserin') { $installerArgs += '/DForkPreview=1' }
-          & $iscc @installerArgs packaging/windows/browserin.iss
+          & $iscc "/DAppVersion=$env:BROWSERIN_BUILD_VERSION" packaging/windows/browserin.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -LiteralPath dist -File | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
@@ -106,7 +101,6 @@ jobs:
           if-no-files-found: error
 
   webkit:
-    if: github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin'
     strategy:
       fail-fast: false
       matrix:
@@ -132,20 +126,16 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' ports/desktop/Cargo.toml)
           test "$version" = "$(sed -n 's/^version = "\([^"]*\)"$/\1/p' desktop/Cargo.toml)"
-          if [ -n "$CANDIDATE" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          elif [ -n "$CANDIDATE" ]; then
             [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]
             version="$version-rc.$CANDIDATE"
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            version="$version-rc.1"
           fi
           export BROWSERIN_BUILD_VERSION="$version"
-          features=()
-          if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
-            features=(--features browserin-webkit/gar07-preview)
-          fi
-          cargo +stable test --locked -p browserin-webkit -p roletab_core "${features[@]}"
-          cargo +stable clippy --locked -p browserin-webkit --all-targets "${features[@]}"
-          cargo +stable build --release --locked -p browserin-webkit "${features[@]}"
+          cargo +stable test --locked -p browserin-webkit -p roletab_core
+          cargo +stable clippy --locked -p browserin-webkit --all-targets
+          cargo +stable build --release --locked -p browserin-webkit
           printf 'BROWSERIN_BUILD_VERSION=%s\n' "$BROWSERIN_BUILD_VERSION" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         name: Test the Linux vault in a disposable Secret Service session
@@ -171,31 +161,23 @@ jobs:
           security default-keychain -d user -s "$keychain"
           cargo +stable test --locked -p browserin-webkit browser::vault::tests::persists_credentials_for_one_profile_in_the_os_vault -- --ignored --exact
       - name: Package the native browser
-        run: |
-          if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
-            channel=preview
-            printf '%s\n' 'BROWSERIN_PACKAGE=browserin-preview' 'BROWSERIN_APP=Browserin Preview' 'BROWSERIN_BUNDLE_ID=com.gar07.browserin.preview' >> "$GITHUB_ENV"
-          else
-            channel=official
-            printf '%s\n' 'BROWSERIN_PACKAGE=browserin' 'BROWSERIN_APP=Browserin' 'BROWSERIN_BUNDLE_ID=com.browserin.browser' >> "$GITHUB_ENV"
-          fi
-          bash packaging/unix/package.sh "$BROWSERIN_BUILD_VERSION" "$channel"
+        run: bash packaging/unix/package.sh "$BROWSERIN_BUILD_VERSION"
       - if: runner.os == 'Linux'
         name: Route fixture hosts to loopback
         run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
       - if: runner.os == 'Linux'
         name: Install, launch, and remove the Debian package
         run: |
-          test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$BROWSERIN_PACKAGE"
+          test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "browserin"
           sudo apt-get install -y ./dist/Browserin-linux-x64.deb
-          test -f "/usr/share/applications/$BROWSERIN_PACKAGE.desktop"
-          test "$("/usr/bin/$BROWSERIN_PACKAGE" --version)" = "$BROWSERIN_BUILD_VERSION"
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE"
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --dual-view
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$BROWSERIN_PACKAGE" --workspaces
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/$BROWSERIN_PACKAGE"
-          sudo dpkg -r "$BROWSERIN_PACKAGE"
-          test ! -x "/usr/bin/$BROWSERIN_PACKAGE"
+          test -f "/usr/share/applications/browserin.desktop"
+          test "$("/usr/bin/browserin" --version)" = "$BROWSERIN_BUILD_VERSION"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/browserin"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/browserin" --dual-view
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/browserin" --workspaces
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/browserin"
+          sudo dpkg -r browserin
+          test ! -x "/usr/bin/browserin"
       - if: runner.os == 'macOS'
         name: Mount, install, and launch the macOS app
         run: |
@@ -203,9 +185,9 @@ jobs:
           install_dir=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/Browserin-macos-arm64.dmg
           trap 'hdiutil detach "$mount"' EXIT
-          app="$install_dir/$BROWSERIN_APP.app"
-          ditto "$mount/$BROWSERIN_APP.app" "$app"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$BROWSERIN_BUNDLE_ID"
+          app="$install_dir/Browserin.app"
+          ditto "$mount/Browserin.app" "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "com.browserin.browser"
           codesign --verify --strict "$app"
           test "$("$app/Contents/MacOS/Browserin" --version)" = "$BROWSERIN_BUILD_VERSION"
           python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
@@ -229,18 +211,46 @@ jobs:
         run: printf '\n127.0.0.1 page.browserin.test loopback.popmyads.net loopback.popmyads.net.not-browserin.test\n' | sudo tee -a /etc/hosts
       - name: Install, launch, and remove the Ubuntu 24.04 build on Ubuntu 22.04
         run: |
-          expected=browserin
-          export BROWSERIN_BUNDLE_ID=com.browserin.browser
-          if [ "$GITHUB_REPOSITORY" = Gar07/browserin ]; then
-            expected=browserin-preview
-            export BROWSERIN_BUNDLE_ID=com.gar07.browserin.preview
-          fi
-          test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "$expected"
+          test "$(dpkg-deb -f dist/Browserin-linux-x64.deb Package)" = "browserin"
           sudo apt-get update
           sudo apt-get install -y xvfb xauth xdotool ./dist/Browserin-linux-x64.deb
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected"
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --dual-view
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/$expected" --workspaces
-          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/$expected"
-          sudo dpkg -r "$expected"
-          test ! -x "/usr/bin/$expected"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/browserin"
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/browserin" --dual-view
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/smoke.py "/usr/bin/browserin" --workspaces
+          WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/check_content_filter.py "/usr/bin/browserin"
+          sudo dpkg -r browserin
+          test ! -x "/usr/bin/browserin"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, webkit, ubuntu-22-package]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-win-x64-artifacts
+          path: release-dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-linux-x64.deb
+          path: release-dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: Browserin-macos-arm64.dmg
+          path: release-dist
+      - name: Create GitHub Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-rc.') }}
+          files: |
+            release-dist/Browserin-win-x64-setup.exe
+            release-dist/Browserin-win-x64.exe
+            release-dist/Browserin-win-x64.zip
+            release-dist/Browserin-linux-x64.deb
+            release-dist/Browserin-macos-arm64.dmg
+            release-dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

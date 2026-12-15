@@ -4,9 +4,6 @@ version = "1.1.0"
 edition = "2021"
 license = "MIT"
 
-[features]
-gar07-preview = []
-
 [dependencies]
 roletab_core = { path = "../core" }
 serde_json = "1.0.157"

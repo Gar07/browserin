@@ -266,12 +266,8 @@ struct Browser {
     _instance: File,
 }
 
-const APP_NAME: &str = if cfg!(feature = "gar07-preview") { "Browserin Preview" } else { "Browserin" };
-const DATA_ID: &str = if cfg!(feature = "gar07-preview") {
-    "com.gar07.browserin.preview"
-} else {
-    "com.browserin.browser"
-};
+const APP_NAME: &str = "Browserin";
+const DATA_ID: &str = "com.browserin.browser";
 
 pub fn run() -> Result<(), Box<dyn Error>> {
     platform::check_runtime()?;

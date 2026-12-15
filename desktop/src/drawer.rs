@@ -224,7 +224,7 @@ pub enum DrawerAction {
     DevSplitToggleMobileUa,
     DevOpenDevTools,
     CheckUpdate,
-    OpenUpdateRelease,
+    InstallUpdate,
 }
 
 #[derive(Clone)]
@@ -279,6 +279,7 @@ pub struct DrawerSnapshot {
     pub default_browser_notice: Option<String>,
     pub update_result: Option<UpdateCheckResult>,
     pub update_status: String,
+    pub update_percent: Option<u8>,
     pub webview2_version: String,
     pub dev_query: String,
     pub dev_dual_view_active: bool,
@@ -2732,7 +2733,8 @@ pub fn paint_drawer(
                     unscroll_h += mem_card.h + 10.0;
 
                     // Updater & Version card
-                    let up_card_h = 114.0;
+                    let has_prog = data.update_percent.is_some();
+                    let up_card_h = if has_prog { 126.0 } else { 114.0 };
                     let up_card = LogicalRect::new(x, y, card_w, up_card_h);
                     if up_card.y + up_card.h >= scroll_top && up_card.y <= clip_bottom {
                         fill_rounded(rt, up_card, 8.0, pal.surface_bg);
@@ -2753,7 +2755,14 @@ pub fn paint_drawer(
                             pal.text_muted,
                             TextAlign::Left,
                         );
-                        let status_y = up_card.y + 49.0;
+                        let mut status_y = up_card.y + 49.0;
+                        if let Some(pct) = data.update_percent {
+                            let bar_bg = LogicalRect::new(up_card.x + 12.0, up_card.y + 50.0, card_w - 24.0, 6.0);
+                            fill_rounded(rt, bar_bg, 3.0, pal.omnibox_bg);
+                            let fill_w = (bar_bg.w * (pct as f32 / 100.0)).max(4.0);
+                            fill_rounded(rt, LogicalRect::new(bar_bg.x, bar_bg.y, fill_w, 6.0), 3.0, pal.accent);
+                            status_y += 12.0;
+                        }
                         draw_text(
                             rt,
                             &f.ui_11,
@@ -2766,10 +2775,10 @@ pub fn paint_drawer(
                         let show_install = data
                             .update_result
                             .as_ref()
-                            .is_some_and(|u| u.available && u.release_url.is_some());
+                            .is_some_and(|u| u.available && u.download_url.is_some());
                         let chk_tw = measure_text_width(&f.dwrite, &f.ui_11, "Cek Pembaruan");
                         let ins_tw = if show_install {
-                            measure_text_width(&f.dwrite, &f.ui_11, "Buka Rilis")
+                            measure_text_width(&f.dwrite, &f.ui_11, "Pasang Update")
                         } else {
                             0.0
                         };
@@ -2784,8 +2793,8 @@ pub fn paint_drawer(
                         push_clipped_hit(&mut hits, chk_r, DrawerAction::CheckUpdate, scroll_top, clip_bottom);
 
                         if let Some(ins_r) = ins_r_opt {
-                            draw_anchor_link(rt, f, pal, ins_r, "Buka Rilis", false, body_hover, TextAlign::Left);
-                            push_clipped_hit(&mut hits, ins_r, DrawerAction::OpenUpdateRelease, scroll_top, clip_bottom);
+                            draw_anchor_link(rt, f, pal, ins_r, "Pasang Update", false, body_hover, TextAlign::Left);
+                            push_clipped_hit(&mut hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
                         }
                     }
                     y += up_card.h + 10.0;

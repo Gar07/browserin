@@ -264,12 +264,11 @@ def main():
             roaming = Path(data) / "roaming"
             download = Path(data) / "Downloads"
             download.mkdir()
-            for app_id in ("com.browserin.browser", "com.gar07.browserin.preview"):
-                settings = roaming / app_id
-                settings.mkdir(parents=True)
-                (settings / "preferences.json").write_text(
-                    json.dumps({"theme": "system", "downloadsDir": str(download)}), encoding="utf-8",
-                )
+            settings = roaming / "com.browserin.browser"
+            settings.mkdir(parents=True)
+            (settings / "preferences.json").write_text(
+                json.dumps({"theme": "system", "downloadsDir": str(download)}), encoding="utf-8",
+            )
             environment.update(APPDATA=str(roaming), LOCALAPPDATA=str(Path(data) / "local"))
         else:
             home = Path(data) / "home"
@@ -294,8 +293,7 @@ def main():
                 if dual_view:
                     check_dual_view(app)
                 elif workspaces:
-                    app_id = "com.gar07.browserin.preview" if Path(binary).name.endswith("-preview") else "com.browserin.browser"
-                    check_workspaces(app, Path(data) / app_id / "workspaces.json", site)
+                    check_workspaces(app, Path(data) / "com.browserin.browser" / "workspaces.json", site)
                 else:
                     deadline = time.monotonic() + 30
                     pattern = "*/browserin-smoke.txt" if sys.platform == "darwin" else "browserin-smoke.txt"

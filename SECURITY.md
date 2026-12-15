@@ -1,9 +1,9 @@
 # Security policy
 
-Laporkan kerentanan build Gar07 melalui pelaporan privat GitHub di fork. Untuk build resmi, gunakan kontak privat yang dicantumkan pada profil maintainer upstream. Pengaktifan pelaporan privat di upstream memerlukan akses maintainer. [Fork](https://github.com/Gar07/browserin/security) | [Maintainer upstream](https://github.com/insansimple)
+Laporkan kerentanan keamanan secara privat melalui kontak maintainer pada profil GitHub [insansimple](https://github.com/insansimple) atau GitHub Security Advisories di repositori resmi `insansimple/browserin`.
 
-Report issues specific to Gar07 builds using the fork's private vulnerability reporting. For official builds, use a private contact provided on the upstream maintainer's profile. Enabling private reporting upstream requires maintainer access.
+Report security vulnerabilities privately through the maintainer contact on [insansimple](https://github.com/insansimple) or GitHub Security Advisories in the official `insansimple/browserin` repository.
 
-Include the Browserin version, operating system, WebView runtime version, affected feature, and a description of the impact. Use a test profile and remove credentials, session files, private URLs, and personal information from attachments. Allow the maintainer time to investigate before disclosing details publicly.
+Include the Browserin version, operating system, runtime version, affected feature, and a description of the impact. Use a test profile and remove credentials, session files, private URLs, and personal information from attachments. Allow the maintainer time to investigate before disclosing details publicly.
 
-Start with the latest published release on a supported OS. Keep WebView2 or the platform WebKit runtime updated through its vendor. Browserin application updates and operating-system WebView security updates are separate.
+Start with the latest published release on a supported OS. Keep your operating system and browser runtime updated through their vendor. Browserin application updates and operating-system runtime security updates are separate.

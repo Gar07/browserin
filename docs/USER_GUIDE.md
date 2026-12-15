@@ -46,7 +46,7 @@ In the rc.5 preview for Linux and macOS, open the address bar shield to see filt
 
 In Linux and macOS development builds, select a regular tab and open the vault in **Settings and library**. Enter an HTTPS origin or a local development address, then save the account. **Fill Password** is available on a matching site and leaves form submission to you. Ephemeral tabs lack access to saved passwords.
 
-macOS uses Keychain. Ubuntu requires `libsecret-tools` and an available Secret Service such as GNOME Keyring. If Browserin reports that secure storage or the vault key is unavailable, unlock the OS store and reopen the vault. Back up the OS credential store as well as the Browserin data before moving either to another account or computer.
+Browserin stores vault credentials using the operating system's secure credential storage. If Browserin reports that secure storage or the vault key is unavailable, unlock the OS credential store and reopen the vault. Back up both your OS credential store and Browserin data before moving to another account or computer.
 
 ## Backup and recovery
 

@@ -54,10 +54,8 @@ jobs:
       - if: runner.os == 'macOS'
         run: python3 network_scope.py target/debug/content_filter
 
-  preview-lifecycle:
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.preview_candidate_run != '' &&
-      (github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin')
+  package-lifecycle:
+    if: github.event_name == 'workflow_dispatch' && inputs.preview_candidate_run != ''
     permissions:
       actions: read
       contents: read
@@ -94,7 +92,7 @@ jobs:
             dir=${entry%%:*}
             run_id=${entry#*:}
             result=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion,workflowName --jq '[.workflowName,.conclusion] | join("|")')
-            test "$result" = 'Package Browserin|success'
+            test "$result" = 'Release Browserin (Windows, Linux & macOS)|success'
             gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha
             gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D "$dir"
             if [ "$RUNNER_OS" = Windows ]; then
@@ -110,10 +108,7 @@ jobs:
       - name: Verify package lifecycle in the repository's channel
         shell: bash
         run: |
-          args=("baseline/$PACKAGE" "candidate/$PACKAGE")
-          if [ "$GITHUB_REPOSITORY" = insansimple/browserin ]; then
-            args+=(--official)
-          fi
+          args=("baseline/$PACKAGE" "candidate/$PACKAGE" --official)
           if [ "$RUNNER_OS" = Linux ]; then
             WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a python3 packaging/unix/lifecycle.py "${args[@]}"
           else

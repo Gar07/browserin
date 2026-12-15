@@ -51,14 +51,9 @@ use crate::d2d::D2dFactorySet;
 use crate::webview_host::check_webview2_runtime;
 
 pub const BUILD_VERSION: &str = env!("BROWSERIN_BUILD_VERSION");
-pub const FORK_PREVIEW: bool = cfg!(feature = "gar07-preview");
-pub const RELEASE_REPO: &str = if FORK_PREVIEW { "Gar07/browserin" } else { "insansimple/browserin" };
-pub const APP_NAME: &str = if FORK_PREVIEW { "Browserin Preview" } else { "Browserin" };
-const PIPE_NAME: &str = if FORK_PREVIEW {
-    r"\\.\pipe\Gar07.Browserin.Preview.SingleInstance.v1"
-} else {
-    r"\\.\pipe\Browserin.Native.SingleInstance.v2"
-};
+pub const RELEASE_REPO: &str = "insansimple/browserin";
+pub const APP_NAME: &str = "Browserin";
+const PIPE_NAME: &str = r"\\.\pipe\Browserin.Native.SingleInstance.v2";
 const WM_EXTERNAL_LAUNCH: u32 = WM_APP + 74;
 
 fn os_default_downloads_dir(fallback_local: &std::path::Path) -> PathBuf {
@@ -95,11 +90,7 @@ fn app_dirs() -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let app_root = |root: &std::path::Path| {
-        if FORK_PREVIEW {
-            root.join("com.gar07.browserin.preview")
-        } else {
-            resolve_migrated_app_dir(root, "com.roletab.browser", "com.browserin.browser")
-        }
+        resolve_migrated_app_dir(root, "com.roletab.browser", "com.browserin.browser")
     };
     let local = app_root(&local_root);
     let roaming = app_root(&roaming_root);
@@ -176,11 +167,7 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
-    let mutex_name = if FORK_PREVIEW {
-        w!("Local\\Gar07.Browserin.Preview.SingleInstance.Mutex")
-    } else {
-        w!("Local\\Browserin.Native.SingleInstance.Mutex")
-    };
+    let mutex_name = w!("Local\\Browserin.Native.SingleInstance.Mutex");
     let _mutex = unsafe { CreateMutexW(None, true, mutex_name) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         try_forward_to_running_instance(&args);

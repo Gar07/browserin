@@ -111,7 +111,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ## Mulai cepat
 
-1. Pilih rilis stabil untuk Windows atau prarilis lintas OS. Di Windows x64, gunakan installer per pengguna atau ZIP portable. Di Ubuntu x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis stabil resmi](https://github.com/insansimple/browserin/releases/latest) | [Semua rilis resmi](https://github.com/insansimple/browserin/releases) | [Prarilis Gar07](https://github.com/Gar07/browserin/releases)
+1. Pilih rilis stabil untuk Windows atau prarilis lintas OS. Di Windows x64, gunakan installer per pengguna atau ZIP portable. Di Ubuntu x64, gunakan paket `.deb`. Di Mac Apple Silicon, buka `.dmg` dan salin Browserin ke Applications. [Rilis stabil resmi](https://github.com/insansimple/browserin/releases/latest) | [Semua rilis resmi](https://github.com/insansimple/browserin/releases)
 2. Jalankan **Browserin**, buat profil peran pertama Anda (misal `Admin` dan `User`), lalu buka tab berdampingan tanpa bentrok login.
 3. Aktifkan **Mode Developer** di Windows untuk membuka Developer Toolbox dan DevTools. Di Linux dan macOS, buka menu pustaka untuk Web Inspector dan pilihan lebar viewport per tab. [Matriks fitur](docs/PLATFORMS.md)
 
@@ -148,7 +148,7 @@ Lihat pembagian tanggung jawab komponen, pemisahan data profil, dan alur fork ke
 
 ## Keamanan dan privasi
 
-- **Data tersimpan lokal:** Build resmi Windows memakai `%LOCALAPPDATA%\com.browserin.browser` dan `%APPDATA%\com.browserin.browser` untuk data aplikasi dan profil. Build fork memakai direktori tersendiri. [Arsitektur penyimpanan](docs/ARCHITECTURE.md)
+- **Data tersimpan lokal:** Build resmi Windows memakai `%LOCALAPPDATA%\com.browserin.browser` dan `%APPDATA%\com.browserin.browser` untuk data aplikasi dan profil. [Arsitektur penyimpanan](docs/ARCHITECTURE.md)
 - **Penyimpanan Sandi Terproteksi:** *Browser Lock* dan *Password Vault* per profil diamankan dan terenkripsi secara lokal.
 - **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan jembatan pesan tervalidasi tanpa mengekspos API sistem host secara bebas.
 
@@ -186,4 +186,4 @@ iscc "/DAppVersion=1.1.0" packaging/windows/browserin.iss
 
 ## Komunitas
 
-[Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date) | [Audit repositori](docs/REPOSITORY_AUDIT.md)
+[Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date)

@@ -14,10 +14,10 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use crate::{APP_NAME, FORK_PREVIEW};
+use crate::APP_NAME;
 
-const PROG_ID: &str = if FORK_PREVIEW { "Gar07BrowserinPreviewHTML" } else { "BrowserinHTML" };
-const APP_KEY: &str = if FORK_PREVIEW { "Gar07BrowserinPreview" } else { "Browserin" };
+const PROG_ID: &str = "BrowserinHTML";
+const APP_KEY: &str = "Browserin";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DefaultBrowserStatus {

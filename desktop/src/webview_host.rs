@@ -334,6 +334,12 @@ pub enum AppEvent {
         result: Result<Vec<u8>, String>,
     },
     UpdateChecked(roletab_core::updater::UpdateCheckResult),
+    UpdateDownloadProgress {
+        bytes: u64,
+        total: Option<u64>,
+        percent: Option<u8>,
+    },
+    UpdateReadyToInstall(PathBuf),
     UpdateError(String),
     ScrollSynced {
         tab_id: String,

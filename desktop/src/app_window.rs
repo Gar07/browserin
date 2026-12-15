@@ -145,7 +145,9 @@ use crate::drawer::{
 use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
 use crate::theme::{contrast_fg, d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
-use crate::updater_win::check_github_release_async;
+use crate::updater_win::{
+    check_github_release_async, download_update_async, launch_downloaded_update,
+};
 use crate::webview_host::{
     attach_webview_download_op, create_tab_webview, mobile_ctrl_key, post_event,
     read_process_memory_mb, spawn_fetch_torrent_with_cookies, split_ctrl_key, AppEvent,
@@ -1135,6 +1137,7 @@ pub struct BrowserWindow {
     pending_web_timing: Option<uuid::Uuid>,
     update_result: Option<UpdateCheckResult>,
     update_status: String,
+    update_percent: Option<u8>,
     monitor_dns_profile_id: Option<String>,
     revealed_password_id: Option<String>,
     pending_dns_profiles: HashSet<String>,
@@ -1446,6 +1449,7 @@ pub fn create_browser_window(
         pending_web_timing: None,
         update_result: None,
         update_status: "Siap memeriksa rilis terbaru".into(),
+        update_percent: None,
         monitor_dns_profile_id: None,
         revealed_password_id: None,
         pending_dns_profiles: HashSet::new(),
@@ -3374,6 +3378,7 @@ impl BrowserWindow {
             default_browser_notice: self.default_browser_notice.clone(),
             update_result: self.update_result.clone(),
             update_status: self.update_status.clone(),
+            update_percent: self.update_percent,
             webview2_version: self.webview2_version.clone(),
             dev_query: self.dev_query.clone(),
             dev_dual_view_active: self.active_tab().is_some_and(|t| t.split.enabled),
@@ -4020,7 +4025,10 @@ impl BrowserWindow {
             fill_rounded(&rt, ur, 8.0, pal.surface_bg);
             draw_rounded(&rt, ur, 8.0, 1.0, pal.ok);
             draw_icon(f, &rt, IconKind::Update, LogicalRect::new(ur.x + 6.0, ur.y, 14.0, 24.0), 12.0, pal.ok);
-            let u_txt = format!("v{}", up.latest_version.as_deref().unwrap_or(""));
+            let u_txt = self
+                .update_percent
+                .map(|p| format!("{p}%"))
+                .unwrap_or_else(|| format!("v{}", up.latest_version.as_deref().unwrap_or("")));
             draw_text(&rt, &f.ui_11, &u_txt, LogicalRect::new(ur.x + 22.0, ur.y, ur.w - 26.0, 24.0), pal.ok, TextAlign::Left);
             hits.push(HitZone { rect: ur, action: HitAction::UpdatePill, in_caption_bar: false });
             tooltips.push(TooltipZone {
@@ -6798,13 +6806,23 @@ impl BrowserWindow {
             }
             DrawerAction::CheckUpdate => {
                 self.update_status = "Memeriksa pembaruan...".into();
+                self.update_percent = None;
                 check_github_release_async(self.hwnd, self.tx.clone());
                 self.sync_drawer(false);
             }
-            DrawerAction::OpenUpdateRelease => {
-                if let Some(url) = self.update_result.as_ref().and_then(|r| r.release_url.as_deref()) {
-                    let target = HSTRING::from(url);
-                    unsafe { let _ = ShellExecuteW(Some(self.hwnd), w!("open"), &target, None, None, SW_SHOWNORMAL); }
+            DrawerAction::InstallUpdate => {
+                if let Some(up) = &self.update_result {
+                    if let Some(url) = &up.download_url {
+                        let name = up
+                            .asset_name
+                            .clone()
+                            .unwrap_or_else(|| "Browserin-update.zip".into());
+                        let sha = up.asset_sha256.clone();
+                        self.update_status = "Mengunduh pembaruan...".into();
+                        self.update_percent = Some(0);
+                        download_update_async(url.clone(), name, sha, self.hwnd, self.tx.clone());
+                        self.sync_drawer(false);
+                    }
                 }
             }
         }
@@ -8056,7 +8074,7 @@ impl BrowserWindow {
                     self.update_status = if let Some(err) = &res.error {
                         format!("Gagal cek: {err}")
                     } else if res.available {
-                        format!("Tersedia v{} · lihat SHA-256 pada rilis", res.latest_version.as_deref().unwrap_or(""))
+                        format!("Tersedia v{}", res.latest_version.as_deref().unwrap_or(""))
                     } else {
                         format!("Sudah versi terbaru ({})", res.current_version)
                     };
@@ -8064,8 +8082,24 @@ impl BrowserWindow {
                     self.layout_children();
                     self.repaint();
                 }
+                AppEvent::UpdateDownloadProgress { percent, bytes, total } => {
+                    let _ = total;
+                    self.update_percent = percent;
+                    self.update_status = percent
+                        .map(|p| format!("Mengunduh... {p}%"))
+                        .unwrap_or_else(|| format!("Mengunduh {} KB", bytes / 1024));
+                    self.sync_drawer(false);
+                    self.repaint();
+                }
+                AppEvent::UpdateReadyToInstall(path) => {
+                    self.update_percent = Some(100);
+                    self.update_status = "Menjalankan paket pembaruan...".into();
+                    self.sync_drawer(false);
+                    self.repaint();
+                    launch_downloaded_update(&path);
+                }
                 AppEvent::UpdateError(err) => {
-                    self.update_result = None;
+                    self.update_percent = None;
                     self.update_status = format!("Error: {err}");
                     self.sync_drawer(false);
                     self.repaint();

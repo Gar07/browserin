@@ -323,19 +323,168 @@ pub fn check_latest_windows_release(
     }
 }
 
+#[cfg(windows)]
+pub fn verify_file_sha256(path: &std::path::Path, expected_hex: &str) -> Result<(), String> {
+    use std::fs::File;
+    use std::io::Read;
+    use windows::Win32::Security::Cryptography::{
+        BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+        BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE,
+        BCRYPT_SHA256_ALGORITHM,
+    };
+
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Format checksum pembaruan tidak valid.".into());
+    }
+
+    let mut file = File::open(path).map_err(|e| format!("Gagal membuka paket pembaruan: {e}"))?;
+    unsafe {
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, None, Default::default())
+            .ok()
+            .map_err(|e| format!("Gagal menyiapkan verifikasi paket: {e}"))?;
+
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        let res = (|| -> Result<[u8; 32], String> {
+            BCryptCreateHash(alg, &mut hash, None, None, 0)
+                .ok()
+                .map_err(|e| format!("Gagal memulai verifikasi paket: {e}"))?;
+
+            let mut buf = [0_u8; 32 * 1024];
+            loop {
+                let n = file
+                    .read(&mut buf)
+                    .map_err(|e| format!("Gagal membaca paket pembaruan: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                BCryptHashData(hash, &buf[..n], 0)
+                    .ok()
+                    .map_err(|e| format!("Gagal memverifikasi paket pembaruan: {e}"))?;
+            }
+
+            let mut digest = [0_u8; 32];
+            BCryptFinishHash(hash, &mut digest, 0)
+                .ok()
+                .map_err(|e| format!("Gagal menyelesaikan verifikasi paket: {e}"))?;
+            Ok(digest)
+        })();
+
+        if !hash.is_invalid() {
+            let _ = BCryptDestroyHash(hash);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+
+        let digest = res?;
+        let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        if actual != expected {
+            return Err("Verifikasi integritas paket pembaruan gagal.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn download_windows_update(
+    url: &str,
+    dest: &std::path::Path,
+    expected_sha256: Option<&str>,
+    current_version: &str,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    use std::fs::{self, File};
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    if !url.starts_with("https://") {
+        return Err("URL pembaruan harus memakai HTTPS.".into());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
+    let response = ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
+        .redirects(5)
+        .timeout(Duration::from_secs(60))
+        .build()
+        .get(url)
+        .set("User-Agent", &format!("Browserin/{current_version}"))
+        .call()
+        .map_err(|e| e.to_string())?;
+    if response.status() != 200 || !response.get_url().starts_with("https://") {
+        return Err(format!(
+            "Gagal mengunduh pembaruan (status {}).",
+            response.status()
+        ));
+    }
+
+    let total = response
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    let part = dest.with_extension("part");
+    let _ = fs::remove_file(&part);
+
+    let write_res = (|| -> Result<(), String> {
+        let mut file = File::create(&part).map_err(|e| e.to_string())?;
+        let mut reader = response.into_reader();
+        let mut buf = [0_u8; 32 * 1024];
+        let mut written = 0_u64;
+        let mut last_report = 0_u64;
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            written = written.saturating_add(n as u64);
+            if written - last_report >= 65_536 || total == Some(written) {
+                last_report = written;
+                on_progress(written, total);
+            }
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&part);
+        return Err(err);
+    }
+    if let Some(expected) = expected_sha256 {
+        if let Err(err) = verify_file_sha256(&part, expected) {
+            let _ = fs::remove_file(&part);
+            return Err(err);
+        }
+    }
+    if let Err(err) = fs::rename(&part, dest) {
+        let _ = fs::remove_file(&part);
+        return Err(err.to_string());
+    }
+    on_progress(
+        fs::metadata(dest).map(|m| m.len()).unwrap_or(total.unwrap_or(0)),
+        total,
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn checks_repository_version_and_digest_before_offering_windows_update() {
-        let repo = "Gar07/browserin";
+        let repo = "insansimple/browserin";
         let digest = "ab".repeat(32);
         let json = serde_json::json!({
             "tag_name": "v1.1.0",
             "assets": [{
                 "name": "Browserin-win-x64-setup.exe",
-                "browser_download_url": "https://github.com/Gar07/browserin/releases/download/v1.1.0/Browserin-win-x64-setup.exe",
+                "browser_download_url": "https://github.com/insansimple/browserin/releases/download/v1.1.0/Browserin-win-x64-setup.exe",
                 "digest": format!("sha256:{digest}"),
             }],
         }).to_string();
@@ -344,14 +493,14 @@ mod tests {
         assert_eq!(release.asset_sha256.as_deref(), Some(digest.as_str()));
         assert_eq!(
             release.release_url.as_deref(),
-            Some("https://github.com/Gar07/browserin/releases/tag/v1.1.0")
+            Some("https://github.com/insansimple/browserin/releases/tag/v1.1.0")
         );
         assert!(
             !evaluate_trusted_windows_release("1.2.0", &json, repo)
                 .unwrap()
                 .available
         );
-        assert!(evaluate_trusted_windows_release("1.0.9", &json, "insansimple/browserin").is_err());
+        assert!(evaluate_trusted_windows_release("1.0.9", &json, "other/browserin").is_err());
         assert!(evaluate_trusted_windows_release(
             "1.0.9",
             &json.replace(&digest, "unverified"),
@@ -367,7 +516,7 @@ mod tests {
             "prerelease": true,
             "assets": [{
                 "name": "Browserin-win-x64.zip",
-                "browser_download_url": "https://github.com/Gar07/browserin/releases/download/v1.1.0-rc.2/Browserin-win-x64.zip",
+                "browser_download_url": "https://github.com/insansimple/browserin/releases/download/v1.1.0-rc.2/Browserin-win-x64.zip",
                 "digest": format!("sha256:{}", "ab".repeat(32)),
             }]
         });
@@ -379,16 +528,37 @@ mod tests {
         let update = evaluate_preview_windows_release(
             "1.1.0-rc.1",
             &releases.to_string(),
-            "Gar07/browserin",
+            "insansimple/browserin",
         )
         .unwrap();
         assert!(update.available);
         assert_eq!(update.latest_version.as_deref(), Some("1.1.0-rc.2"));
         assert!(
-            !evaluate_preview_windows_release("1.1.0-rc.1", "[]", "Gar07/browserin")
+            !evaluate_preview_windows_release("1.1.0-rc.1", "[]", "insansimple/browserin")
                 .unwrap()
                 .available
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verifies_file_sha256_and_rejects_non_https_downloads() {
+        let dir = std::env::temp_dir().join(format!("browserin-sha-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.bin");
+        std::fs::write(&file, b"abc").unwrap();
+        let expected_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_file_sha256(&file, expected_abc).is_ok());
+        assert!(verify_file_sha256(&file, &"00".repeat(32)).is_err());
+        assert!(download_windows_update(
+            "http://example.test/update.exe",
+            &dir.join("out.exe"),
+            Some(expected_abc),
+            "1.1.0",
+            |_, _| {}
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
