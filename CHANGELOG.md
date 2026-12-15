@@ -2,6 +2,16 @@
 
 Release versions use Semantic Versioning. See [GitHub Releases](https://github.com/insansimple/browserin/releases) for historical binaries and published notes.
 
+## 1.1.0
+
+- Added Windows Web Diagnostics, per-tab network simulation presets (`4G`, `3G`, `Offline`, `Strict Offline`), and unified Developer Toolbox configuration for Dual-View and Mobile Sim.
+- Added open-tab search (`Ctrl+Shift+A`), recently closed regular tab recovery (`Ctrl+Shift+T`), opt-in session restoration, and three search engine choices.
+- Added bundled offline EasyPrivacy third-party tracker filtering in Aggressive mode, system high-contrast theme support, and UI Automation accessibility names.
+- Restored one-click Windows in-app update download and installer launch with checksum verification before running the package.
+- Preserved Windows password vault data on missing keys or failed writes, committed download history atomically, and enforced system TLS and SOCKS5 route guards for torrent sessions.
+- Added cross-platform Linux and macOS previews (`browserin-webkit`) with isolated profiles, Dual-View, workspaces, third-party domain filtering, and OS-protected manual password storage.
+- Standardized repository CI, Windows release size/version verification, and official `v*` tag multi-platform Draft Release packaging.
+
 ## 1.1.0-rc.6
 
 - Add manual password storage and origin-checked autofill per regular profile on Linux and macOS.
