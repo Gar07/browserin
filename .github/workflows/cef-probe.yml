@@ -5,7 +5,7 @@ on:
     paths: ['ports/desktop-cef/**', 'core/**', '.github/workflows/cef-probe.yml']
   push:
     branches: [main, 'release/**']
-    paths: ['ports/desktop-cef/**', '.github/workflows/cef-probe.yml']
+    paths: ['ports/desktop-cef/**', 'core/**', '.github/workflows/cef-probe.yml']
   schedule:
     - cron: '0 4 * * 1'
   workflow_dispatch:
@@ -29,6 +29,8 @@ jobs:
             cef_dir: /home/runner/.local/share/cef
           - os: ubuntu-22.04
             cef_dir: /home/runner/.local/share/cef
+          - os: macos-15
+            cef_dir: /Users/runner/.local/share/cef
           - os: macos-26
             cef_dir: /Users/runner/.local/share/cef
     runs-on: ${{ matrix.os }}
@@ -63,6 +65,7 @@ jobs:
         run: echo "CEF_PATH=${{ matrix.cef_dir }}" >> "$GITHUB_ENV"
 
       - name: Test, clippy, and build browserin-cef
+        shell: bash
         run: |
           cargo +stable test --manifest-path ../../core/Cargo.toml --locked
           cargo +stable test --locked
