@@ -212,12 +212,12 @@ fn unseal_os_vault_key(sealed: &[u8]) -> Result<VaultKeyGuard, String> {
 
 fn encrypt_vault_v2(key: &VaultKeyGuard, plain: &[u8]) -> Result<Vec<u8>, String> {
     let mut nonce_bytes = [0_u8; VAULT_V2_NONCE_LEN];
-    getrandom::getrandom(&mut nonce_bytes)
+    getrandom::fill(&mut nonce_bytes)
         .map_err(|e| format!("Gagal menyiapkan sesi enkripsi sandi: {e}"))?;
     let cipher = ChaCha20Poly1305::new((&key.0).into());
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ct = cipher
-        .encrypt(nonce, plain)
+        .encrypt(&nonce, plain)
         .map_err(|_| "Gagal mengenkripsi brankas kata sandi.".to_string())?;
     let mut out = Vec::with_capacity(VAULT_V2_MAGIC.len() + VAULT_V2_NONCE_LEN + ct.len());
     out.extend_from_slice(VAULT_V2_MAGIC);
@@ -234,9 +234,10 @@ fn decrypt_vault_v2(key: &VaultKeyGuard, blob: &[u8]) -> Result<Vec<u8>, String>
     let nonce_start = VAULT_V2_MAGIC.len();
     let ct_start = nonce_start + VAULT_V2_NONCE_LEN;
     let cipher = ChaCha20Poly1305::new((&key.0).into());
-    let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
+    let nonce = Nonce::try_from(&blob[nonce_start..ct_start])
+        .map_err(|_| "Ukuran nonce brankas sandi tidak valid.".to_string())?;
     cipher
-        .decrypt(nonce, &blob[ct_start..])
+        .decrypt(&nonce, &blob[ct_start..])
         .map_err(|_| "Gagal membuka atau memverifikasi integritas brankas kata sandi.".to_string())
 }
 
@@ -349,7 +350,7 @@ impl PasswordVaultManager {
             None => {
                 verify_safe_key_creation(&self.dir)?;
                 let mut key = VaultKeyGuard([0; 32]);
-                getrandom::getrandom(&mut key.0)
+                getrandom::fill(&mut key.0)
                     .map_err(|e| format!("Gagal menghasilkan kunci master vault: {e}"))?;
                 self.store_key(&key)?;
                 key
@@ -723,6 +724,20 @@ pw.dispatchEvent(new Event('change', {{ bubbles: true }}));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_brv2_vault_decrypts_and_rejects_a_modified_tag() {
+        let key = VaultKeyGuard([7; 32]);
+        let mut blob = b"BRV2".to_vec();
+        blob.extend_from_slice(&[3; 12]);
+        blob.extend_from_slice(&[
+            157, 199, 56, 11, 226, 185, 41, 152, 168, 97, 152, 17,
+            225, 214, 143, 120, 252, 168, 179, 219, 7, 108, 224, 199,
+        ]);
+        assert_eq!(decrypt_vault_v2(&key, &blob).unwrap(), b"vault-qa");
+        *blob.last_mut().unwrap() ^= 1;
+        assert!(decrypt_vault_v2(&key, &blob).is_err());
+    }
 
     #[test]
     fn normalizes_origins_and_rejects_non_web_schemes() {
