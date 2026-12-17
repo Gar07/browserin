@@ -337,7 +337,7 @@ enum NativeMenuAction {
 
 enum BgEvent {
     AdblockBlocked,
-    UpdateChecked(Result<UpdateCheckResult, String>),
+    UpdateChecked(Box<Result<UpdateCheckResult, String>>),
     #[cfg(windows)]
     UpdateDownloadProgress {
         downloaded: u64,
@@ -405,7 +405,7 @@ fn drain_all_ui_work() {
         for bg in bg_batch {
             let ui_ev = match bg {
                 BgEvent::AdblockBlocked => UiEvent::AdblockBlocked,
-                BgEvent::UpdateChecked(r) => UiEvent::UpdateChecked(r),
+                BgEvent::UpdateChecked(r) => UiEvent::UpdateChecked(*r),
                 #[cfg(windows)]
                 BgEvent::UpdateDownloadProgress { downloaded, total } => {
                     UiEvent::UpdateDownloadProgress { downloaded, total }
@@ -2325,7 +2325,7 @@ impl ShellHost {
         self.push_snapshot();
         std::thread::spawn(move || {
             let res = check_latest_windows_release(crate::config::BUILD_VERSION, RELEASE_REPO);
-            push_bg_event(BgEvent::UpdateChecked(res));
+            push_bg_event(BgEvent::UpdateChecked(Box::new(res)));
         });
     }
 
@@ -7531,6 +7531,11 @@ fn sync_drawer_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_request_events_do_not_reserve_an_inline_release_manifest() {
+        assert!(std::mem::size_of::<BgEvent>() < std::mem::size_of::<UpdateCheckResult>());
+    }
 
     #[test]
     fn overlay_sync_skips_redundant_show_and_bounds_when_already_open() {
