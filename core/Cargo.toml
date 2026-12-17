@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
-getrandom = "0.2"
+getrandom = "0.4"
 librqbit = { version = "9.1", default-features = false }
 # Keep librqbit's existing SHA implementation and use the same system TLS backend as ureq.
 librqbit-core = { version = "9.1", default-features = false, features = ["sha1-crypto-hash"] }
