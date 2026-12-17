@@ -184,12 +184,21 @@ pub fn evaluate_trusted_windows_release(
     release_json: &str,
     repository: &str,
 ) -> Result<UpdateCheckResult, String> {
+    evaluate_stable_release(current_version, release_json, repository, TargetOs::Windows)
+}
+
+fn evaluate_stable_release(
+    current_version: &str,
+    release_json: &str,
+    repository: &str,
+    os: TargetOs,
+) -> Result<UpdateCheckResult, String> {
     let release: GitHubRelease = serde_json::from_str(release_json).map_err(|e| e.to_string())?;
     let current = semver::Version::parse(current_version).map_err(|e| e.to_string())?;
     let latest = published_version(&release)
         .filter(|version| version.pre.is_empty())
         .ok_or("Expected a published stable release")?;
-    windows_update_from_release(current, Some((release, latest)), repository)
+    update_from_release(current, Some((release, latest)), repository, os)
 }
 
 fn published_version(release: &GitHubRelease) -> Option<semver::Version> {
@@ -199,10 +208,11 @@ fn published_version(release: &GitHubRelease) -> Option<semver::Version> {
         .then_some(version)
 }
 
-fn evaluate_preview_windows_release(
+fn evaluate_preview_release(
     current_version: &str,
     release_json: &str,
     repository: &str,
+    os: TargetOs,
 ) -> Result<UpdateCheckResult, String> {
     let current = semver::Version::parse(current_version).map_err(|e| e.to_string())?;
     let releases: Vec<GitHubRelease> =
@@ -211,13 +221,14 @@ fn evaluate_preview_windows_release(
         .into_iter()
         .filter_map(|release| published_version(&release).map(|version| (release, version)))
         .max_by(|left, right| left.1.cmp(&right.1));
-    windows_update_from_release(current, latest, repository)
+    update_from_release(current, latest, repository, os)
 }
 
-fn windows_update_from_release(
+fn update_from_release(
     current: semver::Version,
     selected: Option<(GitHubRelease, semver::Version)>,
     repository: &str,
+    os: TargetOs,
 ) -> Result<UpdateCheckResult, String> {
     let mut result = UpdateCheckResult {
         current_version: current.to_string(),
@@ -241,14 +252,19 @@ fn windows_update_from_release(
         return Ok(result);
     }
 
-    let asset = [
-        "Browserin-win-x64-setup.exe",
-        "Browserin-win-x64.exe",
-        "Browserin-win-x64.zip",
-    ]
-    .into_iter()
-    .find_map(|name| release.assets.iter().find(|asset| asset.name == name))
-    .ok_or("The release has no matching Windows x64 asset")?;
+    let names: &[&str] = match os {
+        TargetOs::Windows => &[
+            "Browserin-win-x64-setup.exe",
+            "Browserin-win-x64.exe",
+            "Browserin-win-x64.zip",
+        ],
+        TargetOs::MacOs => &["Browserin-macos-arm64.dmg"],
+        TargetOs::Linux => &["Browserin-linux-x64.deb"],
+    };
+    let asset = names
+        .iter()
+        .find_map(|name| release.assets.iter().find(|asset| asset.name == *name))
+        .ok_or("The release has no matching desktop package")?;
     let expected_url = format!(
         "https://github.com/{repository}/releases/download/{}/{}",
         release.tag_name, asset.name
@@ -276,6 +292,14 @@ fn windows_update_from_release(
 pub fn check_latest_windows_release(
     current_version: &str,
     repository: &str,
+) -> Result<UpdateCheckResult, String> {
+    check_latest_release(current_version, repository, TargetOs::Windows)
+}
+
+pub fn check_latest_release(
+    current_version: &str,
+    repository: &str,
+    os: TargetOs,
 ) -> Result<UpdateCheckResult, String> {
     use std::io::Read;
     use std::sync::Arc;
@@ -317,9 +341,9 @@ pub fn check_latest_windows_release(
         return Err("Release metadata exceeds the size limit".into());
     }
     if preview {
-        evaluate_preview_windows_release(current_version, &json, repository)
+        evaluate_preview_release(current_version, &json, repository, os)
     } else {
-        evaluate_trusted_windows_release(current_version, &json, repository)
+        evaluate_stable_release(current_version, &json, repository, os)
     }
 }
 
@@ -401,6 +425,9 @@ pub fn download_windows_update(
     if !url.starts_with("https://") {
         return Err("URL pembaruan harus memakai HTTPS.".into());
     }
+    let expected = expected_sha256
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Checksum SHA-256 pembaruan tidak tersedia atau tidak valid.")?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -426,11 +453,10 @@ pub fn download_windows_update(
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&n| n > 0);
-    let part = dest.with_extension("part");
-    let _ = fs::remove_file(&part);
+    let part = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+    let mut file = File::create_new(&part).map_err(|e| e.to_string())?;
 
     let write_res = (|| -> Result<(), String> {
-        let mut file = File::create(&part).map_err(|e| e.to_string())?;
         let mut reader = response.into_reader();
         let mut buf = [0_u8; 32 * 1024];
         let mut written = 0_u64;
@@ -451,15 +477,10 @@ pub fn download_windows_update(
         Ok(())
     })();
 
-    if let Err(err) = write_res {
+    drop(file);
+    if let Err(err) = write_res.and_then(|_| verify_file_sha256(&part, expected)) {
         let _ = fs::remove_file(&part);
         return Err(err);
-    }
-    if let Some(expected) = expected_sha256 {
-        if let Err(err) = verify_file_sha256(&part, expected) {
-            let _ = fs::remove_file(&part);
-            return Err(err);
-        }
     }
     if let Err(err) = fs::rename(&part, dest) {
         let _ = fs::remove_file(&part);
@@ -510,6 +531,29 @@ mod tests {
     }
 
     #[test]
+    fn native_updates_require_the_target_package_and_its_own_digest() {
+        let repo = "insansimple/browserin";
+        for (os, name) in [
+            (TargetOs::Linux, "Browserin-linux-x64.deb"),
+            (TargetOs::MacOs, "Browserin-macos-arm64.dmg"),
+        ] {
+            let json = serde_json::json!({
+                "tag_name": "v2.0.1",
+                "assets": [{
+                    "name": name,
+                    "browser_download_url": format!("https://github.com/{repo}/releases/download/v2.0.1/{name}"),
+                    "digest": format!("sha256:{}", "cd".repeat(32)),
+                }]
+            }).to_string();
+            let update = evaluate_stable_release("2.0.0", &json, repo, os).unwrap();
+            assert_eq!(update.asset_name.as_deref(), Some(name));
+            assert!(evaluate_trusted_windows_release("2.0.0", &json, repo).is_err());
+            let invalid = json.replace("sha256:", "sha1:");
+            assert!(evaluate_stable_release("2.0.0", &invalid, repo, os).is_err());
+        }
+    }
+
+    #[test]
     fn preview_selects_the_latest_published_candidate() {
         let published = serde_json::json!({
             "tag_name": "v1.1.0-rc.2",
@@ -525,16 +569,17 @@ mod tests {
             published,
             { "tag_name": "v1.0.9" }
         ]);
-        let update = evaluate_preview_windows_release(
+        let update = evaluate_preview_release(
             "1.1.0-rc.1",
             &releases.to_string(),
             "insansimple/browserin",
+            TargetOs::Windows,
         )
         .unwrap();
         assert!(update.available);
         assert_eq!(update.latest_version.as_deref(), Some("1.1.0-rc.2"));
         assert!(
-            !evaluate_preview_windows_release("1.1.0-rc.1", "[]", "insansimple/browserin")
+            !evaluate_preview_release("1.1.0-rc.1", "[]", "insansimple/browserin", TargetOs::Windows)
                 .unwrap()
                 .available
         );
@@ -550,6 +595,13 @@ mod tests {
         let expected_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(verify_file_sha256(&file, expected_abc).is_ok());
         assert!(verify_file_sha256(&file, &"00".repeat(32)).is_err());
+        for digest in [None, Some("broken")] {
+            let err = download_windows_update(
+                "https://example.invalid/update.exe", &file, digest, "1.1.0", |_, _| {},
+            ).unwrap_err();
+            assert!(err.contains("SHA-256"));
+            assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+        }
         assert!(download_windows_update(
             "http://example.test/update.exe",
             &dir.join("out.exe"),

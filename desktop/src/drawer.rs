@@ -2778,7 +2778,7 @@ pub fn paint_drawer(
                             .is_some_and(|u| u.available && u.download_url.is_some());
                         let chk_tw = measure_text_width(&f.dwrite, &f.ui_11, "Cek Pembaruan");
                         let ins_tw = if show_install {
-                            measure_text_width(&f.dwrite, &f.ui_11, "Pasang Update")
+                            measure_text_width(&f.dwrite, &f.ui_11, "Unduh Pembaruan")
                         } else {
                             0.0
                         };
@@ -2793,7 +2793,7 @@ pub fn paint_drawer(
                         push_clipped_hit(&mut hits, chk_r, DrawerAction::CheckUpdate, scroll_top, clip_bottom);
 
                         if let Some(ins_r) = ins_r_opt {
-                            draw_anchor_link(rt, f, pal, ins_r, "Pasang Update", false, body_hover, TextAlign::Left);
+                            draw_anchor_link(rt, f, pal, ins_r, "Unduh Pembaruan", false, body_hover, TextAlign::Left);
                             push_clipped_hit(&mut hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
                         }
                     }

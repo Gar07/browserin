@@ -69,16 +69,9 @@ pub fn download_update_async(
     });
 }
 
-pub fn launch_downloaded_update(path: &Path) {
-    let target = if path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-    {
-        path.parent().unwrap_or(path).to_path_buf()
-    } else {
-        path.to_path_buf()
-    };
+pub fn show_update_folder(path: &Path) {
+    // Only reveal the directory until a trusted publisher identity is configured.
+    let Some(target) = path.parent().filter(|dir| dir.is_dir()) else { return };
     let wide = HSTRING::from(target.display().to_string());
     unsafe {
         let _ = ShellExecuteW(None, w!("open"), &wide, None, None, SW_SHOWNORMAL);

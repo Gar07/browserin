@@ -32,7 +32,7 @@ use roletab_core::state::{
 use roletab_core::torrent::{is_magnet_uri, is_torrent_mime_or_path, parse_torrent_file_info};
 #[cfg(windows)]
 use roletab_core::updater::download_windows_update;
-use roletab_core::updater::{check_latest_windows_release, UpdateCheckResult};
+use roletab_core::updater::{check_latest_release, current_target_os, UpdateCheckResult};
 
 use crate::config::{cef_profile_dir_under, default_window_size, APP_TITLE};
 use crate::isolation_probe::{
@@ -2321,16 +2321,18 @@ impl ShellHost {
             return;
         }
         self.state.update_checking = true;
+        self.state.update_result = None;
+        self.state.update_progress = None;
         self.state.update_status_text = "Memeriksa pembaruan...".to_owned();
         self.push_snapshot();
         std::thread::spawn(move || {
-            let res = check_latest_windows_release(crate::config::BUILD_VERSION, RELEASE_REPO);
+            let res = check_latest_release(crate::config::BUILD_VERSION, RELEASE_REPO, current_target_os());
             push_bg_event(BgEvent::UpdateChecked(Box::new(res)));
         });
     }
 
     fn run_update_install(&mut self) {
-        if self.state.update_downloading {
+        if self.state.update_downloading || self.state.update_checking {
             return;
         }
         let Some(res) = self.state.update_result.clone() else {
@@ -3127,9 +3129,15 @@ impl ShellHost {
                 self.state.update_progress = None;
                 match outcome {
                     Ok(path) => {
-                        self.state.update_status_text =
-                            format!("Pembaruan siap: {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("installer"));
-                        let _ = platform::open_path_with_os(&path);
+                        // A release checksum does not authenticate the publisher.
+                        self.state.update_status_text = format!(
+                            "{}: {}",
+                            self.state.prefs.language.text("SHA-256 cocok", "SHA-256 verified"),
+                            path.display()
+                        );
+                        if let Some(url) = self.state.update_result.as_ref().and_then(|r| r.release_url.clone()) {
+                            self.open_tab_with_context(None, false, Some(&url), true);
+                        }
                     }
                     Err(e) => {
                         self.state.update_status_text = format!("Gagal mengunduh: {e}");

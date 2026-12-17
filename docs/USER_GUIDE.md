@@ -7,6 +7,8 @@ Download the package for your operating system from the [official releases page]
 - **Ubuntu 22.04 / 24.04 x64:** Install with `sudo apt install ./Browserin-linux-x64.deb` (runs via `/usr/bin/browserin`).
 - **macOS 14+ Apple Silicon:** Open `Browserin-macos-arm64.dmg` and drag `Browserin.app` to `Applications`.
 
+**Check Updates** checks the version, package origin for your OS and SHA-256 metadata. On Linux and macOS, **View Release** opens the official release page. On Windows, **Download Update** verifies the file and opens that page without running the installer. Compare the digest with `SHA256SUMS.txt` and check the publisher signature before installing. Keep your current version if verification fails.
+
 Open the **Profiles** sidebar to create separate role profiles (for example `Admin` and `User`). Each regular profile isolates its own cookies, local storage, browsing history, and saved credentials. Tabs opened within the same role share that role's session, while **Ephemeral** tabs (`Ctrl+Shift+N` on Windows/Linux) provide disposable temporary sessions cleared automatically when closed.
 
 When upgrading from `v1.1.x` (`com.browserin.browser`), Browserin automatically copies your existing profiles, bookmarks, history, preferences, and saved password vault on first launch while keeping your original `v1.1.x` folder and a pre-migration backup intact for safe rollback.

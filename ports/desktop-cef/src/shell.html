@@ -1761,8 +1761,8 @@ function buildMonitorInfo() {
   const u = S.update;
   const bar = u.progressPercent != null
     ? `<div class="prog-track"><div class="prog-fill" style="width:${u.progressPercent}%"></div></div>` : "";
-  const installLnk = u.available && u.downloadUrl
-    ? `<button class="anchor-link" data-act="upd_install">${L("Pasang Update", "Install Update")}</button>` : "";
+  const installLnk = u.available && u.downloadUrl && !u.downloading && !u.checking
+    ? `<button class="anchor-link" data-act="upd_install">${u.assetName?.startsWith("Browserin-win-") ? L("Unduh Pembaruan", "Download Update") : L("Buka Rilis", "View Release")}</button>` : "";
 
   const lockRow = S.lockStatus.enabled
     ? `<div class="setting-row"><div><div class="setting-lbl">${L("Kunci Browser Aktif", "Browser Lock Active")}</div><div class="setting-sub">${L("Kunci layar saat meninggalkan perangkat.", "Lock screen when stepping away.")}</div></div><button class="btn btn-sm btn-primary" data-act="lock_now">${L("Kunci Sekarang", "Lock Now")}</button></div>`

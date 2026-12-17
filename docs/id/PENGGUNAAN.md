@@ -9,6 +9,8 @@ Unduh paket sesuai sistem operasi Anda dari halaman [rilis resmi](https://github
 - **Ubuntu 22.04 / 24.04 x64:** Pasang dengan `sudo apt install ./Browserin-linux-x64.deb`, lalu jalankan lewat `browserin`.
 - **macOS 14+ Apple Silicon:** Buka `Browserin-macos-arm64.dmg` dan salin `Browserin.app` ke folder `Applications`.
 
+**Cek Pembaruan** memeriksa versi, asal paket untuk OS Anda, dan keberadaan SHA-256. Di Linux dan macOS, **Buka Rilis** menampilkan halaman resmi. Di Windows, **Unduh Pembaruan** memverifikasi berkas lalu membuka halaman rilis tanpa menjalankan installer. Cocokkan nilai di `SHA256SUMS.txt` dan periksa tanda tangan penerbit sebelum memasang. Jika verifikasi gagal, pertahankan versi saat ini.
+
 Buat satu profil untuk tiap peran/akun di sidebar **Profil Peran** (misal `Admin` dan `User`). Setiap profil memisahkan cookies, penyimpanan situs, riwayat, dan brankas sandinya sendiri, sementara tab **Ephemeral** (`Ctrl+Shift+N`) memberi sesi anonim sekali pakai yang terhapus otomatis saat ditutup.
 
 Jika sebelumnya memakai Browserin `v1.1.x` (`com.browserin.browser`), peluncuran pertama secara otomatis menyalin profil, bookmark, riwayat, preferensi, dan kata sandi ke ruang data baru secara aman sambil mempertahankan folder `v1.1.x` dan cadangan `backups/v1-pre-cef` untuk rollback.

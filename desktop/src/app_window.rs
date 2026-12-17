@@ -146,7 +146,7 @@ use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
 use crate::theme::{contrast_fg, d2d_rgb, palette_for, parse_hex_color, shell_metrics, ThemePalette};
 use crate::updater_win::{
-    check_github_release_async, download_update_async, launch_downloaded_update,
+    check_github_release_async, download_update_async, show_update_folder,
 };
 use crate::webview_host::{
     attach_webview_download_op, create_tab_webview, mobile_ctrl_key, post_event,
@@ -8093,10 +8093,13 @@ impl BrowserWindow {
                 }
                 AppEvent::UpdateReadyToInstall(path) => {
                     self.update_percent = Some(100);
-                    self.update_status = "Menjalankan paket pembaruan...".into();
+                    self.update_status = "SHA-256 cocok. Periksa penerbit sebelum memasang.".into();
                     self.sync_drawer(false);
                     self.repaint();
-                    launch_downloaded_update(&path);
+                    show_update_folder(&path);
+                    if let Some(url) = self.update_result.as_ref().and_then(|r| r.release_url.clone()) {
+                        self.open_external_launch_target(&url);
+                    }
                 }
                 AppEvent::UpdateError(err) => {
                     self.update_percent = None;
