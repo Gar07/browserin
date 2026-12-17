@@ -107,6 +107,7 @@ jobs:
       - if: runner.os == 'Linux'
         name: Bundle, package, and verify Linux CEF lifecycle
         run: |
+          python3 -m unittest discover -s packaging
           version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
           cargo +stable build --locked --release --bin browserin-cef
           cargo +stable run --locked --bin bundle-app -- --release -o dist

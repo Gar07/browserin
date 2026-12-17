@@ -15,7 +15,11 @@ CEF_DATA_ID = "com.browserin.browser.cef-preview"
 
 
 def run(*args, env=None):
-    return subprocess.run(args, check=True, env=env, text=True, capture_output=True)
+    try:
+        return subprocess.run(args, check=True, env=env, text=True, capture_output=True)
+    except subprocess.CalledProcessError as exc:
+        print(exc.stderr, file=sys.stderr)
+        raise
 
 
 def seed_legacy_v1_data(local_base: Path, roaming_base: Path) -> None:
@@ -130,7 +134,8 @@ class PackageHost:
 
     def install(self, package: Path) -> None:
         if sys.platform == "linux":
-            run("sudo", "apt-get", "install", "-y", "--allow-downgrades", str(package))
+            # APT treats bare relative paths as repository package names.
+            run("sudo", "apt-get", "install", "-y", "--reinstall", str(package.resolve(strict=True)))
         elif sys.platform == "darwin":
             mount = self.temp_root / "mount"
             mount.mkdir(exist_ok=True)
