@@ -174,11 +174,16 @@ fn run_browser(sandbox_info: *mut u8) {
                 temp_smoke_dir()
             } else {
                 let root = cef_app_data_root(&local_base);
-                let _ = migration::migrate_legacy_v1_if_needed(
-                    &local_base,
-                    &default_roaming_base_dir(),
-                    &root,
-                );
+                if !is_cef_subprocess {
+                    if let Err(error) = migration::migrate_legacy_v1_if_needed(
+                        &local_base,
+                        &default_roaming_base_dir(),
+                        &root,
+                    ) {
+                        eprintln!("Browserin CEF migration error: {error}");
+                        std::process::exit(1);
+                    }
+                }
                 root
             };
             let profiles_root = dir.join("profiles");

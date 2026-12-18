@@ -62,11 +62,21 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn find_legacy_dir(base: &Path) -> Option<PathBuf> {
-    [LEGACY_V1_APP_ID, LEGACY_V10_APP_ID]
-        .into_iter()
-        .map(|id| base.join(id))
-        .find(|p| p.is_dir())
+fn present(path: &Path) -> Result<bool, String> {
+    path.try_exists().map_err(|e| e.to_string())
+}
+
+fn find_legacy_dir(base: &Path) -> Result<Option<PathBuf>, String> {
+    for id in [LEGACY_V1_APP_ID, LEGACY_V10_APP_ID] {
+        let path = base.join(id);
+        if present(&path)? {
+            if !path.is_dir() {
+                return Err(format!("Direktori data tidak valid: {}", path.display()));
+            }
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 fn should_skip_cache_entry(name: &str) -> bool {
@@ -77,15 +87,15 @@ fn should_skip_cache_entry(name: &str) -> bool {
 }
 
 /// Menyalin file secara aman tanpa menimpa file tujuan yang sudah ada.
-fn copy_file_if_missing(src: &Path, dst: &Path) -> Result<bool, String> {
-    if !src.is_file() || dst.exists() {
-        return Ok(false);
+fn copy_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.is_file() || src.is_symlink() || present(dst)? {
+        return Err(format!("Berkas migrasi tidak valid: {}", src.display()));
     }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::copy(src, dst).map_err(|e| e.to_string())?;
-    Ok(true)
+    Ok(())
 }
 
 /// Menyalin direktori secara rekursif dengan opsi melewatkan file lock/sementara Chromium.
@@ -94,25 +104,28 @@ fn copy_dir_non_destructive(
     dst_dir: &Path,
     skip_transient_locks: bool,
 ) -> Result<usize, String> {
-    if !src_dir.is_dir() {
+    if !present(src_dir)? {
         return Ok(0);
+    }
+    if src_dir.is_symlink() {
+        return Err("Direktori sumber berupa tautan simbolis".to_owned());
     }
     fs::create_dir_all(dst_dir).map_err(|e| e.to_string())?;
     let mut count = 0usize;
     let entries = fs::read_dir(src_dir).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if skip_transient_locks && should_skip_cache_entry(&name) {
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if skip_transient_locks && should_skip_cache_entry(&name.to_string_lossy()) {
             continue;
         }
         let src_path = entry.path();
         let dst_path = dst_dir.join(&name);
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
         if ft.is_dir() {
             count += copy_dir_non_destructive(&src_path, &dst_path, skip_transient_locks)?;
-        } else if ft.is_file() && copy_file_if_missing(&src_path, &dst_path)? {
+        } else if ft.is_file() {
+            copy_file(&src_path, &dst_path)?;
             count += 1;
         }
     }
@@ -123,28 +136,31 @@ fn migrate_profile_caches(
     legacy_profiles_dir: &Path,
     target_profiles_dir: &Path,
 ) -> Result<(usize, usize), String> {
-    if !legacy_profiles_dir.is_dir() {
+    if !present(legacy_profiles_dir)? {
         return Ok((0, 0));
+    }
+    if legacy_profiles_dir.is_symlink() {
+        return Err("Direktori profil berupa tautan simbolis".to_owned());
     }
     fs::create_dir_all(target_profiles_dir).map_err(|e| e.to_string())?;
     let mut profile_count = 0usize;
     let mut file_count = 0usize;
 
     let entries = fs::read_dir(legacy_profiles_dir).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
         if !ft.is_dir() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.eq_ignore_ascii_case("Default") || name.eq_ignore_ascii_case("ActorSafetyLists") {
+        let name = entry.file_name();
+        let label = name.to_string_lossy();
+        if label.eq_ignore_ascii_case("Default") || label.eq_ignore_ascii_case("ActorSafetyLists") {
             continue;
         }
         let src_profile = entry.path();
         let eb_dir = src_profile.join("EBWebView");
-        let cache_src = if eb_dir.is_dir() {
+        let cache_src = if present(&eb_dir)? {
             eb_dir.as_path()
         } else {
             src_profile.as_path()
@@ -167,7 +183,7 @@ pub fn migrate_legacy_v1_if_needed(
     data_root: &Path,
 ) -> Result<MigrationReport, String> {
     let marker_path = data_root.join(MIGRATION_MARKER_FILE);
-    if marker_path.exists() || data_root.join("profiles.json").exists() {
+    if present(&marker_path)? || present(&data_root.join("profiles.json"))? {
         return Ok(MigrationReport {
             status: "already_initialized",
             source_local: None,
@@ -178,8 +194,8 @@ pub fn migrate_legacy_v1_if_needed(
         });
     }
 
-    let source_roaming = find_legacy_dir(roaming_base);
-    let source_local = find_legacy_dir(local_base);
+    let source_roaming = find_legacy_dir(roaming_base)?;
+    let source_local = find_legacy_dir(local_base)?;
     if source_roaming.is_none() && source_local.is_none() {
         return Ok(MigrationReport {
             status: "no_legacy_data",
@@ -192,13 +208,23 @@ pub fn migrate_legacy_v1_if_needed(
     }
 
     // Pastikan direktori v1 ditemukan baik pada tata letak terpisah Windows maupun satu folder di Linux/macOS.
-    let meta_source = source_roaming
-        .as_deref()
-        .filter(|p| p.join("profiles.json").exists() || p.join("preferences.json").exists())
-        .or(source_local.as_deref())
-        .or(source_roaming.as_deref());
+    let meta_source = match source_roaming.as_deref() {
+        Some(path)
+            if present(&path.join("profiles.json"))?
+                || present(&path.join("preferences.json"))? => Some(path),
+        _ => source_local.as_deref().or(source_roaming.as_deref()),
+    };
 
-    fs::create_dir_all(data_root).map_err(|e| e.to_string())?;
+    // Publish the complete tree in one rename. A failed copy must never leave
+    // profiles.json where the next launch could mistake it for a complete import.
+    let destination = data_root;
+    let parent = destination.parent().ok_or("Lokasi data tidak valid")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let staging = tempfile::Builder::new()
+        .prefix(".browserin-migration-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let data_root = staging.path();
     let backup_dir = data_root.join("backups").join("v1-pre-cef");
     fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
 
@@ -206,11 +232,10 @@ pub fn migrate_legacy_v1_if_needed(
     if let Some(src_meta) = meta_source {
         for file_name in LEGACY_METADATA_FILES {
             let src = src_meta.join(file_name);
-            if src.is_file() {
-                let _ = copy_file_if_missing(&src, &backup_dir.join(file_name))?;
-                if copy_file_if_missing(&src, &data_root.join(file_name))? {
-                    migrated_files += 1;
-                }
+            if present(&src)? {
+                copy_file(&src, &backup_dir.join(file_name))?;
+                copy_file(&src, &data_root.join(file_name))?;
+                migrated_files += 1;
             }
         }
         migrated_files += copy_dir_non_destructive(
@@ -225,12 +250,12 @@ pub fn migrate_legacy_v1_if_needed(
         )?;
 
         // Vault kata sandi di v1.1.x memakai folder `passwords`, sedangkan desktop-cef memakai `vault`.
-        let vault_src = if src_meta.join("passwords").is_dir() {
+        let vault_src = if present(&src_meta.join("passwords"))? {
             src_meta.join("passwords")
         } else {
             src_meta.join("vault")
         };
-        if vault_src.is_dir() {
+        if present(&vault_src)? {
             let _ = copy_dir_non_destructive(&vault_src, &backup_dir.join("passwords"), false)?;
             migrated_files +=
                 copy_dir_non_destructive(&vault_src, &data_root.join("vault"), false)?;
@@ -247,6 +272,7 @@ pub fn migrate_legacy_v1_if_needed(
         migrated_files += f_cnt;
     }
 
+    let backup_dir = destination.join("backups").join("v1-pre-cef");
     let marker = MigrationMarker {
         version: 1,
         migrated_at_secs: unix_now_secs(),
@@ -258,7 +284,15 @@ pub fn migrate_legacy_v1_if_needed(
         migrated_profiles,
     };
     let marker_json = serde_json::to_string_pretty(&marker).map_err(|e| e.to_string())?;
-    fs::write(&marker_path, marker_json).map_err(|e| e.to_string())?;
+    fs::write(data_root.join(MIGRATION_MARKER_FILE), marker_json).map_err(|e| e.to_string())?;
+    if present(destination)? {
+        if destination.is_symlink() {
+            return Err("Lokasi tujuan berupa tautan simbolis".to_owned());
+        }
+        // Windows cannot rename over an empty directory. Never remove its contents.
+        fs::remove_dir(destination).map_err(|e| format!("Direktori tujuan belum kosong: {e}"))?;
+    }
+    fs::rename(data_root, destination).map_err(|e| e.to_string())?;
 
     Ok(MigrationReport {
         status: "migrated",
@@ -276,6 +310,51 @@ mod tests {
 
     fn temp_dir_root(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("browserin-mig-{tag}-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn failed_import_leaves_no_partial_profile_and_retries_with_fresh_data() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let source = base.join(LEGACY_V1_APP_ID);
+        let target = base.join("cef");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("profiles.json"), "[]").unwrap();
+        // A broken history path fails after metadata has been copied.
+        fs::write(source.join("history"), "invalid").unwrap();
+        assert!(migrate_legacy_v1_if_needed(base, base, &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(base).unwrap().count(), 1);
+        fs::remove_file(source.join("history")).unwrap();
+        fs::write(source.join("profiles.json"), r#"[{"id":"retry"}]"#).unwrap();
+        fs::create_dir(&target).unwrap();
+        let report = migrate_legacy_v1_if_needed(base, base, &target).unwrap();
+        assert_eq!(report.status, "migrated");
+        let backup = report.backup_dir.unwrap();
+        let marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(target.join(MIGRATION_MARKER_FILE)).unwrap()).unwrap();
+        assert_eq!(marker["backupDir"], serde_json::json!(backup));
+        for path in [&target, &source, &backup] {
+            assert_eq!(fs::read_to_string(path.join("profiles.json")).unwrap(), r#"[{"id":"retry"}]"#);
+        }
+        let retry = migrate_legacy_v1_if_needed(base, base, &target).unwrap();
+        assert_eq!(retry.status, "already_initialized");
+    }
+
+    #[test]
+    fn refuses_to_mix_legacy_data_into_an_unrecognized_existing_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let source = base.join(LEGACY_V1_APP_ID);
+        let target = base.join("cef");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("profiles.json"), "[]").unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("bookmarks.json"), "keep").unwrap();
+        assert!(migrate_legacy_v1_if_needed(base, base, &target).is_err());
+        assert_eq!(fs::read_to_string(target.join("bookmarks.json")).unwrap(), "keep");
+        assert!(!target.join("profiles.json").exists());
+        assert!(!target.join(MIGRATION_MARKER_FILE).exists());
     }
 
     #[test]
