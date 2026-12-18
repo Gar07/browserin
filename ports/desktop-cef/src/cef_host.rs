@@ -3438,8 +3438,14 @@ impl ShellHost {
     }
 
     fn handle_command(&mut self, cmd: ShellCommand) {
-        self.state.touch_activity();
+        self.state.record_command_activity(&cmd);
         match cmd {
+            ShellCommand::SystemThemeChanged { dark } => {
+                if self.state.set_system_dark(dark) {
+                    self.sync_stage_bounds();
+                    self.push_snapshot();
+                }
+            }
             ShellCommand::WindowMinimize => {
                 self.window.minimize();
             }

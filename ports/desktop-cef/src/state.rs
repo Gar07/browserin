@@ -492,6 +492,9 @@ pub struct DragRegionInput {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ShellCommand {
+    SystemThemeChanged {
+        dark: bool,
+    },
     WindowMinimize,
     WindowToggleMaximize,
     WindowClose,
@@ -971,6 +974,7 @@ pub struct ShellState {
     pub workspaces_path: PathBuf,
     pub profiles: Vec<ProfileRecord>,
     pub prefs: AppPreferences,
+    system_dark: bool,
     pub bookmarks: BookmarkManager,
     pub history: HistoryManager,
     pub downloads: DownloadManager,
@@ -1091,6 +1095,10 @@ impl ShellState {
             workspaces_path,
             profiles,
             prefs,
+            #[cfg(windows)]
+            system_dark: platform::initial_dark_mode(),
+            #[cfg(not(windows))]
+            system_dark: false,
             bookmarks,
             history,
             downloads,
@@ -1140,7 +1148,20 @@ impl ShellState {
         Ok(state)
     }
 
-    pub fn touch_activity(&mut self) {
+    pub fn record_command_activity(&mut self, command: &ShellCommand) {
+        // The shell reports these on startup and repaint, even when nobody is present.
+        if matches!(
+            command,
+            ShellCommand::SystemThemeChanged { .. }
+                | ShellCommand::SetDraggableRegions { .. }
+                | ShellCommand::SetOmniboxBounds { .. }
+        ) {
+            return;
+        }
+        self.touch_activity();
+    }
+
+    fn touch_activity(&mut self) {
         let secs = now_secs();
         self.last_user_activity_secs = secs;
         self.lock.touch_activity(secs);
@@ -1245,17 +1266,16 @@ impl ShellState {
         Ok(())
     }
 
+    pub fn set_system_dark(&mut self, dark: bool) -> bool {
+        let previous = std::mem::replace(&mut self.system_dark, dark);
+        self.prefs.theme == ThemeMode::System && previous != dark
+    }
+
     pub fn effective_theme(&self) -> &'static str {
         match self.prefs.theme {
-            ThemeMode::Light => "light",
             ThemeMode::Dark => "dark",
-            ThemeMode::System => {
-                if platform::is_system_dark_mode() {
-                    "dark"
-                } else {
-                    "light"
-                }
-            }
+            ThemeMode::System if self.system_dark => "dark",
+            ThemeMode::Light | ThemeMode::System => "light",
         }
     }
 
@@ -2985,6 +3005,44 @@ mod tests {
     fn temp_root() -> PathBuf {
         let base = std::env::temp_dir().join(format!("browserin-cef-state-{}", uuid::Uuid::new_v4()));
         base.join(crate::config::DATA_DIR_ID)
+    }
+
+    #[test]
+    fn automatic_shell_reports_never_extend_the_app_lock_timer() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = ShellState::load(temp.path().join(crate::config::DATA_DIR_ID)).unwrap();
+        state.last_user_activity_secs = 1;
+        for json in [
+            r#"{"action":"system_theme_changed","dark":true}"#,
+            r#"{"action":"set_draggable_regions","regions":[]}"#,
+            r#"{"action":"set_omnibox_bounds","x":1,"y":2,"width":300}"#,
+        ] {
+            state.record_command_activity(&serde_json::from_str(json).unwrap());
+            assert_eq!(state.last_user_activity_secs, 1);
+        }
+        state.record_command_activity(&ShellCommand::Back);
+        assert!(state.last_user_activity_secs > 1);
+    }
+
+    #[test]
+    fn system_theme_events_respect_manual_overrides_and_skip_repeated_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = ShellState::load(temp.path().join(crate::config::DATA_DIR_ID)).unwrap();
+        state.prefs.theme = ThemeMode::System;
+        state.set_system_dark(false);
+        assert!(state.set_system_dark(true));
+        assert!(!state.set_system_dark(true));
+        assert_eq!(state.build_snapshot().effective_theme, "dark");
+        state.prefs.theme = ThemeMode::Dark;
+        assert!(!state.set_system_dark(false));
+        assert_eq!(state.effective_theme(), "dark");
+        state.prefs.theme = ThemeMode::Light;
+        assert!(!state.set_system_dark(true));
+        assert_eq!(state.effective_theme(), "light");
+        state.prefs.theme = ThemeMode::System;
+        assert_eq!(state.effective_theme(), "dark");
+        assert!(state.set_system_dark(false));
+        assert_eq!(state.effective_theme(), "light");
     }
 
     #[test]

@@ -2397,6 +2397,12 @@ window.__browserinUpdateState = function (nextState) {
 };
 
 window.addEventListener("resize", () => requestAnimationFrame(syncDragRegions));
+if (PANE === "topbar") {
+  const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+  const reportTheme = () => send("system_theme_changed", { dark: scheme.matches });
+  scheme.addEventListener("change", reportTheme);
+  reportTheme();
+}
 if (PANE === "bezel") renderBezel();
 </script>
 </body>
