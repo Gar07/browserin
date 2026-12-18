@@ -20,7 +20,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&output_path)?;
 
     #[cfg(target_os = "windows")]
-    let bundle_path = cef::build_util::win::bundle(&output_path, &target_dir, "browserin-cef")?;
+    let bundle_path = {
+        // Rust names the client DLL with an underscore. CEF loads the DLL
+        // matching the executable name, so rename the pair together.
+        cef::build_util::win::bundle(&output_path, &target_dir, "browserin_cef")?;
+        for suffix in ["dll", "exe.manifest", "exe"] {
+            std::fs::rename(
+                output_path.join(format!("browserin_cef.{suffix}")),
+                output_path.join(format!("browserin-cef.{suffix}")),
+            )?;
+        }
+        std::fs::remove_file(output_path.join("browserin_cef.pdb"))?;
+        output_path.join("browserin-cef.exe")
+    };
 
     #[cfg(target_os = "linux")]
     let bundle_path = cef::build_util::linux::bundle(&output_path, &target_dir, "browserin-cef")?;

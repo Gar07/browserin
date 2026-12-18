@@ -19,7 +19,20 @@ Run unit tests, lints, and runtime bundling from `ports/desktop-cef/`:
 
 ```sh
 cargo test --locked
-cargo clippy --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
+```
+
+Choose one build command for your system.
+
+| OS | Cargo |
+|---|---|
+| Windows x64 | `cargo rustc --locked --release --lib --crate-type=cdylib` |
+| Linux x64 | `cargo build --locked --release --bin browserin-cef` |
+| macOS arm64 | `cargo build --locked --release --bin browserin-cef --bin browserin-cef-helper` |
+
+On Windows, put CMake and Ninja on `PATH`. The CEF launcher in `dist/browserin-cef.exe` initializes the sandbox and loads `browserin-cef.dll` from the same directory. Report the launcher size, DLL size and total bundle size separately.
+
+```sh
 cargo run --locked --bin bundle-app -- --release -o dist
 ```
 

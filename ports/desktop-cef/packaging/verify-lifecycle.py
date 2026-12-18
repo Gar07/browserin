@@ -14,10 +14,11 @@ LEGACY_APP_ID = "com.browserin.browser"
 CEF_DATA_ID = "com.browserin.browser.cef-preview"
 
 
-def run(*args, env=None):
+def run(*args, env=None, timeout=300):
+    print("Running", *args, flush=True)
     try:
-        return subprocess.run(args, check=True, env=env, text=True, capture_output=True)
-    except subprocess.CalledProcessError as exc:
+        return subprocess.run(args, check=True, env=env, text=True, capture_output=True, timeout=timeout)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(exc.stderr, file=sys.stderr)
         raise
 
@@ -117,10 +118,15 @@ def verify_migration_and_rollback(binary: Path, expected_version: str) -> None:
             raise RuntimeError(f"Migration was not idempotent: {second}")
 
 
-def run_smoke_flags(binary: Path) -> None:
+def run_smoke_flags(binary: Path, *, isolation=False) -> None:
     prefix = ["xvfb-run", "-a"] if sys.platform == "linux" and not os.environ.get("DISPLAY") else []
-    run(*prefix, str(binary), "--smoke-test")
-    run(*prefix, str(binary), "--shell-smoke")
+    run(*prefix, str(binary), "--smoke-test", timeout=90)
+    run(*prefix, str(binary), "--shell-smoke", timeout=90)
+    if isolation:
+        probe = run(*prefix, str(binary), "--isolation-probe", timeout=150)
+        if "ISOLATION_PROBE_OK: profiles=2 ephemeral=2 popup_inherited=true restart_persisted=true" not in probe.stdout:
+            raise RuntimeError("Missing isolation probe result")
+        print(probe.stdout.strip())
 
 
 class PackageHost:
@@ -181,7 +187,15 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("package", type=Path)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--bundle", action="store_true", help="Test the unpacked executable without installing")
     args = parser.parse_args()
+
+    if args.bundle:
+        binary = args.package.resolve(strict=True)
+        if run(str(binary), "--version").stdout.strip() != args.version:
+            raise RuntimeError("Bundle version mismatch")
+        run_smoke_flags(binary, isolation=True)
+        return
 
     with tempfile.TemporaryDirectory(prefix="browserin-cef-lifecycle-") as tmp:
         host = PackageHost(Path(tmp))

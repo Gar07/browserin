@@ -36,10 +36,14 @@ Requires Rust stable, `Cargo.lock`, and `CEF_PATH` pointing to the platform Chro
 
 ```sh
 cargo test --manifest-path core/Cargo.toml --locked
-cargo test --manifest-path ports/desktop-cef/Cargo.toml --bin browserin-cef --locked
-cargo build --manifest-path ports/desktop-cef/Cargo.toml --release --bin browserin-cef --locked
-cargo run --manifest-path ports/desktop-cef/Cargo.toml --bin bundle-app --release -- -o dist
+cd ports/desktop-cef
+cargo test --locked
+# Windows x64
+cargo rustc --locked --release --lib --crate-type=cdylib
+cargo run --locked --bin bundle-app -- --release -o dist
 ```
+
+Launch `dist/browserin-cef.exe` alongside its DLL to initialize the Windows sandbox. See the [Linux and macOS build instructions](docs/RELEASE.md).
 
 See the [release guide](docs/RELEASE.md) for cross-OS packaging and lifecycle verification, and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 

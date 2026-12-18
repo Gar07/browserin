@@ -91,15 +91,12 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:BROWSERIN_BUILD_VERSION
-          cargo +stable build --locked --release --bin browserin-cef
+          cargo +stable rustc --locked --release --lib --crate-type=cdylib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable run --locked --bin bundle-app -- --release -o dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Resolve-Path 'dist\browserin-cef.exe'
-          if ((& $exe --version) -cne $version) { throw 'Version mismatch on Windows binary' }
-          & $exe --smoke-test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe --shell-smoke; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe --isolation-probe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/verify-lifecycle.py --bundle dist/browserin-cef.exe --version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path dist-packages | Out-Null
           Compress-Archive -Path 'dist\*','..\..\LICENSE','..\..\THIRD_PARTY_NOTICES.md','..\..\core\assets\easyprivacy\EASYPRIVACY-NOTICE.txt' -DestinationPath 'dist-packages\Browserin-win-x64.zip' -CompressionLevel Optimal -Force
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
@@ -120,10 +117,7 @@ jobs:
           cargo +stable build --locked --release --bin browserin-cef
           cargo +stable run --locked --bin bundle-app -- --release -o dist
           export LD_LIBRARY_PATH="$PWD/dist:${LD_LIBRARY_PATH:-}"
-          test "$(./dist/browserin-cef --version)" = "$version"
-          xvfb-run -a ./dist/browserin-cef --smoke-test
-          xvfb-run -a ./dist/browserin-cef --shell-smoke
-          xvfb-run -a ./dist/browserin-cef --isolation-probe
+          python3 packaging/verify-lifecycle.py --bundle ./dist/browserin-cef --version "$version"
           bash packaging/package-cef.sh "$version"
           python3 packaging/verify-lifecycle.py dist-packages/Browserin-linux-x64.deb --version "$version"
 
@@ -134,10 +128,7 @@ jobs:
           cargo +stable build --locked --release --bin browserin-cef --bin browserin-cef-helper
           cargo +stable run --locked --bin bundle-app -- --release -o dist
           app="dist/browserin-cef.app"
-          test "$("$app/Contents/MacOS/browserin-cef" --version)" = "$version"
-          "$app/Contents/MacOS/browserin-cef" --smoke-test
-          "$app/Contents/MacOS/browserin-cef" --shell-smoke
-          "$app/Contents/MacOS/browserin-cef" --isolation-probe
+          python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/browserin-cef" --version "$version"
           bash packaging/package-cef.sh "$version"
           python3 packaging/verify-lifecycle.py dist-packages/Browserin-macos-arm64.dmg --version "$version"
 

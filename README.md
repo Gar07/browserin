@@ -147,12 +147,16 @@ Lihat arsitektur data di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), pembagian
 - `desktop/` & `ports/desktop/` — Implementasi legacy `v1.1.x`, dipertahankan hingga cutover akhir `v2.0.0`.
 
 ```powershell
-# 1. Jalankan unit test & build target terpadu
+# Uji dan buat bundel Windows x64
 cargo test --manifest-path core/Cargo.toml --locked
-cargo test --manifest-path ports/desktop-cef/Cargo.toml --bin browserin-cef --locked
-cargo build --manifest-path ports/desktop-cef/Cargo.toml --release --bin browserin-cef --locked
-cargo run --manifest-path ports/desktop-cef/Cargo.toml --bin bundle-app --release -- -o dist
+cd ports/desktop-cef
+cargo test --locked
+# Windows x64
+cargo rustc --locked --release --lib --crate-type=cdylib
+cargo run --locked --bin bundle-app -- --release -o dist
 ```
+
+Jalankan `dist/browserin-cef.exe` bersama DLL di folder yang sama agar sandbox Windows aktif. Lihat [panduan build Linux dan macOS](docs/id/RILIS.md).
 
 </details>
 

@@ -19,7 +19,20 @@ Jalankan pengujian unit, pemeriksaan lint, dan penyusunan runtime dari dalam `po
 
 ```sh
 cargo test --locked
-cargo clippy --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
+```
+
+Pilih satu perintah build sesuai sistem operasi.
+
+| OS | Cargo |
+|---|---|
+| Windows x64 | `cargo rustc --locked --release --lib --crate-type=cdylib` |
+| Linux x64 | `cargo build --locked --release --bin browserin-cef` |
+| macOS arm64 | `cargo build --locked --release --bin browserin-cef --bin browserin-cef-helper` |
+
+Di Windows, siapkan CMake dan Ninja di `PATH`. Peluncur CEF di `dist/browserin-cef.exe` mengaktifkan sandbox dan memuat `browserin-cef.dll`. Keduanya harus berada dalam folder yang sama. Ukur ukuran peluncur, DLL, dan seluruh bundel secara terpisah.
+
+```sh
 cargo run --locked --bin bundle-app -- --release -o dist
 ```
 

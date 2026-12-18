@@ -1,4 +1,4 @@
-"""Exercise the Debian installer command without changing the host."""
+"""Exercise packaging checks without installing anything on the host."""
 
 import runpy
 import tempfile
@@ -8,6 +8,13 @@ from unittest.mock import patch
 
 
 class PackageTest(unittest.TestCase):
+    def test_successful_exit_without_isolation_evidence_is_rejected(self):
+        module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
+        with patch("subprocess.run") as run:
+            run.return_value.stdout = "ISOLATION_PROBE_OK: profiles=2"
+            with self.assertRaisesRegex(RuntimeError, "Missing isolation"):
+                module["run_smoke_flags"](Path("browserin-cef"), isolation=True)
+
     def test_oversized_windows_binary_is_rejected_before_launch(self):
         module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
         with tempfile.TemporaryDirectory() as temp:
