@@ -61,6 +61,11 @@ def seed_legacy_v1_data(local_base: Path, roaming_base: Path) -> None:
 
 def verify_migration_and_rollback(binary: Path, expected_version: str) -> None:
     """Verify --version, --migrate-check (with backup + intact v1 data), and --shell-smoke/--smoke-test."""
+    if os.name == "nt":
+        size = binary.stat().st_size
+        print(f"Windows executable: {size:,} bytes (excluding the bundled CEF runtime)")
+        if size >= 10_000_000:
+            raise RuntimeError("Windows executable must be smaller than 10 MB")
     ver = run(str(binary), "--version").stdout.strip()
     if ver != expected_version:
         raise RuntimeError(f"Expected version {expected_version}, got {ver}")

@@ -7,7 +7,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-class DebianPackageTest(unittest.TestCase):
+class PackageTest(unittest.TestCase):
+    def test_oversized_windows_binary_is_rejected_before_launch(self):
+        module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "browserin-cef.exe"
+            with binary.open("wb") as fixture:
+                fixture.truncate(10_000_000)
+            with patch("os.name", "nt"), patch("subprocess.run") as run:
+                with self.assertRaisesRegex(RuntimeError, "10 MB"):
+                    module["verify_migration_and_rollback"](binary, "2.0.0")
+                run.assert_not_called()
+
     def test_relative_package_is_installed_as_a_local_file(self):
         module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
         with tempfile.TemporaryDirectory(dir=".") as temp, patch("sys.platform", "linux"):
