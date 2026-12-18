@@ -6910,6 +6910,21 @@ wrap_client! {
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(SmokeLoadHandler::new(self.window.clone()))
         }
+
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(SmokeLifeSpanHandler::new())
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct SmokeLifeSpanHandler {}
+
+    impl LifeSpanHandler {
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            // The native window can disappear before CEF finishes closing its browser.
+            quit_message_loop();
+        }
     }
 }
 
@@ -6927,7 +6942,8 @@ wrap_load_handler! {
         ) {
             if frame.is_some_and(|f| f.is_main() != 0) {
                 println!("SMOKE_LOAD_END");
-                if let Some(win) = self.window.borrow().as_ref() {
+                let window = self.window.borrow().clone();
+                if let Some(win) = window {
                     win.close();
                 }
             }
@@ -6969,12 +6985,15 @@ wrap_window_delegate! {
         }
 
         fn can_close(&self, _window: Option<&mut Window>) -> c_int {
-            1
+            self.browser_view
+                .as_ref()
+                .and_then(|view| view.browser())
+                .and_then(|browser| browser.host())
+                .map_or(1, |host| host.try_close_browser())
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
             *self.window.borrow_mut() = None;
-            quit_message_loop();
         }
 
         fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {

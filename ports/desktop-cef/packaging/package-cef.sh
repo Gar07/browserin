@@ -68,9 +68,9 @@ EOF
     ;;
 
   Darwin-arm64)
-    src_app="$bundle_dir/browserin-cef.app"
+    src_app="$bundle_dir/Browserin.app"
     test -d "$src_app"
-    actual_version="$("$src_app/Contents/MacOS/browserin-cef" --version)"
+    actual_version="$("$src_app/Contents/MacOS/Browserin" --version)"
     if [[ "$actual_version" != "$version" ]]; then
       printf 'Binary version %s does not match requested %s\n' "$actual_version" "$version" >&2
       exit 1

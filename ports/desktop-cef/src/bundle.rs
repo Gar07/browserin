@@ -39,6 +39,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(target_os = "macos")]
     let bundle_path = {
+        // CEF derives helper names from the application name. Keep the same
+        // name for the bundle, main executable and helpers through installation.
+        std::fs::copy(target_dir.join("browserin-cef"), target_dir.join("Browserin"))?;
         let info = cef::build_util::mac::BundleInfo::new(
             "Browserin",
             "com.browserin.browser.cef-preview",
@@ -49,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cef::build_util::mac::bundle(
             &output_path,
             &target_dir,
-            "browserin-cef",
+            "Browserin",
             "browserin-cef-helper",
             None,
             info,

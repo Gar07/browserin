@@ -136,7 +136,7 @@ class PackageHost:
             self.binary = Path("/usr/bin/browserin")
         elif sys.platform == "darwin":
             self.app = temp_root / "Browserin.app"
-            self.binary = self.app / "Contents/MacOS/browserin-cef"
+            self.binary = self.app / "Contents/MacOS/Browserin"
         elif os.name == "nt":
             self.install_dir = temp_root / "install"
             self.binary = self.install_dir / "browserin-cef.exe"

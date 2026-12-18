@@ -115,9 +115,9 @@ jobs:
           version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
           cargo +stable build --locked --release --bin browserin-cef --bin browserin-cef-helper
           cargo +stable run --locked --bin bundle-app -- --release -o dist
-          app="dist/browserin-cef.app"
+          app="dist/Browserin.app"
           test -d "$app/Contents/Frameworks/Chromium Embedded Framework.framework"
-          test -d "$app/Contents/Frameworks/browserin-cef Helper.app"
-          python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/browserin-cef" --version "$version"
+          test -d "$app/Contents/Frameworks/Browserin Helper.app"
+          python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/Browserin" --version "$version"
           bash packaging/package-cef.sh "$version"
           python3 packaging/verify-lifecycle.py dist-packages/Browserin-macos-arm64.dmg --version "$version"

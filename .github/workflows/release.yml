@@ -127,8 +127,8 @@ jobs:
           version="$BROWSERIN_BUILD_VERSION"
           cargo +stable build --locked --release --bin browserin-cef --bin browserin-cef-helper
           cargo +stable run --locked --bin bundle-app -- --release -o dist
-          app="dist/browserin-cef.app"
-          python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/browserin-cef" --version "$version"
+          app="dist/Browserin.app"
+          python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/Browserin" --version "$version"
           bash packaging/package-cef.sh "$version"
           python3 packaging/verify-lifecycle.py dist-packages/Browserin-macos-arm64.dmg --version "$version"
 
