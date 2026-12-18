@@ -82,6 +82,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable run --locked --bin bundle-app -- --release -o dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/test-windows-console.ps1
           python packaging/verify-lifecycle.py --bundle dist/browserin-cef.exe --version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path dist-packages | Out-Null

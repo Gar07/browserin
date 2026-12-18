@@ -119,25 +119,26 @@ pub fn reveal_path_in_os(path: &Path) -> Result<(), String> {
 pub fn is_system_dark_mode() -> bool {
     #[cfg(windows)]
     {
-        // Query HKCU AppsUseLightTheme cleanly without extra Win32 crate bindings.
-        let out = Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-                "/v",
-                "AppsUseLightTheme",
-            ])
-            .output();
-        if let Ok(o) = out {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            if txt.contains("0x0") {
-                return true;
-            }
-            if txt.contains("0x1") {
-                return false;
-            }
-        }
-        false
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+        // Called for layout and state snapshots. A command-line query here can
+        // create a new terminal for every repaint of a GUI application.
+        let mut light = 1u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: the buffer is a writable DWORD and size is its capacity in bytes.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(std::ptr::addr_of_mut!(light).cast()),
+                Some(&mut size),
+            )
+        };
+        status.is_ok() && size == size_of::<u32>() as u32 && light == 0
     }
     #[cfg(target_os = "macos")]
     {

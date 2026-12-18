@@ -37,6 +37,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 cef = { version = "158.1", default-features = false, features = ["sandbox"] }
+windows = { version = "0.62", features = ["Win32_System_Registry"] }
 
 [target.'cfg(not(windows))'.dependencies]
 zeroize = "1"
