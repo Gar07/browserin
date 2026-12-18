@@ -15,6 +15,8 @@ The portable executable is at `target/release/browserin.exe`. Inno Setup puts it
 
 Record the raw EXE, portable ZIP, and installer sizes in bytes. The Windows packaging job fails above the raw EXE budget of 10,000,000 bytes. The preferred target is 5,000,000 bytes. The release profile uses symbol stripping, link-time optimization, and size optimization. Measure runtime on the same hardware when changing these flags. The system WebView2 runtime is installed separately from the Browserin packages.
 
+The x64 MSVC build links the Visual C++ runtime statically. Packaging checks the executable imports for redistributable DLLs. Verify the installer and portable build on a fresh VM with WebView2 Evergreen and no separately installed Visual C++ Redistributable.
+
 For the Gar07 Windows preview build, pass `--features gar07-preview` to the build command and `/DForkPreview=1` to ISCC. These select its install, registry, and app data identity. Push a `release/*` branch to build the release candidate for review. The Windows job builds one executable for the installer and portable packages, tests both installer languages, and writes Windows checksums. Check a manually downloaded package against the published manifest with `Get-FileHash -Algorithm SHA256`.
 
 The Windows app checks the release metadata for its own repository and opens the version's release page after validating the asset record and published checksum. Download and install from that page once you have verified the package.

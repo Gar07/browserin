@@ -59,6 +59,14 @@ jobs:
           }
           $bytes = (Get-Item -LiteralPath dist/Browserin-win-x64.exe).Length
           if ($bytes -gt 10000000) { throw "Raw executable exceeds the 10 MB budget ($bytes bytes)." }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (!$dumpbin) { throw 'The MSVC tools for inspecting Windows package imports were not found.' }
+          $imports = & $dumpbin /nologo /dependents dist/Browserin-win-x64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($imports -join "`n") -match '(?im)^\s*(?:vcruntime|msvcp|concrt|vcomp)\d+\w*\.dll\s*$') {
+            throw "The Windows executable requires a separate VC++ runtime: $($Matches[0].Trim())."
+          }
           Compress-Archive -LiteralPath dist/Browserin-win-x64.exe,LICENSE,THIRD_PARTY_NOTICES.md,core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt -DestinationPath dist/Browserin-win-x64.zip -CompressionLevel Optimal -Force
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) {
