@@ -4,9 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
@@ -69,10 +67,9 @@ pub fn validate_browser_password(password: &str) -> Result<(), String> {
 
 fn hash_browser_password(password: &str) -> Result<String, String> {
     validate_browser_password(password)?;
-    let salt = SaltString::generate(&mut OsRng);
     let mut pw_bytes = password.as_bytes().to_vec();
     let res = argon2_hasher()
-        .hash_password(&pw_bytes, &salt)
+        .hash_password(&pw_bytes)
         .map(|h| h.to_string())
         .map_err(|e| format!("Gagal memproses sandi browser: {e}"));
     pw_bytes.zeroize();
@@ -345,6 +342,26 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         (dir.join("lock.json"), dir)
+    }
+
+    #[test]
+    fn existing_argon2id_lock_remains_locked_until_verified() {
+        let (path, dir) = temp_lock_path();
+        let phc = "$argon2id$v=19$m=16384,t=2,p=1$AwMDAwMDAwMDAwMDAwMDAw$owZhlb8XIiv5pBUBwtyig2HjyotvLZF7WzK7unDVtyI";
+        save_config(
+            &path,
+            &BrowserLockConfig {
+                enabled: true,
+                verifier_phc: phc.into(),
+            },
+        )
+        .unwrap();
+        let lock = BrowserLockManager::new(path);
+        assert!(lock.is_locked());
+        assert!(lock.verify_and_unlock("wrong", 100).is_err());
+        lock.verify_and_unlock("browserin-qa", 101).unwrap();
+        assert!(!lock.is_locked());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
