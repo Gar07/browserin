@@ -129,3 +129,17 @@ Kedua `main` mencapai `11553270e6d386eeebc7dffc88680fd1dbeda121` setelah probe j
 | `release/browserin-windows-package-download` | `92af577d3628526425d4b4373595d26c1f3aa220` |
 
 Fork menerbitkan rc.7 pada `2d7536318839c80f11bef4e1249a639d1b8852f3`. Kelima paket dan manifest checksum terverifikasi setelah publikasi. The fork published rc.7 at the tested commit. All five packages and the checksum manifest were verified again after publication. [Prarilis / Prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.7) | [Paket / Packages](https://github.com/Gar07/browserin/actions/runs/48934086952) | [Uji paket / Lifecycle](https://github.com/Gar07/browserin/actions/runs/48935040492)
+
+### Pemisahan jalur pada 18 Desember 2026 / Channel split on 18 December 2026
+
+Kedua branch utama telah disinkronkan ke `a2c384376abd86cb758fd3f9388dae56b9d838b2`. Pemilik memilih CEF untuk versi 2. Jalur `release/browserin-native-preview` di fork mempertahankan WebView2 dan WebKit. Jalur ini menyatukan riwayat kualifikasi `37977f9` dengan perubahan CRT statis dari `2d75363`. Build kandidat `1.1.0-rc.8` untuk pengujian belum diterbitkan.
+
+Both default branches reached the same CEF commit. The fork keeps the system-engine Preview separate, with the static Windows runtime from rc.7 and the previous qualification record. An rc.8 CI build does not constitute a release.
+
+| Branch fork yang dibersihkan / Removed fork branch | SHA tersimpan / Preserved SHA |
+|---|---|
+| `release/browserin-native-vault` | `049e888405a1e5fa6b4043abceabd3dd240057f4` |
+| `release/browserin-official-lifecycle` | `fad54352b8db192d3be47e5a519e420da8a07c88` |
+| `release/browserin-three-platforms` | `1e758e1e6dcb3d75a00cd972d39e2576036a5484` |
+| `release/browserin-rc5` | `5cfa8d0e678feec809f59f3c031d4ffdd3c124e8` |
+| `release/browserin-rc7-qualification` | `37977f934547125b509dc81e9e4a20e9c6167418` |

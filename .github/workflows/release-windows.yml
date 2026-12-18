@@ -18,7 +18,7 @@ jobs:
     if: github.repository == 'Gar07/browserin' || github.repository == 'insansimple/browserin'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
       - name: Test and build the versioned Windows binary
         shell: pwsh
@@ -33,7 +33,7 @@ jobs:
             if ($env:BROWSERIN_CANDIDATE -cnotmatch '^[1-9][0-9]*$') { throw 'Candidate must be a positive number' }
             $version = "$baseVersion-rc.$env:BROWSERIN_CANDIDATE"
           } elseif ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $version = "$baseVersion-rc.1"
+            $version = "$baseVersion-rc.8"
           }
           $env:BROWSERIN_BUILD_VERSION = $version
           $features = @()
@@ -107,7 +107,7 @@ jobs:
             throw "Uninstall failed: $($operation.ExitCode)"
           }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Browserin-win-x64-artifacts
           path: dist/
@@ -128,7 +128,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal --component clippy
       - if: runner.os == 'Linux'
         run: |
@@ -144,7 +144,7 @@ jobs:
             [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]
             version="$version-rc.$CANDIDATE"
           elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            version="$version-rc.1"
+            version="$version-rc.8"
           fi
           export BROWSERIN_BUILD_VERSION="$version"
           features=()
@@ -217,7 +217,7 @@ jobs:
           codesign --verify --strict "$app"
           test "$("$app/Contents/MacOS/Browserin" --version)" = "$BROWSERIN_BUILD_VERSION"
           python3 packaging/unix/smoke.py "$app/Contents/MacOS/Browserin"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -228,8 +228,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Browserin-linux-x64.deb
           path: dist

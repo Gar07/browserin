@@ -1,5 +1,8 @@
 # Browserin
 
+> **Gar07 Browserin Preview**
+> This branch retains WebView2 on Windows and WebKitGTK and WKWebView on Linux and macOS. [Download the Preview prerelease](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.7) or visit the [official CEF project](https://github.com/insansimple/browserin). Preview packages use separate profile storage and an independent update channel. Candidate builds from CI are for testing until published.
+
 [Bahasa Indonesia](README.md) | [User guide](docs/USER_GUIDE.md) | [Platform support](docs/PLATFORMS.md) | [Architecture](docs/PROJECTS.en.md) | [Build and release](docs/RELEASE.md) | [Contributing](CONTRIBUTING.md)
 
 Browserin is a Rust desktop browser for people who work with several accounts or test several roles in the same web app. Tabs for different roles can share a window while using separate browser profile data. Windows Developer mode provides Dual-View and Mobile Sim for inspecting desktop and mobile layouts.

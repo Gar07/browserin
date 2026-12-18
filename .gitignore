@@ -15,4 +15,4 @@ dist/
 Thumbs.db
 desktop.ini
 /graphify-out/
-/packaging/unix/__pycache__/
+**/__pycache__/

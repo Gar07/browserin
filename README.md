@@ -14,6 +14,9 @@
 
 </div>
 
+> **Browserin Preview milik Gar07**
+> Branch ini mempertahankan WebView2 di Windows serta WebKitGTK dan WKWebView di Linux dan macOS. [Unduh prarilis Preview](https://github.com/Gar07/browserin/releases/tag/v1.1.0-rc.7) atau lihat [jalur CEF resmi](https://github.com/insansimple/browserin). Paket Preview memakai direktori data dan kanal pembaruan tersendiri. Nomor kandidat di artefak CI belum menandakan rilis publik.
+
 ---
 
 ## Apa Itu Browserin?
