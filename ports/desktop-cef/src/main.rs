@@ -5,6 +5,7 @@ mod isolation_probe;
 mod mac_app;
 mod migration;
 mod platform;
+mod registration;
 mod scheme;
 mod state;
 
