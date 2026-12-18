@@ -244,7 +244,7 @@ enum UiEvent {
     Accelerator(c_int),
     WindowResized(Size),
     WindowMoved,
-    ShellPaneLoaded,
+    ShellPaneLoaded(Frame),
     ShellRendered(usize),
     ProfileContextReady {
         profile_id: String,
@@ -1406,6 +1406,20 @@ impl ShellHost {
             0
         };
 
+        // Adding a BrowserView to a window starts a renderer. Keep simulation
+        // controls detached until the first Dual-View or Mobile Sim session.
+        if matches!(mode, 1 | 2) && View::from(&self.stage_bar_bv).parent_view().is_none() {
+            self.stage_panel.add_child_view_at(Some(&mut View::from(&self.stage_bar_bv)), 0);
+            for (panel, top, bottom) in [
+                (&self.monitor_bezel_panel, &self.mon_top_bv, &self.mon_bot_bv),
+                (&self.phone_bezel_panel, &self.phone_top_bv, &self.phone_bot_bv),
+            ] {
+                panel.add_child_view_at(Some(&mut View::from(top)), 0);
+                panel.add_child_view(Some(&mut View::from(bottom)));
+            }
+            self.phone_inner_panel.add_child_view(Some(&mut View::from(&self.vk_bv)));
+        }
+
         if let Some(aid) = aid_opt {
             let active_bv = if mode == 3 {
                 self.tabs_mobile_bv.get(&aid).cloned()
@@ -1794,13 +1808,18 @@ impl ShellHost {
 
         View::from(&self.shell_top_bv).set_visible(if locked || dom_fs { 0 } else { 1 });
         View::from(&self.body_panel).set_visible(if locked { 0 } else { 1 });
+        if locked && View::from(&self.lock_bv).parent_view().is_none() {
+            self.root_panel.add_child_view(Some(&mut View::from(&self.lock_bv)));
+        }
         View::from(&self.lock_bv).set_visible(if locked { 1 } else { 0 });
 
         if locked {
             self.root_layout.set_flex_for_view(Some(&mut View::from(&self.lock_bv)), 1);
             self.root_layout.set_flex_for_view(Some(&mut View::from(&self.body_panel)), 0);
         } else {
-            self.root_layout.set_flex_for_view(Some(&mut View::from(&self.lock_bv)), 0);
+            if View::from(&self.lock_bv).parent_view().is_some() {
+                self.root_layout.set_flex_for_view(Some(&mut View::from(&self.lock_bv)), 0);
+            }
             self.root_layout.set_flex_for_view(Some(&mut View::from(&self.body_panel)), 1);
         }
 
@@ -1820,12 +1839,12 @@ impl ShellHost {
         let left_bounds = compute_drawer_overlay_rect(DrawerSide::Left, win_w, body_h, top_h);
         let right_bounds = compute_drawer_overlay_rect(DrawerSide::Right, win_w, body_h, top_h);
         let left_activated = sync_drawer_overlay(
-            self.left_overlay.as_ref(),
+            &self.window, &self.left_drawer_bv, &mut self.left_overlay,
             !locked && !dom_fs && self.state.left_drawer_open,
             left_bounds,
         );
         let right_activated = sync_drawer_overlay(
-            self.right_overlay.as_ref(),
+            &self.window, &self.right_drawer_bv, &mut self.right_overlay,
             !locked && !dom_fs && self.state.right_drawer.is_some(),
             right_bounds,
         );
@@ -1835,6 +1854,9 @@ impl ShellHost {
         let minimized = self.window.is_minimized() != 0;
         let client_b = self.window.client_area_bounds_in_screen();
         let main_hwnd = cef_handle_to_isize(self.window.window_handle());
+        if modal_open && !minimized && self.modal_win.is_none() {
+            self.modal_win = self.create_popup(&self.modal_bv, false, 440, 300);
+        }
         if let Some(mwin) = self.modal_win.as_ref() {
             let mwin_hwnd = cef_handle_to_isize(mwin.window_handle());
             if modal_open && !minimized {
@@ -1902,7 +1924,14 @@ impl ShellHost {
         }
     }
 
-    fn sync_suggest_overlay(&self) {
+    fn create_popup(&self, view: &BrowserView, menu: bool, width: i32, height: i32) -> Option<Window> {
+        let mut delegate = PopupOverlayWindowDelegate::new(
+            self.window.clone(), view.clone(), menu, 8, width, height,
+        );
+        window_create_top_level(Some(&mut delegate))
+    }
+
+    fn sync_suggest_overlay(&mut self) {
         let locked = self.state.lock.is_locked();
         let modal_open = self.state.modal.is_some();
         let minimized = self.window.is_minimized() != 0;
@@ -1912,6 +1941,9 @@ impl ShellHost {
             && !minimized
             && self.state.omnibox_open
             && !suggestions.is_empty();
+        if show_suggest && self.suggest_win.is_none() {
+            self.suggest_win = self.create_popup(&self.suggest_bv, true, 560, 220);
+        }
         if let Some(swin) = self.suggest_win.as_ref() {
             if show_suggest {
                 let win_w = self.window_size.width.max(760);
@@ -1968,7 +2000,7 @@ impl ShellHost {
         }
     }
 
-    fn sync_pw_prompt_overlay(&self) {
+    fn sync_pw_prompt_overlay(&mut self) {
         let locked = self.state.lock.is_locked();
         let modal_open = self.state.modal.is_some();
         let minimized = self.window.is_minimized() != 0;
@@ -1977,6 +2009,9 @@ impl ShellHost {
             && !minimized
             && self.dom_fullscreen.is_none()
             && self.state.pending_password_prompt.is_some();
+        if show_pw && self.pw_win.is_none() {
+            self.pw_win = self.create_popup(&self.pw_bv, true, 344, 152);
+        }
         if let Some(pwin) = self.pw_win.as_ref() {
             if show_pw {
                 let top_h = self.state.topbar_height_dip();
@@ -2015,7 +2050,7 @@ impl ShellHost {
         }
     }
 
-    fn push_snapshot(&self) {
+    fn snapshot_script(&self) -> CefString {
         let raw_json = self.state.build_snapshot_json();
         let safe_json = raw_json
             .replace('\u{2028}', "\\u2028")
@@ -2023,7 +2058,11 @@ impl ShellHost {
         let script = format!(
             "if (window.__browserinUpdateState) {{ window.__browserinUpdateState({safe_json}); }}"
         );
-        let code = CefString::from(script.as_str());
+        CefString::from(script.as_str())
+    }
+
+    fn push_snapshot(&self) {
+        let code = self.snapshot_script();
         for bv in [
             &self.shell_top_bv,
             &self.left_drawer_bv,
@@ -2537,8 +2576,22 @@ impl ShellHost {
         self.push_snapshot();
     }
 
-    fn maybe_finish_shell_smoke(&self) {
-        if !self.shell_smoke {
+    fn maybe_open_smoke_drawer(&mut self) {
+        if !self.shell_smoke || self.state.left_drawer_open {
+            return;
+        }
+        if self.shell_rendered_tabs != Some(1) || self.tabs_bv.is_empty() {
+            return;
+        }
+        if self.left_overlay.is_some() || self.modal_win.is_some() || self.stage_bar_bv.browser().is_some() {
+            eprintln!("SHELL_SMOKE_FAIL: hidden controls initialized before use");
+            std::process::exit(1);
+        }
+        self.handle_command(ShellCommand::ToggleLeftDrawer);
+    }
+
+    fn finish_shell_smoke(&self) {
+        if !self.shell_smoke || !self.state.left_drawer_open {
             return;
         }
         let Some(rendered_tabs) = self.shell_rendered_tabs else {
@@ -3279,12 +3332,22 @@ impl ShellHost {
                     self.sync_layout_panes();
                 }
             }
-            UiEvent::ShellPaneLoaded => {
-                self.push_snapshot();
+            UiEvent::ShellPaneLoaded(frame) => {
+                // Initializing one pane must not re-render every other pane.
+                if frame.is_valid() != 0 {
+                    let url = CefString::from(&frame.url()).to_string();
+                    if !url.starts_with("browserin://shell/") {
+                        return;
+                    }
+                    frame.execute_java_script(Some(&self.snapshot_script()), None, 0);
+                    if url == "browserin://shell/?pane=bookmarks" {
+                        self.finish_shell_smoke();
+                    }
+                }
             }
             UiEvent::ShellRendered(count) => {
                 self.shell_rendered_tabs = Some(count);
-                self.maybe_finish_shell_smoke();
+                self.maybe_open_smoke_drawer();
             }
             UiEvent::ProfileContextReady { profile_id, ctx } => {
                 self.initializing_contexts.remove(&profile_id);
@@ -3297,7 +3360,7 @@ impl ShellHost {
                     self.sync_active_tab_visibility();
                     self.push_snapshot();
                 }
-                self.maybe_finish_shell_smoke();
+                self.maybe_open_smoke_drawer();
             }
             UiEvent::NativeMenuTriggered(act) => {
                 self.active_menu = None;
@@ -3377,9 +3440,6 @@ impl ShellHost {
     fn handle_command(&mut self, cmd: ShellCommand) {
         self.state.touch_activity();
         match cmd {
-            ShellCommand::Ready => {
-                self.push_snapshot();
-            }
             ShellCommand::WindowMinimize => {
                 self.window.minimize();
             }
@@ -5159,7 +5219,6 @@ wrap_window_delegate! {
         radius_dip: i32,
         init_width: c_int,
         init_height: c_int,
-        win_slot: Rc<RefCell<Option<Window>>>,
     }
 
     impl ViewDelegate {}
@@ -5169,7 +5228,6 @@ wrap_window_delegate! {
     impl WindowDelegate {
         fn on_window_created(&self, window: Option<&mut Window>) {
             if let Some(win) = window {
-                *self.win_slot.borrow_mut() = Some(win.clone());
                 let mut v = View::from(&self.bv);
                 win.add_child_view(Some(&mut v));
                 win.hide();
@@ -5600,21 +5658,16 @@ wrap_window_delegate! {
             if let Some(mml) = monitor_mid_panel.get_layout().and_then(|x| x.as_box_layout()) {
                 mml.set_flex_for_view(Some(&mut View::from(&monitor_inner_panel)), 1);
             }
-            monitor_bezel_panel.add_child_view(Some(&mut View::from(&mon_top_bv)));
             monitor_bezel_panel.add_child_view(Some(&mut View::from(&monitor_mid_panel)));
-            monitor_bezel_panel.add_child_view(Some(&mut View::from(&mon_bot_bv)));
             if let Some(ml) = monitor_bezel_panel.get_layout().and_then(|x| x.as_box_layout()) {
                 ml.set_flex_for_view(Some(&mut View::from(&monitor_mid_panel)), 1);
             }
 
-            phone_inner_panel.add_child_view(Some(&mut View::from(&vk_bv)));
             phone_mid_panel.add_child_view(Some(&mut View::from(&phone_inner_panel)));
             if let Some(pml) = phone_mid_panel.get_layout().and_then(|x| x.as_box_layout()) {
                 pml.set_flex_for_view(Some(&mut View::from(&phone_inner_panel)), 1);
             }
-            phone_bezel_panel.add_child_view(Some(&mut View::from(&phone_top_bv)));
             phone_bezel_panel.add_child_view(Some(&mut View::from(&phone_mid_panel)));
-            phone_bezel_panel.add_child_view(Some(&mut View::from(&phone_bot_bv)));
             if let Some(pl) = phone_bezel_panel.get_layout().and_then(|x| x.as_box_layout()) {
                 pl.set_flex_for_view(Some(&mut View::from(&phone_mid_panel)), 1);
             }
@@ -5630,7 +5683,6 @@ wrap_window_delegate! {
                 rl.set_flex_for_view(Some(&mut View::from(&stage_main_panel)), 1);
             }
 
-            stage_panel.add_child_view(Some(&mut View::from(&stage_bar_bv)));
             stage_panel.add_child_view(Some(&mut View::from(&stage_row_panel)));
             if let Some(sl) = stage_panel.get_layout().and_then(|x| x.as_box_layout()) {
                 sl.set_flex_for_view(Some(&mut View::from(&stage_row_panel)), 1);
@@ -5642,69 +5694,12 @@ wrap_window_delegate! {
 
             let mut top_v = View::from(&top_bv);
             let mut body_v = View::from(&body_panel);
-            let mut lock_v = View::from(&lock_bv);
-            lock_v.set_visible(0);
             root_panel.add_child_view(Some(&mut top_v));
             root_panel.add_child_view(Some(&mut body_v));
-            root_panel.add_child_view(Some(&mut lock_v));
             root_layout.set_flex_for_view(Some(&mut body_v), 1);
 
             let mut root_v = View::from(&root_panel);
             window.add_child_view(Some(&mut root_v));
-
-            // Floating sidebar overlays (tidak mendorong/menyusutkan lebar stage halaman web)
-            let mut left_v = View::from(&left_bv);
-            let left_overlay =
-                window.add_overlay_view(Some(&mut left_v), DockingMode::CUSTOM, 1);
-            if let Some(ov) = left_overlay.as_ref() {
-                ov.set_visible(0);
-            }
-
-            let mut right_v = View::from(&right_bv);
-            let right_overlay =
-                window.add_overlay_view(Some(&mut right_v), DockingMode::CUSTOM, 1);
-            if let Some(ov) = right_overlay.as_ref() {
-                ov.set_visible(0);
-            }
-
-            let suggest_win_slot = Rc::new(RefCell::new(None));
-            let mut suggest_del = PopupOverlayWindowDelegate::new(
-                window.clone(),
-                suggest_bv.clone(),
-                true,
-                8,
-                560,
-                220,
-                Rc::clone(&suggest_win_slot),
-            );
-            let _ = window_create_top_level(Some(&mut suggest_del));
-            let suggest_win = suggest_win_slot.borrow_mut().take();
-
-            let modal_win_slot = Rc::new(RefCell::new(None));
-            let mut modal_del = PopupOverlayWindowDelegate::new(
-                window.clone(),
-                modal_bv.clone(),
-                false,
-                8,
-                440,
-                300,
-                Rc::clone(&modal_win_slot),
-            );
-            let _ = window_create_top_level(Some(&mut modal_del));
-            let modal_win = modal_win_slot.borrow_mut().take();
-
-            let pw_win_slot = Rc::new(RefCell::new(None));
-            let mut pw_del = PopupOverlayWindowDelegate::new(
-                window.clone(),
-                pw_bv.clone(),
-                true,
-                8,
-                344,
-                152,
-                Rc::clone(&pw_win_slot),
-            );
-            let _ = window_create_top_level(Some(&mut pw_del));
-            let pw_win = pw_win_slot.borrow_mut().take();
 
             // Keyboard accelerators global
             window.set_accelerator(CMD_NEW_TAB, 0x54, 0, 1, 0, 1);
@@ -5810,11 +5805,11 @@ wrap_window_delegate! {
                 root_panel,
                 root_layout,
                 stage_panel,
-                left_overlay,
-                right_overlay,
-                suggest_win,
-                modal_win,
-                pw_win,
+                left_overlay: None,
+                right_overlay: None,
+                suggest_win: None,
+                modal_win: None,
+                pw_win: None,
                 last_modal_size: None,
                 active_menu: None,
                 cef_download_cbs: HashMap::new(),
@@ -6065,8 +6060,8 @@ wrap_load_handler! {
             frame: Option<&mut Frame>,
             _http_status_code: c_int,
         ) {
-            if frame.is_some_and(|f| f.is_main() != 0) {
-                push_ui_event(UiEvent::ShellPaneLoaded);
+            if let Some(frame) = frame.filter(|f| f.is_main() != 0) {
+                push_ui_event(UiEvent::ShellPaneLoaded(frame.clone()));
             }
         }
 
@@ -7512,11 +7507,16 @@ fn should_reclaim_omnibox_focus(
 
 /// Menyelaraskan satu overlay sidebar hanya saat visibilitas atau ukurannya benar-benar berubah.
 fn sync_drawer_overlay(
-    ov: Option<&OverlayController>,
+    window: &Window,
+    view: &BrowserView,
+    overlay: &mut Option<OverlayController>,
     want_visible: bool,
     target_bounds: Rect,
 ) -> bool {
-    let Some(ov) = ov else {
+    if want_visible && overlay.is_none() {
+        *overlay = window.add_overlay_view(Some(&mut View::from(view)), DockingMode::CUSTOM, 1);
+    }
+    let Some(ov) = overlay.as_ref() else {
         return false;
     };
     let plan = plan_overlay_sync(

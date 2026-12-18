@@ -492,7 +492,6 @@ pub struct DragRegionInput {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ShellCommand {
-    Ready,
     WindowMinimize,
     WindowToggleMaximize,
     WindowClose,

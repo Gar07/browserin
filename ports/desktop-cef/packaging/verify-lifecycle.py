@@ -19,6 +19,7 @@ def run(*args, env=None, timeout=300):
     try:
         return subprocess.run(args, check=True, env=env, text=True, capture_output=True, timeout=timeout)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        print(exc.stdout, file=sys.stderr)
         print(exc.stderr, file=sys.stderr)
         raise
 
@@ -120,8 +121,13 @@ def verify_migration_and_rollback(binary: Path, expected_version: str) -> None:
 
 def run_smoke_flags(binary: Path, *, isolation=False) -> None:
     prefix = ["xvfb-run", "-a"] if sys.platform == "linux" and not os.environ.get("DISPLAY") else []
-    run(*prefix, str(binary), "--smoke-test", timeout=90)
-    run(*prefix, str(binary), "--shell-smoke", timeout=90)
+    load = run(*prefix, str(binary), "--smoke-test", timeout=90)
+    if "SMOKE_LOAD_END" not in load.stdout.splitlines():
+        raise RuntimeError("Missing main frame load result")
+    shell = run(*prefix, str(binary), "--shell-smoke", timeout=90)
+    if not any(line.startswith("SHELL_SMOKE_OK: rendered_tabs=1 top=") for line in shell.stdout.splitlines()):
+        raise RuntimeError("Missing rendered shell tab or layout result")
+    print(shell.stdout.strip())
     if isolation:
         probe = run(*prefix, str(binary), "--isolation-probe", timeout=150)
         if "ISOLATION_PROBE_OK: profiles=2 ephemeral=2 popup_inherited=true restart_persisted=true" not in probe.stdout:
