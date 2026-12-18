@@ -42,7 +42,9 @@ Setelah `dist/` tersusun, paketkan per platform dari `ports/desktop-cef/`:
 - **Linux (`x64` `.deb`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `/opt/browserin/`, peluncur `/usr/bin/browserin`, entri desktop, ikon, dan pemberitahuan lisensi ke `dist-packages/Browserin-linux-x64.deb`.
 - **macOS (`arm64` `.dmg`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `Browserin.app` beserta ikon dan helper ke `dist-packages/Browserin-macos-arm64.dmg`. Untuk rilis publik macOS, aplikasi wajib ditandatangani dengan **Apple Developer ID** dan melalui **Notarization** agar tidak diblokir Gatekeeper.
 
-Untuk memverifikasi pemasangan bersih, migrasi profil otomatis non-destruktif `v1.1.x` -> `v2.0` (menjaga data `com.browserin.browser` asli + cadangan `backups/v1-pre-cef`), upgrade, dan uninstall di tiap OS:
+Di Windows, jalankan `./scripts/test-windows-console.ps1` dari PowerShell pada desktop uji yang menganggur. Skrip memeriksa bahwa satu tab tampil tanpa proses Windows Terminal atau OpenConsole baru. Skrip tidak menutup terminal pengguna. Di macOS, skrip pengemasan memberi ID tersendiri kepada setiap helper, menandatangani komponen dari dalam ke luar, lalu menguji aplikasi yang sama sebelum membuat DMG. Tanda tangan ad hoc hanya untuk pengujian.
+
+Gunakan mesin uji terpisah untuk perintah berikut. Skrip memasang dan menghapus aplikasi. Skrip memeriksa migrasi data contoh dari `v1.1.x` ke `v2.0`, mempertahankan data sumber dan cadangan `backups/v1-pre-cef`, lalu menguji peluncuran serta isolasi profil setelah pemasangan ulang versi yang sama. Uji peningkatan dari paket lama dan pemulihan versi sebelumnya tetap diperlukan.
 
 ```sh
 python3 packaging/verify-lifecycle.py <jalur-paket> --version <versi>

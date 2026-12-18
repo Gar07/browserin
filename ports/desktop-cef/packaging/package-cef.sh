@@ -97,14 +97,38 @@ EOF
     plist="$app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $app_name" "$plist" || /usr/libexec/PlistBuddy -c "Add :CFBundleName string $app_name" "$plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile Browserin.icns" "$plist" || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string Browserin.icns" "$plist"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version%%-*}" "$plist" || true
-    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${version%%-*}" "$plist" || true
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version%%-*}" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${version%%-*}" "$plist"
     plutil -lint "$plist"
 
-    # Note: Public releases require Apple Developer ID signing and notarization; CI uses ad-hoc signing.
-    codesign --force --deep --sign - "$app"
+    # cef-rs copies the parent bundle ID into every helper. Give each process
+    # its own identity, then seal nested code before signing the outer app.
+    frameworks="$app/Contents/Frameworks"
+    framework="$frameworks/Chromium Embedded Framework.framework"
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
+    for helper in "$frameworks"/Browserin\ Helper*.app; do
+      case "${helper##*/}" in
+        "Browserin Helper.app") suffix=helper ;;
+        "Browserin Helper (Renderer).app") suffix=helper.renderer ;;
+        "Browserin Helper (GPU).app") suffix=helper.gpu ;;
+        "Browserin Helper (Plugin).app") suffix=helper.plugin ;;
+        "Browserin Helper (Alerts).app") suffix=helper.alerts ;;
+        *) printf 'Unknown CEF helper: %s\n' "$helper" >&2; exit 1 ;;
+      esac
+      /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id.$suffix" "$helper/Contents/Info.plist"
+      codesign --force --sign - "$helper"
+    done
+    for library in "$framework"/Libraries/*.dylib; do
+      if [[ -f "$library" ]]; then codesign --force --sign - "$library"; fi
+    done
+    codesign --force --sign - "$framework"
+    codesign --force --sign - "$app"
     codesign --verify --strict --deep "$app"
 
+    # Test the same ad-hoc signature and helpers that will ship in this image.
+    # Public distribution still requires Developer ID and notarization.
+    python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/Browserin" --version "$version"
+    codesign --verify --strict --deep "$app"
     ln -s /Applications "$root/Applications"
     output="$out_dir/Browserin-macos-arm64.dmg"
     hdiutil create -volname "$app_name" -srcfolder "$root" -format UDZO -ov "$output"

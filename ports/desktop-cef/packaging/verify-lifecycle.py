@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -135,6 +136,21 @@ def run_smoke_flags(binary: Path, *, isolation=False) -> None:
         print(probe.stdout.strip())
 
 
+def verify_mac_helpers(app: Path) -> None:
+    contents = app / "Contents"
+    identifiers = {plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIdentifier"]}
+    helpers = list((contents / "Frameworks").glob("Browserin Helper*.app"))
+    for name in ("Browserin Helper.app", "Browserin Helper (Renderer).app", "Browserin Helper (GPU).app"):
+        if contents / "Frameworks" / name not in helpers:
+            raise RuntimeError(f"Missing CEF helper: {name}")
+    for helper in helpers:
+        info = plistlib.loads((helper / "Contents/Info.plist").read_bytes())
+        identifier = info["CFBundleIdentifier"]
+        if not identifier or identifier in identifiers:
+            raise RuntimeError(f"Missing or duplicate bundle identifier for {helper.name}")
+        identifiers.add(identifier)
+
+
 class PackageHost:
     def __init__(self, temp_root: Path):
         self.temp_root = temp_root
@@ -162,6 +178,7 @@ class PackageHost:
                     shutil.rmtree(self.app)
                 run("ditto", str(mount / "Browserin.app"), str(self.app))
                 run("codesign", "--verify", "--strict", "--deep", str(self.app))
+                verify_mac_helpers(self.app)
             finally:
                 run("hdiutil", "detach", str(mount))
         else:
@@ -213,6 +230,7 @@ def main() -> None:
             # 2. In-place upgrade / re-install check
             host.install(args.package)
             verify_migration_and_rollback(host.binary, args.version)
+            run_smoke_flags(host.binary, isolation=True)
         finally:
             # 3. Clean uninstall
             host.uninstall()

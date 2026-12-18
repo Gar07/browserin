@@ -42,7 +42,9 @@ Assemble platform installers and archives inside `ports/desktop-cef/`:
 - **Linux (`x64` `.deb`)**: Run `bash packaging/package-cef.sh <version>` to package `/opt/browserin/`, `/usr/bin/browserin`, desktop entry, icon, and notices into `dist-packages/Browserin-linux-x64.deb`.
 - **macOS (`arm64` `.dmg`)**: Run `bash packaging/package-cef.sh <version>` to assemble `Browserin.app` with helpers and icons into `dist-packages/Browserin-macos-arm64.dmg`. Public macOS releases should be signed with an **Apple Developer ID** certificate and **notarized** (`notarytool`) before distribution so Gatekeeper does not block launch.
 
-To verify clean installation, automatic non-destructive `v1.1.x` -> `v2.0` profile migration (preserving original `com.browserin.browser` data + `backups/v1-pre-cef` for rollback), upgrade, and uninstall on each OS:
+On an idle Windows test desktop, run `./scripts/test-windows-console.ps1` in PowerShell. It checks that a tab renders without starting a new Windows Terminal or OpenConsole process. It never closes user terminals. On macOS, packaging assigns a distinct identifier to each helper, signs nested code first and tests the signed app before creating the DMG. Ad hoc signatures are for testing only.
+
+Use a dedicated test machine for the following command. It installs and removes the app. It verifies migration of sample `v1.1.x` data to `v2.0`, preservation of the source data and `backups/v1-pre-cef`, then launch and profile isolation after a same-version reinstall. A real upgrade from an older package and a rollback still need separate tests.
 
 ```sh
 python3 packaging/verify-lifecycle.py <package-path> --version <version>

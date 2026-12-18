@@ -1,5 +1,6 @@
 """Exercise packaging checks without installing anything on the host."""
 
+import plistlib
 import runpy
 import tempfile
 import unittest
@@ -8,6 +9,25 @@ from unittest.mock import Mock, patch
 
 
 class PackageTest(unittest.TestCase):
+    def test_mac_helpers_have_unique_bundle_identifiers(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))["verify_mac_helpers"]
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "Browserin.app"
+            contents = app / "Contents"
+            contents.mkdir(parents=True)
+            parent = plistlib.dumps({"CFBundleIdentifier": "org.test.browser"})
+            (contents / "Info.plist").write_bytes(parent)
+            with self.assertRaisesRegex(RuntimeError, "Missing CEF helper"):
+                verify(app)
+            for index, suffix in enumerate(("", " (Renderer)", " (GPU)")):
+                helper = contents / "Frameworks" / f"Browserin Helper{suffix}.app" / "Contents"
+                helper.mkdir(parents=True)
+                (helper / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": f"org.test.helper{index}"}))
+            verify(app)
+            (helper / "Info.plist").write_bytes(parent)
+            with self.assertRaisesRegex(RuntimeError, "duplicate"):
+                verify(app)
+
     def test_successful_exit_without_isolation_evidence_is_rejected(self):
         module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
         with patch("subprocess.run") as run:
