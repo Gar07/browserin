@@ -11,7 +11,9 @@ impl BrowserWindow {
                     // navigation now that the controller exists.
                     if tab_id == AI_TEXT_CTRL_ID {
                         if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                            if self.ai_pending_text_prompt.is_some() {
+                            if let Some(url) = self.ai_pending_text_url.take() {
+                                ctrl.navigate(&url);
+                            } else if self.ai_pending_text_prompt.is_some() {
                                 ctrl.navigate(AI_TEXT_GENERATOR_URL);
                             }
                         }
@@ -38,6 +40,7 @@ impl BrowserWindow {
                         self.ai_chat_busy = false;
                         self.ai_chat_status = format!("Gagal memuat AI: {error}");
                         self.ai_pending_text_prompt = None;
+                        self.ai_pending_text_url = None;
                         if self.drawer.is_some() {
                             self.sync_drawer(false);
                         }

@@ -166,6 +166,7 @@ const TIMER_SLEEP_TICK: usize = 103;
 const TIMER_PASSWORD_REVEAL: usize = 104;
 const TIMER_CLIPBOARD_CLEAR: usize = 105;
 const TIMER_SESSION_SAVE: usize = 106;
+const TIMER_AI_WATCHDOG: usize = 107;
 /// How long a revealed vault password stays visible before auto-hiding.
 const PASSWORD_REVEAL_SECS: u64 = 15;
 /// How long a copied vault password stays on the clipboard before the
@@ -214,13 +215,22 @@ fn build_ai_image_url(prompt: &str) -> String {
     )
 }
 
+/// URL for the text generator's own auto-send (`?prompt=&auto=1`):
+/// the page waits for its AI plugin internally before sending.
+fn build_ai_text_url(prompt: &str) -> String {
+    format!(
+        "{AI_TEXT_GENERATOR_URL}?prompt={}&auto=1",
+        percent_encode_component(prompt)
+    )
+}
+
 /// Poller injected into the hidden text-generator controller: reports
 /// `browserinText` status/output changes back to the shell bridge.
 const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var st=window.browserinText?window.browserinText.getStatus():'',out=window.browserinText?window.browserinText.getOutput():'';var key=st+'|'+out;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out});}}}catch(e){}},400);})();"#;
 
 /// Poller injected into the hidden image-generator controller: on a
 /// finished state it posts the generated data URLs to the shell.
-const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st});}if(st==='done'||st==='stopped'||st==='error'){var imgs=[];try{var r=await window.imgGen.get();imgs=(r&&r.images)||[];}catch(e){}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
+const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
 
 /// Script that waits for the text generator's AI plugin and then
 /// sends `prompt` through its public `browserinText.sendPrompt` API.
@@ -1292,6 +1302,10 @@ pub struct BrowserWindow {
     ai_env_key: Option<String>,
     /// Chat prompt waiting for the hidden controller's NavCompleted.
     ai_pending_text_prompt: Option<String>,
+    /// Chat URL (`?prompt=&auto=1`) waiting for the hidden controller
+    /// to be created (short/medium prompts use the generator's own
+    /// URL auto-send, which waits for its AI plugin internally).
+    ai_pending_text_url: Option<String>,
     /// Image URL waiting for the hidden controller to be created.
     ai_pending_image_url: Option<String>,
     pending_dns_profiles: HashSet<String>,
@@ -1629,6 +1643,7 @@ pub fn create_browser_window(
         ai_last_image_prompt: String::new(),
         ai_env_key: None,
         ai_pending_text_prompt: None,
+        ai_pending_text_url: None,
         ai_pending_image_url: None,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
@@ -2044,6 +2059,7 @@ impl BrowserWindow {
             self.controllers.borrow_mut().remove(id);
             self.ai_env_key = None;
             self.ai_pending_text_prompt = None;
+            self.ai_pending_text_url = None;
             self.ai_pending_image_url = None;
         }
         self.ai_env_key = Some(key);
@@ -2082,7 +2098,14 @@ impl BrowserWindow {
                 initial_url: "about:blank".to_string(),
                 download_prefs_provider: self.make_download_prefs_provider(),
                 bounds: RECT { left: 0, top: 0, right: 1, bottom: 1 },
-                visible: false,
+                // Deliberately visible at 1x1: a WebView2 controller
+                // with IsVisible=false reports a hidden document, so
+                // Chromium throttles its timers (the generator's
+                // plugin-wait and our result pollers) to ~1/min,
+                // which made chat/image requests appear dead. A 1x1
+                // visible controller is effectively invisible to the
+                // user but keeps the page "visible" to Chromium.
+                visible: true,
                 zoom_factor: 1.0,
                 bg_color: palette_bg_rgb(&self.palette),
                 mobile_emulation: None,
@@ -2113,14 +2136,38 @@ impl BrowserWindow {
         });
         self.ai_chat_busy = true;
         self.ai_chat_status = "Memuat AI...".to_string();
-        self.ai_pending_text_prompt = Some(prompt.to_string());
-        if self.ensure_ai_controller(false) {
+        self.ai_pending_text_prompt = None;
+        self.ai_pending_text_url = None;
+        // Short/medium prompts use the generator's own URL auto-send
+        // (`?prompt=&auto=1`), which waits for its AI plugin
+        // internally before sending. Long prompts (page context)
+        // are injected on NavCompleted to avoid URL length limits.
+        // Pending state is stored only after `ensure_ai_controller`
+        // returns: its env-mismatch cleanup clears pending fields,
+        // so storing before the call could drop the queued request.
+        if prompt.chars().count() <= 3000 {
+            let url = build_ai_text_url(prompt);
+            if self.ensure_ai_controller(false) {
+                if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                    ctrl.navigate(&url);
+                } else {
+                    eprintln!("AI chat: controller vanished before navigate");
+                    self.ai_pending_text_url = Some(url);
+                }
+            } else {
+                self.ai_pending_text_url = Some(url);
+            }
+        } else if self.ensure_ai_controller(false) {
             if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
                 ctrl.navigate(AI_TEXT_GENERATOR_URL);
             } else {
                 eprintln!("AI chat: controller vanished before navigate");
+                self.ai_pending_text_prompt = Some(prompt.to_string());
             }
+        } else {
+            self.ai_pending_text_prompt = Some(prompt.to_string());
         }
+        self.arm_ai_watchdog();
         if self.drawer.is_some() {
             self.sync_drawer(false);
         }
@@ -2152,7 +2199,52 @@ impl BrowserWindow {
         } else {
             self.ai_pending_image_url = Some(url);
         }
+        self.arm_ai_watchdog();
         if self.drawer.is_some() {
+            self.sync_drawer(false);
+        }
+    }
+
+    /// Arms the AI watchdog: if neither chat nor image produces a
+    /// terminal status within 180 s, the sidebar shows a visible
+    /// timeout error instead of hanging on "Memuat AI..." forever.
+    fn arm_ai_watchdog(&mut self) {
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_AI_WATCHDOG, 180_000, None);
+        }
+    }
+
+    fn disarm_ai_watchdog(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_AI_WATCHDOG);
+        }
+    }
+
+    fn ai_watchdog_tick(&mut self) {
+        let mut changed = false;
+        if self.ai_chat_busy {
+            self.ai_chat_busy = false;
+            self.ai_chat_status =
+                "Gagal: AI tidak merespons (timeout 180 dtk). Coba lagi atau periksa koneksi.".to_string();
+            if let Some(last) = self.ai_chat.iter_mut().rev().find(|e| !e.user) {
+                if last.text.is_empty() {
+                    last.text = self.ai_chat_status.clone();
+                }
+            }
+            changed = true;
+        }
+        if self.ai_image_busy {
+            self.ai_image_busy = false;
+            self.ai_image_status =
+                "Gagal: AI tidak merespons (timeout 180 dtk). Coba lagi atau periksa koneksi.".to_string();
+            if let Some(last) = self.ai_images.last_mut() {
+                if last.file_path.is_none() {
+                    last.status = self.ai_image_status.clone();
+                }
+            }
+            changed = true;
+        }
+        if changed && self.drawer.is_some() {
             self.sync_drawer(false);
         }
     }
@@ -2208,6 +2300,9 @@ impl BrowserWindow {
     }
 
     fn handle_ai_text_state(&mut self, status: &str, output: &str) {
+        if matches!(status, "done" | "error" | "stopped") {
+            self.disarm_ai_watchdog();
+        }
         match status {
             "loading" => {
                 self.ai_chat_busy = true;
@@ -2238,6 +2333,9 @@ impl BrowserWindow {
     }
 
     fn handle_ai_image_state(&mut self, status: &str) {
+        if matches!(status, "error" | "stopped") {
+            self.disarm_ai_watchdog();
+        }
         match status {
             "generating" | "loading" => {
                 self.ai_image_busy = true;
@@ -2271,6 +2369,7 @@ impl BrowserWindow {
     }
 
     fn handle_ai_image_done(&mut self, status: &str, images: &[String]) {
+        self.disarm_ai_watchdog();
         self.ai_image_busy = false;
         self.ai_image_status = match status {
             "done" => "Selesai".to_string(),
@@ -7442,6 +7541,11 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(bw) = bundle.state.try_borrow() {
                     bw.save_session_now(false);
                 }
+            } else if tid == TIMER_AI_WATCHDOG {
+                let _ = KillTimer(Some(hwnd), TIMER_AI_WATCHDOG);
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.ai_watchdog_tick();
+                }
             }
             LRESULT(0)
         }
@@ -7815,6 +7919,14 @@ mod tests {
         let js = ai_text_send_js("halo \"dunia\"");
         assert!(js.contains("browserinText.sendPrompt"));
         assert!(js.contains("halo \\\"dunia\\\""));
+        // Text URL auto-send + image poller must use the real
+        // `imgGen.getImages()` API (there is no `imgGen.get()`).
+        assert_eq!(
+            build_ai_text_url("halo dunia"),
+            "https://null.perchance.org/browserin-text-generator?prompt=halo%20dunia&auto=1"
+        );
+        assert!(AI_IMAGE_POLLER_JS.contains("getImages"));
+        assert!(!AI_IMAGE_POLLER_JS.contains("imgGen.get()"));
     }
 
     #[test]
