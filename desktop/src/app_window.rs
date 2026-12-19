@@ -10192,7 +10192,7 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
             w!("ExcludeClipboardContentsFromMonitorProcessing"),
         );
         if excl_fmt != 0 {
-            let _ = SetClipboardData(u32::from(excl_fmt), None);
+            let _ = SetClipboardData(excl_fmt, None);
         }
         let no_hist_fmt = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
         if no_hist_fmt != 0 {
@@ -10203,7 +10203,7 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
                 } else {
                     *ptr2 = 0;
                     let _ = GlobalUnlock(hmem2);
-                    if SetClipboardData(u32::from(no_hist_fmt), Some(HANDLE(hmem2.0))).is_err() {
+                    if SetClipboardData(no_hist_fmt, Some(HANDLE(hmem2.0))).is_err() {
                         let _ = GlobalFree(Some(hmem2));
                     }
                 }
