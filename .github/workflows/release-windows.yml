@@ -13,27 +13,61 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch snapshot
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: .
 
+      - name: Verify version consistency (Cargo, manifest, installer, tag)
+        shell: pwsh
+        run: |
+          $core = (Select-String -Path 'core/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $desktop = (Select-String -Path 'desktop/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $manifestRaw = (Select-String -Path 'desktop/app.manifest' -Pattern 'assemblyIdentity version="([0-9]+(?:\.[0-9]+){2,3})"').Matches[0].Groups[1].Value
+          $manifest = ($manifestRaw -split '\.')[0..2] -join '.'
+          $iss = (Select-String -Path 'packaging/windows/browserin.iss' -Pattern '#define AppVersion "([^"]+)"').Matches[0].Groups[1].Value
+          Write-Host "core=$core desktop=$desktop manifest=$manifest iss=$iss ref=$env:GITHUB_REF_NAME"
+          if ($core -ne $desktop -or $desktop -ne $manifest -or $manifest -ne $iss) {
+            throw "Versi internal tidak konsisten: core=$core desktop=$desktop manifest=$manifest iss=$iss"
+          }
+          if ($env:GITHUB_REF_NAME -like 'v*') {
+            $tag = $env:GITHUB_REF_NAME.Substring(1)
+            if ($tag -ne $desktop) {
+              throw "Tag $env:GITHUB_REF_NAME tidak sama dengan versi proyek $desktop"
+            }
+          }
+
       - name: Run full workspace test suite
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Build Browserin Windows portable & installer artifacts
+        shell: pwsh
         run: |
-          cargo build --release -p browserin
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/browserin.exe dist/Browserin-win-x64.exe -Force
-          Compress-Archive -Path dist/Browserin-win-x64.exe -DestinationPath dist/Browserin-win-x64.zip -Force
+          cargo build --release --locked -p browserin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Versi yang tertera di binary harus sama dengan versi proyek.
+          $proc = Start-Process -FilePath 'target/release/browserin.exe' -ArgumentList '--version' -RedirectStandardOutput 'version.txt' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "--version keluar dengan exit code $($proc.ExitCode)" }
+          $binVer = (Select-String -Path 'version.txt' -Pattern '(\d+\.\d+\.\d+)').Matches[0].Groups[1].Value
           $ver = (Select-String -Path 'desktop/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          Write-Host "binary version=$binVer project=$ver"
+          if ($binVer -ne $ver) { throw "Versi binary ($binVer) != versi proyek ($ver)" }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item target/release/browserin.exe dist/Browserin-win-x64.exe -Force
+          Copy-Item target/release/browserin.exe package/Browserin-win-x64.exe -Force
+          Copy-Item LICENSE package/LICENSE -Force
+          Copy-Item NOTICE package/NOTICE -Force
+          if (Test-Path 'THIRD_PARTY_NOTICES.md') { Copy-Item THIRD_PARTY_NOTICES.md package/THIRD_PARTY_NOTICES.md -Force }
+          Compress-Archive -Path 'package/*' -DestinationPath dist/Browserin-win-x64.zip -Force
+
           $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
           if (-not $iscc -and (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -45,23 +79,36 @@ jobs:
           & $iscc "/DAppVersion=$ver" packaging/windows/browserin.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = @('Browserin-win-x64-setup.exe', 'Browserin-win-x64.exe', 'Browserin-win-x64.zip')
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower()
+            "$h  $f"
+          }
+          $lines | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
       - name: Upload Windows build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Browserin-win-x64-artifacts
           path: |
             dist/Browserin-win-x64-setup.exe
             dist/Browserin-win-x64.exe
             dist/Browserin-win-x64.zip
+            dist/SHA256SUMS.txt
 
       - name: Create GitHub Draft Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
           files: |
             dist/Browserin-win-x64-setup.exe
             dist/Browserin-win-x64.exe
             dist/Browserin-win-x64.zip
+            dist/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

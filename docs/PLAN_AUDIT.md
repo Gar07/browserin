@@ -237,7 +237,7 @@ Isi setiap kali item selesai (commit harus sudah berada di `main`):
 
 | Tanggal | Item | Commit | Catatan / bukti uji |
 |---|---|---|---|
-| _belum ada_ | — | — | — |
+| 2026-12-19 | 1, 12 | _belum push_ | Diimplementasikan di working tree `scratch/browserin-main`: updater wajib HTTP 200 + byte lengkap + SHA-256 dari `SHA256SUMS.txt` (fail-closed, file gagal verifikasi dihapus, tanpa fallback aset), workflow CI `ci.yml` (test `--locked`, clippy `-D warnings`, audit, actions dipin SHA), rantai rilis (cek versi 4 tempat + `--version` binary vs tag, LICENSE/NOTICE di zip & installer, `SHA256SUMS.txt`), installer bahasa Indonesia + bootstrapper WebView2. **Belum dicentang**: menunggu push ke `main` dan CI hijau sebagai verifikasi. |
 
 ## Catatan pengerjaan
 

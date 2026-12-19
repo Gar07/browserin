@@ -6469,9 +6469,10 @@ impl BrowserWindow {
                 if let Some(up) = &self.update_result {
                     if let Some(url) = &up.download_url {
                         let name = up.asset_name.clone().unwrap_or_else(|| "Browserin-update.zip".into());
+                        let checksums_url = up.checksums_url.clone();
                         self.update_status = "Mengunduh pembaruan...".into();
                         self.update_percent = Some(0);
-                        download_update_async(url.clone(), name, self.hwnd, self.tx.clone());
+                        download_update_async(url.clone(), name, checksums_url, self.hwnd, self.tx.clone());
                         self.sync_drawer(false);
                     }
                 }

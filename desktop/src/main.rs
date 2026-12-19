@@ -155,6 +155,12 @@ fn start_pipe_listener(
 }
 
 fn main() {
+    // Dipakai workflow rilis untuk memverifikasi versi binary == tag.
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("Browserin {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

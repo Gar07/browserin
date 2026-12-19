@@ -100,7 +100,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 - **Floating Sidebar Overlay:** Panel **Riwayat**, **Profil**, **Unduhan**, **Workspace**, **Monitor & Setelan**, serta **Developer Toolbox** mengambang di atas halaman tanpa menggeser ukuran viewport web aktif.
 - **Task Monitor & Crash Recovery:** Pantau penggunaan memori dan PID per profil, serta pulihkan tab yang mengalami crash tanpa mematikan tab lain.
 - **Browser Default Windows & Pembuka HTML:** Daftarkan **Browserin** di *Windows Settings -> Default apps* lewat tab **Info** (atau otomatis saat instalasi) dan tentukan profil tujuan (`Profil Default`, `Profil Tab Aktif`, atau `Tab Ephemeral`) saat membuka tautan `HTTP`/`HTTPS` atau berkas `.html`/`.htm` dari aplikasi lain.
-- **Zoom, Find-in-Page & Auto-Updater:** Atur zoom independen (`25%`–`300%`) per tab, cari teks dengan `Ctrl + F`, dan periksa pembaruan langsung dari GitHub Releases.
+- **Zoom, Find-in-Page & Auto-Updater:** Atur zoom independen (`25%`–`300%`) per tab, cari teks dengan `Ctrl + F`, dan periksa pembaruan langsung dari GitHub Releases (terverifikasi SHA-256 sebelum dipasang).
 
 ---
 

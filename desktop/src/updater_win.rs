@@ -1,18 +1,21 @@
 //! Native Windows WinHttp client for GitHub Releases updater & progress-tracked downloads.
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use roletab_core::updater::{compute_download_percent, evaluate_github_release};
+use roletab_core::updater::{
+    compute_download_percent, evaluate_github_release, expected_sha256_for_asset,
+    sanitize_asset_file_name, Sha256,
+};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH,
-    WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -42,15 +45,20 @@ pub fn check_github_release_async(current_version: String, hwnd: HWND, tx: Sende
 pub fn download_update_async(
     url: String,
     file_name: String,
+    checksums_url: Option<String>,
     hwnd: HWND,
     tx: Sender<AppEvent>,
 ) {
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut _);
+        let sanitized = sanitize_asset_file_name(&file_name);
         let dir = std::env::temp_dir().join("browserin-updates");
         let _ = std::fs::create_dir_all(&dir);
-        let dest = dir.join(&file_name);
+        // Nama sementara acak: file unduhan tidak pernah ditulis ke nama
+        // yang ditentukan server secara langsung.
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let dest = dir.join(format!("{}-{}", &unique[..8], sanitized));
 
         let result = stream_https_to_file(&url, &dest, |bytes, total| {
             let percent = compute_download_percent(bytes, total);
@@ -63,13 +71,52 @@ pub fn download_update_async(
                     percent,
                 },
             );
-        });
+        })
+        .and_then(|()| verify_downloaded_update(&dest, &sanitized, checksums_url.as_deref()));
 
         match result {
             Ok(()) => post_event(hwnd, &tx, AppEvent::UpdateReadyToInstall(dest)),
-            Err(err) => post_event(hwnd, &tx, AppEvent::UpdateError(err)),
+            Err(err) => {
+                // Fail closed: file yang gagal verifikasi tidak boleh tertinggal
+                // dan tidak boleh pernah mencapai jalur peluncuran installer.
+                let _ = std::fs::remove_file(&dest);
+                post_event(hwnd, &tx, AppEvent::UpdateError(err));
+            }
         }
     });
+}
+
+fn verify_downloaded_update(
+    dest: &PathBuf,
+    asset_name: &str,
+    checksums_url: Option<&str>,
+) -> Result<(), String> {
+    let sums_url = checksums_url.ok_or_else(|| {
+        "SHA256SUMS.txt tidak tersedia pada rilis ini; pembaruan ditolak".to_string()
+    })?;
+    let bytes = fetch_https_bytes(sums_url, None)?;
+    let sums_text = String::from_utf8_lossy(&bytes);
+    let expected = expected_sha256_for_asset(&sums_text, asset_name).ok_or_else(|| {
+        format!("Entri SHA-256 untuk {asset_name} tidak ditemukan pada SHA256SUMS.txt")
+    })?;
+    let mut file = File::open(dest).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let actual = hasher.finalize_hex();
+    if actual.eq_ignore_ascii_case(&expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Verifikasi SHA-256 gagal (diharapkan {expected}, diterima {actual})"
+        ))
+    }
 }
 
 pub fn launch_downloaded_update(path: &PathBuf) {
@@ -109,7 +156,7 @@ fn stream_https_to_file(
     let mut file = File::create(dest).map_err(|e| e.to_string())?;
     let mut written = 0_u64;
     let mut last_report = 0_u64;
-    stream_https_internal(url_str, |chunk, total| {
+    let result = stream_https_internal(url_str, |chunk, total| {
         file.write_all(chunk).map_err(|e| e.to_string())?;
         written = written.saturating_add(chunk.len() as u64);
         if written - last_report >= 65_536 || total == Some(written) {
@@ -117,7 +164,9 @@ fn stream_https_to_file(
             on_prog(written, total);
         }
         Ok(())
-    })
+    });
+    drop(file);
+    result
 }
 
 fn stream_https_internal(
@@ -175,6 +224,24 @@ fn stream_https_internal(
             return Err("Gagal menghubungi server pembaruan".into());
         }
 
+        let mut status_code = 0_u32;
+        let mut status_sz = std::mem::size_of::<u32>() as u32;
+        let status_ok = WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            None,
+            Some(&mut status_code as *mut u32 as *mut _),
+            &mut status_sz,
+            std::ptr::null_mut(),
+        )
+        .is_ok();
+        if !status_ok || status_code != 200 {
+            let _ = WinHttpCloseHandle(req);
+            let _ = WinHttpCloseHandle(conn);
+            let _ = WinHttpCloseHandle(session);
+            return Err(format!("Server pembaruan menjawab HTTP {status_code}"));
+        }
+
         let mut content_len = 0_u32;
         let mut len_sz = std::mem::size_of::<u32>() as u32;
         let total = if WinHttpQueryHeaders(
@@ -194,6 +261,7 @@ fn stream_https_internal(
         };
 
         let mut buf = vec![0_u8; 32 * 1024];
+        let mut received = 0_u64;
         loop {
             let mut avail = 0_u32;
             if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
@@ -206,11 +274,23 @@ fn stream_https_internal(
             {
                 break;
             }
+            received = received.saturating_add(u64::from(read));
             if let Err(e) = on_chunk(&buf[..read as usize], total) {
                 let _ = WinHttpCloseHandle(req);
                 let _ = WinHttpCloseHandle(conn);
                 let _ = WinHttpCloseHandle(session);
                 return Err(e);
+            }
+        }
+
+        if let Some(total) = total {
+            if received != total {
+                let _ = WinHttpCloseHandle(req);
+                let _ = WinHttpCloseHandle(conn);
+                let _ = WinHttpCloseHandle(session);
+                return Err(format!(
+                    "Unduhan terpotong: {received}/{total} byte diterima"
+                ));
             }
         }
 

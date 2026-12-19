@@ -100,7 +100,7 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 - **Floating Sidebar Overlay:** **History**, **Profiles**, **Downloads**, **Workspace**, **Monitor & Settings**, and **Developer Toolbox** panels float over the page without shifting the active web viewport size.
 - **Task Monitor & Crash Recovery:** Monitor memory usage and PID per profile, and recover crashed tabs without killing other tabs.
 - **Windows Default Browser & HTML Opener:** Register **Browserin** in *Windows Settings -> Default apps* through the **Info** tab (or automatically at install time) and choose the destination profile (`Default Profile`, `Active Tab Profile`, or `Ephemeral Tab`) when opening `HTTP`/`HTTPS` links or `.html`/`.htm` files from other apps.
-- **Zoom, Find-in-Page & Auto-Updater:** Independent per-tab zoom (`25%`–`300%`), `Ctrl + F` text search, and update checks straight from GitHub Releases.
+- **Zoom, Find-in-Page & Auto-Updater:** Independent per-tab zoom (`25%`–`300%`), `Ctrl + F` text search, and update checks straight from GitHub Releases (verified by SHA-256 before installing).
 
 ---
 

@@ -6,6 +6,7 @@
 [Setup]
 AppId={{7B6F19A4-83D2-4A9E-9A51-6D4C2F9E4A01}
 AppName=Browserin
+LicenseFile=..\..\LICENSE
 AppVersion={#AppVersion}
 AppVerName=Browserin {#AppVersion}
 AppPublisher=insansimple
@@ -30,6 +31,7 @@ CloseApplications=yes
 RestartApplications=yes
 
 [Languages]
+Name: "id"; MessagesFile: "compiler:Languages\Indonesian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
@@ -37,6 +39,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\..\target\release\browserin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
+#if FileExists("..\..\THIRD_PARTY_NOTICES.md")
+Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\Browserin"; Filename: "{app}\browserin.exe"
@@ -60,3 +67,41 @@ Root: HKCU; Subkey: "Software\Classes\BrowserinHTML"; ValueType: string; ValueNa
 Root: HKCU; Subkey: "Software\Classes\BrowserinHTML"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\BrowserinHTML\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\browserin.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\BrowserinHTML\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\browserin.exe"" ""%1"""
+
+[Code]
+function IsWebView2RuntimeInstalled: Boolean;
+var
+  Version: String;
+begin
+  Result :=
+    (RegQueryStringValue(HKLM64, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '')) or
+    (RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> ''));
+end;
+
+procedure InitializeWizard;
+var
+  ResultCode: Integer;
+  BootstrapperPath: String;
+begin
+  if IsWebView2RuntimeInstalled then
+    Exit;
+  if MsgBox('Browserin memerlukan Microsoft Edge WebView2 Runtime yang belum terpasang. Unduh dan pasang sekarang (memerlukan koneksi internet)?', mbConfirmation, MB_YESNO) <> IDYES then
+    Abort;
+  try
+    DownloadTemporaryFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703', 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe', '', nil);
+  except
+    MsgBox('Gagal mengunduh WebView2 Runtime. Pasang manual dari https://developer.microsoft.com/en-us/microsoft-edge/webview2/ lalu jalankan ulang installer.', mbError, MB_OK);
+    Abort;
+  end;
+  BootstrapperPath := ExpandConstant('{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe');
+  if not ShellExec('runas', BootstrapperPath, '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
+  begin
+    MsgBox('Gagal menjalankan pemasang WebView2 Runtime (mungkin izin administrator ditolak).', mbError, MB_OK);
+    Abort;
+  end;
+  if ResultCode <> 0 then
+  begin
+    MsgBox('Pemasangan WebView2 Runtime gagal (kode ' + IntToStr(ResultCode) + ').', mbError, MB_OK);
+    Abort;
+  end;
+end;
