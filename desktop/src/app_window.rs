@@ -139,8 +139,8 @@ use crate::dialog::{
     BookmarkModalOutcome, BookmarkTargetOption, TorrentConfirmChoice,
 };
 use crate::drawer::{
-    BookmarkScopeFilter, DownloadFilter, DrawerAction, DrawerSnapshot, DrawerTab, DropdownKind,
-    MonitorSubTab,
+    AiChatEntry, AiImageEntry, AiSubTab, BookmarkScopeFilter, DownloadFilter, DrawerAction,
+    DrawerSnapshot, DrawerTab, DropdownKind, MonitorSubTab,
 };
 use crate::drawer_win::FloatingDrawer;
 use crate::popup::{FloatingPopup, MenuRow};
@@ -152,6 +152,7 @@ use crate::webview_host::{
     attach_webview_download_op, create_tab_webview, mobile_ctrl_key, post_event,
     read_process_memory_mb, spawn_fetch_torrent_with_cookies, split_ctrl_key, AppEvent,
     DownloadDispatchPrefs, EnvCache, TabSpawnParams, TabWebView, WM_APP_EVENT,
+    AI_IMAGE_CTRL_ID, AI_TEXT_CTRL_ID,
 };
 
 mod events;
@@ -213,14 +214,84 @@ fn build_ai_image_url(prompt: &str) -> String {
     )
 }
 
-/// The text generator reads `prompt`/`auto` from the URL hash
-/// (`#prompt=...&auto=1`, URLSearchParams semantics) and auto-sends
-/// once its AI plugin is ready — no DOM injection needed.
-fn build_ai_text_url(prompt: &str) -> String {
+/// Poller injected into the hidden text-generator controller: reports
+/// `browserinText` status/output changes back to the shell bridge.
+const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var st=window.browserinText?window.browserinText.getStatus():'',out=window.browserinText?window.browserinText.getOutput():'';var key=st+'|'+out;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out});}}}catch(e){}},400);})();"#;
+
+/// Poller injected into the hidden image-generator controller: on a
+/// finished state it posts the generated data URLs to the shell.
+const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st});}if(st==='done'||st==='stopped'||st==='error'){var imgs=[];try{var r=await window.imgGen.get();imgs=(r&&r.images)||[];}catch(e){}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
+
+/// Script that waits for the text generator's AI plugin and then
+/// sends `prompt` through its public `browserinText.sendPrompt` API.
+fn ai_text_send_js(prompt: &str) -> String {
+    let json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());
     format!(
-        "{AI_TEXT_GENERATOR_URL}#prompt={}&auto=1",
-        percent_encode_component(prompt)
+        "(function(){{var p={json};var n=0;var iv=setInterval(function(){{n++;var ready=false;try{{ready=!!(window.browserinText&&typeof root!=='undefined'&&typeof root.generateText==='function');}}catch(e){{}}if(ready||n>150){{clearInterval(iv);if(window.browserinText){{window.browserinText.sendPrompt(p);}}}} }},200);}})();"
     )
+}
+
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut vals: Vec<u32> = Vec::with_capacity(clean.len());
+    for b in &clean {
+        if *b == b'=' {
+            break;
+        }
+        vals.push(val(*b)?);
+    }
+    let mut out = Vec::with_capacity(vals.len() * 3 / 4);
+    for chunk in vals.chunks(4) {
+        match chunk.len() {
+            4 => {
+                let n = (chunk[0] << 18) | (chunk[1] << 12) | (chunk[2] << 6) | chunk[3];
+                out.push((n >> 16) as u8);
+                out.push((n >> 8) as u8);
+                out.push(n as u8);
+            }
+            3 => {
+                let n = (chunk[0] << 18) | (chunk[1] << 12) | (chunk[2] << 6);
+                out.push((n >> 16) as u8);
+                out.push((n >> 8) as u8);
+            }
+            2 => {
+                let n = (chunk[0] << 18) | (chunk[1] << 12);
+                out.push((n >> 16) as u8);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Decodes a `data:image/<kind>;base64,...` URL into bytes + file ext.
+fn decode_image_data_url(s: &str) -> Option<(Vec<u8>, &'static str)> {
+    let comma = s.find(',')?;
+    let header = &s[..comma];
+    let ext = if header.contains("jpeg") || header.contains("jpg") {
+        "jpg"
+    } else if header.contains("gif") {
+        "gif"
+    } else if header.contains("webp") {
+        "webp"
+    } else {
+        "png"
+    };
+    let bytes = decode_base64(&s[comma + 1..])?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((bytes, ext))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,7 +368,7 @@ struct NavLayout {
     role_compact_icon_only: bool,
     omnibox_rect: LogicalRect,
     update_rect: Option<LogicalRect>,
-    tool_rects: [LogicalRect; 6],
+    tool_rects: [LogicalRect; 7],
     tool_count: usize,
 }
 
@@ -1005,15 +1076,16 @@ fn compute_nav_layout(
     } else {
         (28.0_f32, 30.0_f32, 8.0_f32)
     };
+    // 5 base tools + AI assistant (first slot) + optional dev toolbox.
     let tool_count: usize = if feature_allowed_in_mode(mode, DevFeature::DeveloperToolbox) {
-        6
+        7
     } else {
-        5
+        6
     };
     let tool_block_w = tool_step * (tool_count.saturating_sub(1) as f32) + tool_size + right_margin;
     let rx_start = (w_dip - tool_block_w).max(role_x + role_w + 56.0);
     let tool_y = tab_h + (bar_h - tool_size) * 0.5;
-    let mut tool_rects = [LogicalRect::new(0.0, 0.0, 0.0, 0.0); 6];
+    let mut tool_rects = [LogicalRect::new(0.0, 0.0, 0.0, 0.0); 7];
     for (i, slot) in tool_rects.iter_mut().take(tool_count).enumerate() {
         *slot = LogicalRect::new(rx_start + i as f32 * tool_step, tool_y, tool_size, tool_size);
     }
@@ -1205,9 +1277,23 @@ pub struct BrowserWindow {
     /// User-initiated AI page-context extraction awaiting the page's
     /// `roletab_ai_page_text` reply (shell-side match by tab id).
     pending_ai_context: Option<PendingAiContext>,
-    /// AI text prompt waiting for the AI tab's NavCompleted so it can
-    /// be injected into the generator page (tab id, prompt).
-    pending_ai_prompt: Option<(String, String)>,
+    /// AI sidebar state: transcript/results rendered by the drawer;
+    /// generation itself runs in hidden headless controllers.
+    ai_subtab: AiSubTab,
+    ai_chat: Vec<AiChatEntry>,
+    ai_chat_busy: bool,
+    ai_chat_status: String,
+    ai_images: Vec<AiImageEntry>,
+    ai_image_busy: bool,
+    ai_image_status: String,
+    ai_last_image_prompt: String,
+    /// Env key (`data_dir|proxy`) the hidden AI controllers were
+    /// spawned with; recreated when it no longer matches the profile.
+    ai_env_key: Option<String>,
+    /// Chat prompt waiting for the hidden controller's NavCompleted.
+    ai_pending_text_prompt: Option<String>,
+    /// Image URL waiting for the hidden controller to be created.
+    ai_pending_image_url: Option<String>,
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
@@ -1533,7 +1619,17 @@ pub fn create_browser_window(
         pending_session_restore: None,
         action_notice: None,
         pending_ai_context: None,
-        pending_ai_prompt: None,
+        ai_subtab: AiSubTab::Chat,
+        ai_chat: Vec::new(),
+        ai_chat_busy: false,
+        ai_chat_status: "Siap".into(),
+        ai_images: Vec::new(),
+        ai_image_busy: false,
+        ai_image_status: "Siap".into(),
+        ai_last_image_prompt: String::new(),
+        ai_env_key: None,
+        ai_pending_text_prompt: None,
+        ai_pending_image_url: None,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
@@ -1888,68 +1984,193 @@ impl BrowserWindow {
         }
     }
 
-    fn find_ai_tab(&self, image: bool) -> Option<LocalTab> {
-        self.tabs
-            .iter()
-            .find(|t| {
-                if image {
-                    is_ai_image_url(&t.entry.url)
-                } else {
-                    is_ai_text_url(&t.entry.url)
-                }
-            })
-            .cloned()
-    }
-
-    /// Opens (or reuses and activates) an AI generator tab.
-    /// Returns `(tab_id, reused_existing)`.
-    fn open_ai_tab(&mut self, image: bool) -> (String, bool) {
-        if let Some(t) = self.find_ai_tab(image) {
-            let id = t.entry.id.clone();
-            self.activate_tab_by_id(&id);
-            return (id, true);
+    /// Environment details for hidden AI controllers, derived from
+    /// the active tab's profile (ephemeral stays ephemeral).
+    fn ai_env_pair(&self) -> (String, String, String, bool, String, Option<String>) {
+        let (pid, eph) = self.ai_profile_pair();
+        if eph {
+            return (
+                pid,
+                "Ephemeral".to_string(),
+                EPHEMERAL_BADGE_COLOR.to_string(),
+                true,
+                self.core.ephemeral_dir.join("ai-hidden").display().to_string(),
+                None,
+            );
         }
-        let (key, eph) = self.ai_profile_pair();
-        let url = if image {
-            AI_IMAGE_GENERATOR_URL
-        } else {
-            AI_TEXT_GENERATOR_URL
-        };
-        self.open_tab(key, eph, Some(url));
-        (self.active_tab_id.clone().unwrap_or_default(), false)
+        if let Some(rec) = find_profile_record(
+            &self.core.profiles_dir,
+            &self.core.profiles_store_path,
+            &self.core.profile_names_path,
+            &pid,
+        ) {
+            let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
+            let proxy = build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
+                .ok()
+                .flatten()
+                .map(|u| u.to_string());
+            return (
+                rec.id,
+                rec.name,
+                rec.color,
+                false,
+                dir.display().to_string(),
+                proxy,
+            );
+        }
+        (
+            "ephemeral-ai".to_string(),
+            "Ephemeral".to_string(),
+            EPHEMERAL_BADGE_COLOR.to_string(),
+            true,
+            self.core.ephemeral_dir.join("ai-hidden").display().to_string(),
+            None,
+        )
     }
 
-    fn open_ai_image_with_prompt(&mut self, prompt: &str) {
+    /// Ensures the hidden headless controller for `image` exists in
+    /// the current profile environment. Returns true when a live
+    /// controller is already mapped (caller may navigate it now);
+    /// false when creation is in flight (WebViewCreated will fire).
+    fn ensure_ai_controller(&mut self, image: bool) -> bool {
+        let id = if image { AI_IMAGE_CTRL_ID } else { AI_TEXT_CTRL_ID };
+        let (pid, pname, pcolor, eph, data_dir, proxy) = self.ai_env_pair();
+        let key = format!("{data_dir}|{}", proxy.as_deref().unwrap_or(""));
+        if let Some(ctrl) = self.controllers.borrow().get(id).cloned() {
+            if self.ai_env_key.as_deref() == Some(key.as_str()) {
+                return true;
+            }
+            ctrl.close();
+            self.controllers.borrow_mut().remove(id);
+            self.ai_env_key = None;
+            self.ai_pending_text_prompt = None;
+            self.ai_pending_image_url = None;
+        }
+        self.ai_env_key = Some(key);
+        let core_ref = self.core.clone();
+        let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
+            let def = core_ref
+                .preferences
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .default_profile
+                .clone();
+            sync_profiles_store(
+                &core_ref.profiles_dir,
+                &core_ref.profiles_store_path,
+                &core_ref.profile_names_path,
+                def.as_deref(),
+            )
+            .into_iter()
+            .map(|p| (p.id, p.name, false))
+            .collect()
+        });
+        create_tab_webview(
+            self.hwnd,
+            self.tx.clone(),
+            self.env_cache.clone(),
+            self.controllers.clone(),
+            provider,
+            TabSpawnParams {
+                tab_id: id.to_string(),
+                profile_id: pid,
+                profile_name: pname,
+                profile_color: pcolor,
+                is_ephemeral: eph,
+                data_dir,
+                proxy_url: proxy,
+                initial_url: "about:blank".to_string(),
+                download_prefs_provider: self.make_download_prefs_provider(),
+                bounds: RECT { left: 0, top: 0, right: 1, bottom: 1 },
+                visible: false,
+                zoom_factor: 1.0,
+                bg_color: palette_bg_rgb(&self.palette),
+                mobile_emulation: None,
+                mobile_sim: None,
+                install_dev_hooks: false,
+                core: self.core.clone(),
+            },
+        );
+        false
+    }
+
+    /// Queues a chat prompt for the hidden text controller. The
+    /// prompt is delivered on that controller's NavCompleted via its
+    /// `browserinText.sendPrompt` API; streaming replies come back
+    /// through the injected poller (`roletab_ai_text_state`).
+    fn ai_send_chat(&mut self, prompt: &str) {
+        if self.ai_chat_busy {
+            eprintln!("AI chat: send ignored while busy");
+            return;
+        }
+        self.ai_chat.push(AiChatEntry {
+            user: true,
+            text: prompt.to_string(),
+        });
+        self.ai_chat.push(AiChatEntry {
+            user: false,
+            text: String::new(),
+        });
+        self.ai_chat_busy = true;
+        self.ai_chat_status = "Memuat AI...".to_string();
+        self.ai_pending_text_prompt = Some(prompt.to_string());
+        if self.ensure_ai_controller(false) {
+            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                ctrl.navigate(AI_TEXT_GENERATOR_URL);
+            } else {
+                eprintln!("AI chat: controller vanished before navigate");
+            }
+        }
+        if self.drawer.is_some() {
+            self.sync_drawer(false);
+        }
+    }
+
+    /// Queues an image prompt for the hidden image controller, which
+    /// auto-generates from its `?prompt=&auto=1` URL; the finished
+    /// data URLs are posted back by the injected poller.
+    fn ai_send_image(&mut self, prompt: &str) {
+        if self.ai_image_busy {
+            eprintln!("AI image: send ignored while busy");
+            return;
+        }
+        self.ai_last_image_prompt = prompt.to_string();
+        self.ai_images.push(AiImageEntry {
+            prompt: prompt.to_string(),
+            status: "Memuat AI...".to_string(),
+            file_path: None,
+        });
+        self.ai_image_busy = true;
+        self.ai_image_status = "Memuat AI...".to_string();
         let url = build_ai_image_url(prompt);
-        if let Some(t) = self.find_ai_tab(true) {
-            self.activate_tab_by_id(&t.entry.id);
-            if let Some(ctrl) = self.controllers.borrow().get(&t.entry.id).cloned() {
+        if self.ensure_ai_controller(true) {
+            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
                 ctrl.navigate(&url);
-                return;
+            } else {
+                eprintln!("AI image: controller vanished before navigate");
             }
+        } else {
+            self.ai_pending_image_url = Some(url);
         }
-        let (key, eph) = self.ai_profile_pair();
-        self.open_tab(key, eph, Some(&url));
+        if self.drawer.is_some() {
+            self.sync_drawer(false);
+        }
     }
 
-    fn open_ai_text_with_prompt(&mut self, prompt: &str) {
-        let url = build_ai_text_url(prompt);
-        if let Some(t) = self.find_ai_tab(false) {
-            self.activate_tab_by_id(&t.entry.id);
-            if let Some(ctrl) = self.controllers.borrow().get(&t.entry.id).cloned() {
-                ctrl.navigate(&url);
-                return;
-            }
+    fn ai_stop_current(&mut self) {
+        let (id, script): (&str, &str) = match self.ai_subtab {
+            AiSubTab::Chat => (
+                AI_TEXT_CTRL_ID,
+                "if(window.browserinText){window.browserinText.stop();}",
+            ),
+            AiSubTab::Image => (
+                AI_IMAGE_CTRL_ID,
+                "if(window.imgGen){window.imgGen.stop();}",
+            ),
+        };
+        if let Some(ctrl) = self.controllers.borrow().get(id).cloned() {
+            ctrl.execute_script(script);
         }
-        let (key, eph) = self.ai_profile_pair();
-        self.open_tab(key, eph, Some(&url));
-    }
-
-    fn close_drawer_overlay(&mut self) {
-        self.drawer = None;
-        self.drawer_win.hide();
-        self.layout_children();
-        self.repaint();
     }
 
     /// Asks the active page (via a shell-injected script) to post its
@@ -1986,19 +2207,114 @@ impl BrowserWindow {
         self.sync_drawer(false);
     }
 
-    /// Injects a prompt into the text generator page (`#inputEl` +
-    /// `window.kirim()`). The generator must be the top-level frame
-    /// (direct subdomain URL) for the script to reach its DOM.
-    fn send_ai_prompt(&mut self, tab_id: &str, prompt: &str) {
-        let json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());
-        let script = format!(
-            "(function(){{var el=document.getElementById('inputEl');if(!el){{return;}}el.focus();el.value={json};if(typeof window.kirim==='function'){{window.kirim();}}}})();"
-        );
-        if let Some(ctrl) = self.controllers.borrow().get(tab_id).cloned() {
-            ctrl.execute_script(&script);
+    fn handle_ai_text_state(&mut self, status: &str, output: &str) {
+        match status {
+            "loading" => {
+                self.ai_chat_busy = true;
+                self.ai_chat_status = "AI sedang menulis...".to_string();
+            }
+            "done" => {
+                self.ai_chat_busy = false;
+                self.ai_chat_status = "Selesai".to_string();
+            }
+            "error" => {
+                self.ai_chat_busy = false;
+                self.ai_chat_status = "Gagal — lihat pesan terakhir".to_string();
+            }
+            "stopped" => {
+                self.ai_chat_busy = false;
+                self.ai_chat_status = "Dihentikan".to_string();
+            }
+            _ => {}
+        }
+        if !output.is_empty() {
+            if let Some(last) = self.ai_chat.iter_mut().rev().find(|e| !e.user) {
+                last.text = output.to_string();
+            }
+        }
+        if self.drawer.is_some() {
+            self.sync_drawer(false);
+        }
+    }
+
+    fn handle_ai_image_state(&mut self, status: &str) {
+        match status {
+            "generating" | "loading" => {
+                self.ai_image_busy = true;
+                self.ai_image_status = "Membuat gambar...".to_string();
+            }
+            "done" => {
+                self.ai_image_status = "Selesai".to_string();
+            }
+            "error" => {
+                self.ai_image_busy = false;
+                self.ai_image_status = "Gagal".to_string();
+            }
+            "stopped" => {
+                self.ai_image_busy = false;
+                self.ai_image_status = "Dihentikan".to_string();
+            }
+            _ => {}
+        }
+        if self.drawer.is_some() {
+            self.sync_drawer(false);
+        }
+    }
+
+    fn save_ai_image(&self, bytes: &[u8], ext: &str, idx: usize) -> Result<String, String> {
+        let dir = self.core.effective_downloads_dir().join("browserin-ai");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let name = format!("ai-{}-{idx}.{ext}", unix_now_ms());
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        Ok(path.display().to_string())
+    }
+
+    fn handle_ai_image_done(&mut self, status: &str, images: &[String]) {
+        self.ai_image_busy = false;
+        self.ai_image_status = match status {
+            "done" => "Selesai".to_string(),
+            "stopped" => "Dihentikan".to_string(),
+            _ => "Gagal".to_string(),
+        };
+        let mut saved: Vec<String> = Vec::new();
+        for (i, data_url) in images.iter().enumerate() {
+            match decode_image_data_url(data_url) {
+                Some((bytes, ext)) => match self.save_ai_image(&bytes, ext, i) {
+                    Ok(path) => saved.push(path),
+                    Err(e) => eprintln!("AI image: gagal menyimpan hasil: {e}"),
+                },
+                None => eprintln!("AI image: data URL hasil tidak valid"),
+            }
+        }
+        if saved.is_empty() {
+            if let Some(last) = self.ai_images.last_mut() {
+                last.status = self.ai_image_status.clone();
+                if last.file_path.is_none() && status == "done" {
+                    last.status = "Gagal menyimpan gambar".to_string();
+                }
+            }
         } else {
-            eprintln!("AI: controller for AI tab {tab_id} not found; prompt not sent");
-            self.action_notice = Some("Tab AI belum siap; prompt tidak terkirim.".into());
+            for path in saved {
+                let reuse = self
+                    .ai_images
+                    .last()
+                    .is_some_and(|e| e.file_path.is_none() && e.status != "Selesai");
+                if reuse {
+                    let last = self.ai_images.last_mut().unwrap();
+                    last.status = "Selesai".to_string();
+                    last.file_path = Some(path);
+                } else {
+                    self.ai_images.push(AiImageEntry {
+                        prompt: self.ai_last_image_prompt.clone(),
+                        status: "Selesai".to_string(),
+                        file_path: Some(path),
+                    });
+                }
+            }
+        }
+        if self.drawer.is_some() {
+            self.sync_drawer(false);
         }
     }
 
@@ -2025,27 +2341,9 @@ impl BrowserWindow {
                     "Ringkas halaman web berikut dan sebutkan poin-poin pentingnya dalam Bahasa Indonesia."
                 };
                 let prompt = format!("{intro}\n\nURL: {url}\nJudul: {title}\n\n---\n{text}");
-                // Short prompts travel in the generator's #prompt=&auto=1
-                // hash (self-sending, no DOM timing). Long page texts
-                // would exceed sane URL lengths, so those keep the
-                // queued DOM-injection path into #inputEl + kirim().
-                if percent_encode_component(&prompt).len() <= 6_000 {
-                    self.open_ai_text_with_prompt(&prompt);
-                } else {
-                    let (ai_id, reused) = self.open_ai_tab(false);
-                    let already_loaded = reused
-                        && self
-                            .tabs
-                            .iter()
-                            .find(|t| t.entry.id == ai_id)
-                            .is_some_and(|t| !t.entry.is_loading);
-                    if already_loaded {
-                        self.send_ai_prompt(&ai_id, &prompt);
-                    } else {
-                        self.pending_ai_prompt = Some((ai_id, prompt));
-                    }
-                }
-                self.close_drawer_overlay();
+                self.ai_subtab = AiSubTab::Chat;
+                self.drawer = Some(DrawerTab::AiAssistant);
+                self.ai_send_chat(&prompt);
             }
             AiContextMode::Image => {
                 let basis = if has_selection {
@@ -2058,8 +2356,9 @@ impl BrowserWindow {
                 let prompt = format!(
                     "Digital illustration inspired by this web page: {basis}"
                 );
-                self.open_ai_image_with_prompt(&prompt);
-                self.close_drawer_overlay();
+                self.ai_subtab = AiSubTab::Image;
+                self.drawer = Some(DrawerTab::AiAssistant);
+                self.ai_send_image(&prompt);
             }
         }
     }
@@ -3770,6 +4069,11 @@ impl BrowserWindow {
                 .unwrap_or(100),
             dev_active_config_tab: self.dev_active_config_tab,
             dev_can_devtools: self.active_tab().is_some(),
+            ai_subtab: self.ai_subtab,
+            ai_chat: self.ai_chat.clone(),
+            ai_chat_status: self.ai_chat_status.clone(),
+            ai_images: self.ai_images.clone(),
+            ai_image_status: self.ai_image_status.clone(),
         };
         self.drawer_win.show_or_update(
             pt_x,
@@ -6306,19 +6610,51 @@ impl BrowserWindow {
                     }
                 }
             }
-            DrawerAction::AiOpenText => {
-                self.close_drawer_overlay();
-                self.open_ai_tab(false);
-            }
-            DrawerAction::AiOpenImage => {
-                self.close_drawer_overlay();
-                self.open_ai_tab(true);
-            }
             DrawerAction::AiAskAboutActivePage => {
                 self.request_ai_page_context(AiContextMode::Text);
             }
             DrawerAction::AiImageFromActivePage => {
                 self.request_ai_page_context(AiContextMode::Image);
+            }
+            DrawerAction::SelectAiTab(sub) => {
+                self.ai_subtab = sub;
+                self.sync_drawer(false);
+            }
+            DrawerAction::AiSendCurrent => {
+                let prompt = self.drawer_win.read_edit_text();
+                let prompt = prompt.trim().to_string();
+                if prompt.is_empty() {
+                    self.action_notice =
+                        Some("Tulis prompt dulu di kotak atas.".into());
+                } else {
+                    self.drawer_win.clear_edit();
+                    match self.ai_subtab {
+                        AiSubTab::Chat => self.ai_send_chat(&prompt),
+                        AiSubTab::Image => self.ai_send_image(&prompt),
+                    }
+                }
+                self.sync_drawer(false);
+            }
+            DrawerAction::AiStopCurrent => {
+                self.ai_stop_current();
+                self.sync_drawer(false);
+            }
+            DrawerAction::AiOpenImageFile(path) => {
+                let p = PathBuf::from(&path);
+                match local_path_to_file_url(&p) {
+                    Ok(file_url) => {
+                        self.drawer = None;
+                        self.drawer_win.hide();
+                        self.layout_children();
+                        self.open_tab("ephemeral".to_string(), true, Some(&file_url));
+                    }
+                    Err(e) => {
+                        eprintln!("AI image: gagal membuka berkas hasil: {e}");
+                        self.action_notice =
+                            Some(format!("Gagal membuka gambar hasil: {e}"));
+                        self.sync_drawer(false);
+                    }
+                }
             }
         }
     }
@@ -7468,10 +7804,17 @@ mod tests {
             build_ai_image_url("kucing oren"),
             "https://null.perchance.org/browserin-img-generator?prompt=kucing%20oren&count=1&auto=1"
         );
-        assert_eq!(
-            build_ai_text_url("Jelaskan gravitasi"),
-            "https://null.perchance.org/browserin-text-generator#prompt=Jelaskan%20gravitasi&auto=1"
-        );
+        // Base64 / data-URL decoding for AI image results.
+        assert_eq!(decode_base64("aGVsbG8="), Some(b"hello".to_vec()));
+        assert_eq!(decode_base64("aGVsbG8"), Some(b"hello".to_vec()));
+        let (bytes, ext) = decode_image_data_url("data:image/jpeg;base64,aGVsbG8=").unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(ext, "jpg");
+        assert!(decode_image_data_url("bukan-url").is_none());
+        // Send-prompt script embeds the prompt as a JSON string.
+        let js = ai_text_send_js("halo \"dunia\"");
+        assert!(js.contains("browserinText.sendPrompt"));
+        assert!(js.contains("halo \\\"dunia\\\""));
     }
 
     #[test]
@@ -7482,7 +7825,7 @@ mod tests {
 
     #[test]
     fn computes_responsive_nav_layout_without_overlap_or_overflow() {
-        for (mode, expected_cnt) in [(AppMode::Casual, 5usize), (AppMode::Developer, 6usize)] {
+        for (mode, expected_cnt) in [(AppMode::Casual, 6usize), (AppMode::Developer, 7usize)] {
             for (w, has_upd) in [(460.0, true), (540.0, false), (800.0, true), (1920.0, true)] {
                 let nav = compute_nav_layout(w, 38.0, 40.0, 72.0, has_upd, mode);
                 assert_eq!(nav.tool_count, expected_cnt);

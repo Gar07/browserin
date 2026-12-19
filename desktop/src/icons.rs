@@ -63,6 +63,7 @@ pub enum IconKind {
     Video,
     Audio,
     Info,
+    Sparkles,
 }
 
 #[derive(Clone, Copy)]
@@ -219,6 +220,10 @@ fn shapes_for(kind: IconKind) -> &'static [SvgShape] {
             Circle { cx: 12.0, cy: 12.0, r: 10.0, filled: false },
             Path("M12 16v-4"),
             Circle { cx: 12.0, cy: 8.0, r: 1.0, filled: true },
+        ],
+        IconKind::Sparkles => &[
+            FilledPath("M11 3l1.7 4.8L17.5 9.5l-4.8 1.7L11 16l-1.7-4.8L4.5 9.5l4.8-1.7L11 3z"),
+            FilledPath("M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"),
         ],
     }
 }
@@ -649,6 +654,7 @@ mod tests {
             IconKind::Video,
             IconKind::Audio,
             IconKind::Info,
+            IconKind::Sparkles,
         ];
         for kind in all {
             for shape in shapes_for(kind) {

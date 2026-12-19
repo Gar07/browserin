@@ -7,6 +7,21 @@ impl BrowserWindow {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 AppEvent::WebViewCreated { tab_id, pid } => {
+                    // Hidden AI controllers: kick off any queued
+                    // navigation now that the controller exists.
+                    if tab_id == AI_TEXT_CTRL_ID {
+                        if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                            if self.ai_pending_text_prompt.is_some() {
+                                ctrl.navigate(AI_TEXT_GENERATOR_URL);
+                            }
+                        }
+                    } else if tab_id == AI_IMAGE_CTRL_ID {
+                        if let Some(url) = self.ai_pending_image_url.take() {
+                            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                                ctrl.navigate(&url);
+                            }
+                        }
+                    }
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     if pane == PaneRole::Desktop {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
@@ -19,6 +34,21 @@ impl BrowserWindow {
                     self.repaint();
                 }
                 AppEvent::WebViewInitFailed { tab_id, error } => {
+                    if tab_id == AI_TEXT_CTRL_ID {
+                        self.ai_chat_busy = false;
+                        self.ai_chat_status = format!("Gagal memuat AI: {error}");
+                        self.ai_pending_text_prompt = None;
+                        if self.drawer.is_some() {
+                            self.sync_drawer(false);
+                        }
+                    } else if tab_id == AI_IMAGE_CTRL_ID {
+                        self.ai_image_busy = false;
+                        self.ai_image_status = format!("Gagal memuat AI: {error}");
+                        self.ai_pending_image_url = None;
+                        if self.drawer.is_some() {
+                            self.sync_drawer(false);
+                        }
+                    }
                     let (base_id, pane) = split_ctrl_key(&tab_id);
                     if pane == PaneRole::Desktop {
                         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == base_id) {
@@ -129,16 +159,20 @@ impl BrowserWindow {
                     if resync_mobile_sim {
                         self.layout_children();
                     }
-                    // AI assistant: deliver a queued page-context prompt
-                    // once the text-generator tab finished loading.
+                    // AI assistant: on the hidden controllers, inject
+                    // the result poller and deliver any queued prompt.
                     if success && pane == PaneRole::Desktop {
-                        let deliver = self
-                            .pending_ai_prompt
-                            .as_ref()
-                            .is_some_and(|(tid, _)| tid == base_id);
-                        if deliver {
-                            let (_, prompt) = self.pending_ai_prompt.take().unwrap();
-                            self.send_ai_prompt(base_id, &prompt);
+                        if base_id == AI_TEXT_CTRL_ID {
+                            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                                ctrl.execute_script(AI_TEXT_POLLER_JS);
+                                if let Some(prompt) = self.ai_pending_text_prompt.take() {
+                                    ctrl.execute_script(&ai_text_send_js(&prompt));
+                                }
+                            }
+                        } else if base_id == AI_IMAGE_CTRL_ID {
+                            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                                ctrl.execute_script(AI_IMAGE_POLLER_JS);
+                            }
                         }
                     }
                     self.repaint();
@@ -289,6 +323,15 @@ impl BrowserWindow {
                     has_selection,
                 } => {
                     self.handle_ai_page_text(&tab_id, &title, &url, &text, has_selection);
+                }
+                AppEvent::AiTextState { status, output } => {
+                    self.handle_ai_text_state(&status, &output);
+                }
+                AppEvent::AiImageState { status } => {
+                    self.handle_ai_image_state(&status);
+                }
+                AppEvent::AiImageDone { status, images } => {
+                    self.handle_ai_image_done(&status, &images);
                 }
                 AppEvent::PasswordCaptured {
                     tab_id,

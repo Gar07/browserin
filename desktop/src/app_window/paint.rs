@@ -643,13 +643,14 @@ impl BrowserWindow {
         let split_active = self.active_tab().is_some_and(|t| t.split.enabled);
         let mobile_sim_active = self.active_tab().is_some_and(|t| t.mobile_sim.enabled && self.is_dev_mode());
         let mut tool_btns = vec![
+            (IconKind::Sparkles, HitAction::ToggleDrawer(DrawerTab::AiAssistant), self.drawer == Some(DrawerTab::AiAssistant), "tool_ai", "AI Assistant"),
             (IconKind::History, HitAction::ToggleDrawer(DrawerTab::History), self.drawer == Some(DrawerTab::History), "tool_history", "Riwayat Penelusuran (Ctrl+H)"),
             (IconKind::Download, HitAction::ToggleDrawer(DrawerTab::Downloads), self.drawer == Some(DrawerTab::Downloads), "tool_downloads", "Unduhan"),
             (IconKind::Layers, HitAction::ToggleDrawer(DrawerTab::Workspaces), self.drawer == Some(DrawerTab::Workspaces), "tool_workspaces", "Workspace Sesi"),
             (IconKind::Users, HitAction::ToggleDrawer(DrawerTab::Profiles), self.drawer == Some(DrawerTab::Profiles), "tool_profiles", "Kelola Profil"),
             (IconKind::Sliders, HitAction::ToggleDrawer(DrawerTab::Monitor), self.drawer == Some(DrawerTab::Monitor), "tool_monitor", "Monitor & Setelan"),
         ];
-        if nav.tool_count > 5 {
+        if nav.tool_count > 6 {
             tool_btns.push((
                 IconKind::Toolbox,
                 HitAction::ToggleDrawer(DrawerTab::DeveloperToolbox),

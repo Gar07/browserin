@@ -263,6 +263,7 @@ impl FloatingDrawer {
                 DrawerTab::Downloads => "Cari file unduhan...",
                 DrawerTab::Workspaces => "Nama workspace...",
                 DrawerTab::DeveloperToolbox => "Cari developer tool...",
+                DrawerTab::AiAssistant => "Tulis prompt AI di sini, lalu klik Kirim...",
                 _ => "",
             };
             let cue_w = HSTRING::from(cue);
@@ -332,6 +333,19 @@ impl DrawerInner {
                         dip_to_px(40.0, dpi),
                         dip_to_px(sub_y, dpi),
                         dip_to_px((card_w - 64.0).max(60.0), dpi),
+                        dip_to_px(20.0, dpi),
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                Some(DrawerTab::AiAssistant) => {
+                    // Prompt box sits below the Chat/Image subtab strip
+                    // (header 44 + strip 36 + box top padding 9 + inset 7).
+                    let _ = SetWindowPos(
+                        self.edit_hwnd,
+                        None,
+                        dip_to_px(20.0, dpi),
+                        dip_to_px(96.0, dpi),
+                        dip_to_px((card_w - 16.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );

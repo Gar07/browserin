@@ -240,6 +240,23 @@ pub enum AppEvent {
         text: String,
         has_selection: bool,
     },
+    /// Streaming state reported by the hidden AI text controller's
+    /// poller script (generator `browserinText` API).
+    AiTextState {
+        status: String,
+        output: String,
+    },
+    /// Image generation state reported by the hidden AI image
+    /// controller's poller script (generator `#statusEl` data-state).
+    AiImageState {
+        status: String,
+    },
+    /// Finished image generation: data URLs from the image generator
+    /// page (`window.imgGen.get()`), length-capped in the handler.
+    AiImageDone {
+        status: String,
+        images: Vec<String>,
+    },
     NewTabRequested {
         source_tab_id: String,
         url: String,
@@ -1315,6 +1332,13 @@ impl EnvCache {
         }
     }
 }
+
+/// Controller keys for the hidden (headless) AI generator controllers.
+/// They live in the same controllers map as tab controllers but are
+/// never in `tabs`, never laid out by `layout_children`, and are kept
+/// invisible with 1x1 bounds.
+pub const AI_TEXT_CTRL_ID: &str = "ai-hidden-text";
+pub const AI_IMAGE_CTRL_ID: &str = "ai-hidden-image";
 
 #[derive(Clone)]
 pub struct TabSpawnParams {
@@ -3073,6 +3097,48 @@ fn wire_events(
                             },
                         );
                     }
+                } else if val["kind"].as_str() == Some("roletab_ai_text_state") {
+                    // Posted by the shell-injected poller inside the
+                    // hidden text-generator controller only.
+                    let cap = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+                    post_event(
+                        parent_hwnd,
+                        &tx_msg,
+                        AppEvent::AiTextState {
+                            status: cap(val["status"].as_str().unwrap_or(""), 32),
+                            output: cap(val["output"].as_str().unwrap_or(""), 100_000),
+                        },
+                    );
+                } else if val["kind"].as_str() == Some("roletab_ai_image_state") {
+                    let cap = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+                    post_event(
+                        parent_hwnd,
+                        &tx_msg,
+                        AppEvent::AiImageState {
+                            status: cap(val["status"].as_str().unwrap_or(""), 32),
+                        },
+                    );
+                } else if val["kind"].as_str() == Some("roletab_ai_image_done") {
+                    // Posted by the shell-injected poller after the
+                    // image generator finished; data URLs are capped.
+                    let cap = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+                    let mut images: Vec<String> = Vec::new();
+                    if let Some(arr) = val["images"].as_array() {
+                        for item in arr.iter().take(8) {
+                            let s = item.as_str().unwrap_or("");
+                            if !s.is_empty() {
+                                images.push(cap(s, 3_000_000));
+                            }
+                        }
+                    }
+                    post_event(
+                        parent_hwnd,
+                        &tx_msg,
+                        AppEvent::AiImageDone {
+                            status: cap(val["status"].as_str().unwrap_or(""), 32),
+                            images,
+                        },
+                    );
                 }
             }
             Ok(())
