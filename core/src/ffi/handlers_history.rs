@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_history(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
-    let r: Result<Value, String> = match op {
+pub(super) fn handle_history(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+    if !matches!(op, "omnibox_suggest" | "history_record_visit" | "history_update_title" | "history_update_favicon" | "history_list" | "history_delete" | "history_clear" | "history_flush") {
+        return None;
+    }
+    let run = || -> Result<Value, String> {
+        match op {
         "omnibox_suggest" => {
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
@@ -91,7 +95,8 @@ pub(super) fn handle_history(core: &CoreContext, op: &str, payload: &Value) -> R
             core.history.flush_dirty();
             Ok(json!({}))
         }
-        _ => return Ok(None),
+            _ => unreachable!("handler group guard"),
+        }
     };
-    Ok(Some(r))
+    Some(run())
 }

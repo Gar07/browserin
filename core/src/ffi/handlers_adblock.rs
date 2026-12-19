@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_adblock(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
-    let r: Result<Value, String> = match op {
+pub(super) fn handle_adblock(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+    if !matches!(op, "app_get_mode" | "app_set_mode" | "casual" | "developer" | "dev_tools_list" | "adblock_set_enabled" | "adblock_toggle_whitelist" | "add" | "remove" | "adblock_list_whitelist" | "adblock_get_tab_stats" | "adblock_check_url") {
+        return None;
+    }
+    let run = || -> Result<Value, String> {
+        match op {
         "app_get_mode" => {
             let mode = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
             Ok(json!({ "mode": mode }))
@@ -96,7 +100,8 @@ pub(super) fn handle_adblock(core: &CoreContext, op: &str, payload: &Value) -> R
             let res = core.adblock.should_block_request(&ab, tab_id, req_url, src_url, rtype);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
-        _ => return Ok(None),
+            _ => unreachable!("handler group guard"),
+        }
     };
-    Ok(Some(r))
+    Some(run())
 }

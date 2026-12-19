@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_profile(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
-    let r: Result<Value, String> = match op {
+pub(super) fn handle_profile(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+    if !matches!(op, "profile_summaries" | "profile_create" | "profile_update" | "profile_set_dns" | "profile_set_default" | "profile_touch" | "profile_resolve_session" | "profile_delete_disk" | "profile_clear_closed_disk" | "ephemeral_cleanup_tab" | "profile_export_zip" | "profile_import_zip") {
+        return None;
+    }
+    let run = || -> Result<Value, String> {
+        match op {
         "profile_summaries" => {
             let open_tabs: Vec<TabEntry> =
                 serde_json::from_value(payload["openTabs"].clone()).unwrap_or_default();
@@ -215,7 +219,8 @@ pub(super) fn handle_profile(core: &CoreContext, op: &str, payload: &Value) -> R
             )?;
             Ok(serde_json::to_value(rec).map_err(|e| e.to_string())?)
         }
-        _ => return Ok(None),
+            _ => unreachable!("handler group guard"),
+        }
     };
-    Ok(Some(r))
+    Some(run())
 }

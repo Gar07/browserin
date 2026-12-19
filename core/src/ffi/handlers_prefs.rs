@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
-    let r: Result<Value, String> = match op {
+pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+    if !matches!(op, "prefs_get" | "prefs_save" | "downloads_resolve_path" | "password_list" | "password_should_prompt" | "password_upsert" | "password_delete" | "password_mark_never" | "password_clear_never" | "sound_get_state" | "sound_set_volume") {
+        return None;
+    }
+    let run = || -> Result<Value, String> {
+        match op {
         "prefs_get" => {
             let prefs = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).clone();
             Ok(serde_json::to_value(prefs).map_err(|e| e.to_string())?)
@@ -126,7 +130,8 @@ pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Res
                 "effectiveMuted": eff_muted,
             }))
         }
-        _ => return Ok(None),
+            _ => unreachable!("handler group guard"),
+        }
     };
-    Ok(Some(r))
+    Some(run())
 }

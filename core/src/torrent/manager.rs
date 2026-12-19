@@ -6,13 +6,13 @@ use super::*;
 /// Lazy-initialized BitTorrent task manager keeping startup memory and thread count at zero until used.
 #[allow(clippy::type_complexity)]
 pub struct TorrentManager {
-    store_path: PathBuf,
-    meta_dir: PathBuf,
-    dht_path: PathBuf,
-    entries: Arc<Mutex<Vec<TorrentTaskEntry>>>,
-    prefs: Arc<Mutex<TorrentPreferences>>,
-    worker: Mutex<Option<WorkerHandle>>,
-    notify: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    pub(super) store_path: PathBuf,
+    pub(super) meta_dir: PathBuf,
+    pub(super) dht_path: PathBuf,
+    pub(super) entries: Arc<Mutex<Vec<TorrentTaskEntry>>>,
+    pub(super) prefs: Arc<Mutex<TorrentPreferences>>,
+    pub(super) worker: Mutex<Option<WorkerHandle>>,
+    pub(super) notify: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 impl TorrentManager {
@@ -68,18 +68,18 @@ impl TorrentManager {
         })
     }
 
-    fn emit_notify(&self) {
+    pub(super) fn emit_notify(&self) {
         Self::emit_notify_arc(&self.notify);
     }
 
     #[allow(clippy::type_complexity)]
-    fn emit_notify_arc(notify: &Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>) {
+    pub(super) fn emit_notify_arc(notify: &Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>) {
         if let Some(cb) = notify.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
             cb();
         }
     }
 
-    fn load_persisted_entries(path: &Path) -> Vec<TorrentTaskEntry> {
+    pub(super) fn load_persisted_entries(path: &Path) -> Vec<TorrentTaskEntry> {
         let mut parsed: Vec<TorrentTaskEntry> =
             match crate::persist::load_json_with_recovery(path) {
                 Ok(Some(entries)) => entries,
@@ -105,7 +105,7 @@ impl TorrentManager {
         parsed
     }
 
-    fn persist_snapshot(
+    pub(super) fn persist_snapshot(
         store_path: &Path,
         entries: &Arc<Mutex<Vec<TorrentTaskEntry>>>,
     ) -> Result<(), String> {
@@ -121,7 +121,7 @@ impl TorrentManager {
             .map_err(|e| format!("Gagal menyimpan daftar torrent: {e}"))
     }
 
-    fn save_meta_bytes(&self, task_id: &str, bytes: &[u8]) -> Option<String> {
+    pub(super) fn save_meta_bytes(&self, task_id: &str, bytes: &[u8]) -> Option<String> {
         let _ = fs::create_dir_all(&self.meta_dir);
         let file_name = format!("{task_id}.torrent");
         let path = self.meta_dir.join(&file_name);
@@ -129,13 +129,13 @@ impl TorrentManager {
         Some(file_name)
     }
 
-    fn remove_meta_file(meta_dir: &Path, meta_file_name: Option<&str>) {
+    pub(super) fn remove_meta_file(meta_dir: &Path, meta_file_name: Option<&str>) {
         if let Some(name) = meta_file_name {
             let _ = fs::remove_file(meta_dir.join(name));
         }
     }
 
-    fn ensure_worker_tx(&self) -> Result<Sender<WorkerCmd>, String> {
+    pub(super) fn ensure_worker_tx(&self) -> Result<Sender<WorkerCmd>, String> {
         let mut guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(w) = guard.as_ref() {
             return Ok(w.tx.clone());
@@ -170,14 +170,14 @@ impl TorrentManager {
         Ok(tx)
     }
 
-    fn check_enabled(&self) -> Result<(), String> {
+    pub(super) fn check_enabled(&self) -> Result<(), String> {
         if !self.prefs.lock().unwrap_or_else(|e| e.into_inner()).enabled {
             return Err("Engine torrent sedang dinonaktifkan di Pengaturan".to_string());
         }
         Ok(())
     }
 
-    fn find_duplicate_by_hash(
+    pub(super) fn find_duplicate_by_hash(
         &self,
         info_hash: &str,
         profile_id: &str,

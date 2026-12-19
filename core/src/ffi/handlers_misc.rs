@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_misc(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
-    let r: Result<Value, String> = match op {
+pub(super) fn handle_misc(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+    if !matches!(op, "workspace_create" | "workspace_delete" | "idle_sleep_candidates" | "downloads_list" | "downloads_target_dir" | "downloads_remove" | "downloads_clear_finished" | "torrent_list" | "torrent_add_magnet" | "torrent_pause" | "torrent_resume" | "torrent_remove" | "torrent_clear_finished") {
+        return None;
+    }
+    let run = || -> Result<Value, String> {
+        match op {
         "workspace_create" => {
             let name = payload["name"].as_str().unwrap_or_default();
             let accent = payload["accentColor"].as_str().map(str::to_string);
@@ -88,7 +92,8 @@ pub(super) fn handle_misc(core: &CoreContext, op: &str, payload: &Value) -> Resu
             let cleared = core.torrents.clear_finished();
             Ok(json!({ "cleared": cleared }))
         }
-        _ => return Ok(None),
+            _ => unreachable!("handler group guard"),
+        }
     };
-    Ok(Some(r))
+    Some(run())
 }
