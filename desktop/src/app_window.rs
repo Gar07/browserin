@@ -2375,6 +2375,7 @@ impl BrowserWindow {
         self.sync_drawer(false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_ai_text_state(&mut self, status: &str, output: &str, ready: bool, plugin: bool, href: &str, public_id: &str, webdriver: bool) {
         let terminal = matches!(status, "done" | "error" | "stopped");
         if terminal {
@@ -2471,6 +2472,7 @@ impl BrowserWindow {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_ai_image_state(&mut self, status: &str, ready: bool, plugin: bool, images: &[String], href: &str, public_id: &str, webdriver: bool) {
         match status {
             "done" => {
