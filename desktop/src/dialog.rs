@@ -66,8 +66,8 @@ pub use file_picker::{
     pick_folder, pick_open_html, pick_open_torrent, pick_open_zip, pick_save_html, pick_save_zip,
 };
 pub use confirm::{
-    estimate_confirm_modal_size, show_confirm_modal, show_torrent_confirm_modal,
-    show_warning_confirm_modal, ProfileFormResult, TorrentConfirmChoice,
+    show_confirm_modal, show_torrent_confirm_modal, show_warning_confirm_modal,
+    TorrentConfirmChoice,
 };
 pub use confirm_forms::{
     show_adblock_whitelist_modal, show_custom_sound_volume_modal,
@@ -78,15 +78,17 @@ pub use confirm_forms::{
 };
 pub use credential::{
     show_change_browser_lock_modal, show_credential_modal, show_mobile_custom_coords_modal,
-    show_mobile_custom_device_modal, CredentialModalResult,
+    show_mobile_custom_device_modal,
 };
-pub use chip::{DnsModalResult, ProxyModalResult};
 pub use chip_run::{show_profile_dns_modal, show_profile_proxy_modal};
 pub use bookmark::{BookmarkModalOutcome, BookmarkTargetOption};
 pub use bookmark_show::show_bookmark_modal;
 
 #[cfg(test)]
-use confirm::{compute_confirm_message_layout, confirm_modal_button_rects};
+use confirm::{
+    compute_confirm_message_layout, confirm_modal_button_rects,
+    estimate_confirm_modal_size,
+};
 
 #[cfg(test)]
 mod tests {

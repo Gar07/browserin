@@ -1,5 +1,4 @@
 use super::*;
-use super::modal::*;
 
 pub struct DnsModalResult {
     pub mode: DnsMode,
