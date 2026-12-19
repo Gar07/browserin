@@ -1,8 +1,5 @@
 use super::*;
-use super::super::*;
 use super::super::filter::*;
-use super::super::widgets::*;
-use super::super::widgets2::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_monitor_info(

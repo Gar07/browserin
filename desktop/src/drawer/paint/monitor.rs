@@ -1,8 +1,5 @@
 use super::*;
-use super::super::*;
 use super::super::filter::*;
-use super::super::widgets::*;
-use super::super::widgets2::*;
 
 use super::monitor_dns;
 use super::monitor_info;
@@ -21,7 +18,6 @@ pub(super) fn paint_body_monitor(
     x: f32,
     card_w: f32,
     scroll_top: f32,
-    clip_bottom: f32,
     hits: &mut Vec<DrawerHit>,
     tooltips: &mut Vec<DrawerTooltip>,
     mut y: f32,

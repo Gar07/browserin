@@ -1,15 +1,12 @@
 use super::*;
-use super::super::*;
 use super::super::filter::*;
-use super::super::widgets::*;
-use super::super::widgets2::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_body_ai(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
-    area: LogicalRect,
+    _area: LogicalRect,
     body_hover: Option<(f32, f32)>,
     data: &DrawerSnapshot,
     ai_image_cache: &mut AiImageBitmapCache,

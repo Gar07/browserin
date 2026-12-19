@@ -1,5 +1,4 @@
 use super::*;
-use super::filter::*;
 use super::widgets::*;
 use super::widgets2::*;
 
@@ -231,7 +230,7 @@ pub fn paint_drawer(
 
     match data.active {
         DrawerTab::Bookmarks => {
-            let (r_y, r_unscroll_h) = bookmarks::paint_body_bookmarks(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = bookmarks::paint_body_bookmarks(rt, f, pal, body_hover, data, x, card_w, scroll_top, &mut hits, &mut tooltips, y, unscroll_h);
             y = r_y; unscroll_h = r_unscroll_h;
         }
         DrawerTab::History => {
@@ -255,7 +254,7 @@ pub fn paint_drawer(
             unscroll_h = r_unscroll_h;
         }
         DrawerTab::DeveloperToolbox => {
-            let (r_unscroll_h, r_top_max_scroll_override, r_bottom_max_scroll, r_out_split_y) = devtools::paint_body_devtools(rt, f, pal, area, hover, scroll_y, scroll_bottom_y, data, x, card_w, pad, scroll_top, body_bottom, &mut hits, &mut tooltips, y, unscroll_h, top_max_scroll_override, bottom_max_scroll, out_split_y);
+            let (r_unscroll_h, r_top_max_scroll_override, r_bottom_max_scroll, r_out_split_y) = devtools::paint_body_devtools(rt, f, pal, area, hover, scroll_y, scroll_bottom_y, data, x, card_w, pad, scroll_top, body_bottom, &mut hits, &mut tooltips, y, top_max_scroll_override, bottom_max_scroll);
             unscroll_h = r_unscroll_h; top_max_scroll_override = r_top_max_scroll_override; bottom_max_scroll = r_bottom_max_scroll; out_split_y = r_out_split_y;
         }
         DrawerTab::AiAssistant => {
@@ -264,6 +263,7 @@ pub fn paint_drawer(
         }
     }
 
+    let _ = y;
     let max_scroll = top_max_scroll_override.unwrap_or_else(|| (unscroll_h - body_h).max(0.0));
     if top_max_scroll_override.is_none() && max_scroll > 0.5 && body_h > 20.0 {
         let track_h = body_h - 8.0;

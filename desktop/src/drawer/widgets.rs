@@ -1,6 +1,5 @@
 use super::*;
 use super::filter::*;
-use super::widgets2::*;
 
 pub(super) fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {

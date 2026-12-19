@@ -1,8 +1,5 @@
 use super::*;
-use super::super::*;
 use super::super::filter::*;
-use super::super::widgets::*;
-use super::super::widgets2::*;
 use super::downloads_http;
 use super::downloads_torrent;
 
