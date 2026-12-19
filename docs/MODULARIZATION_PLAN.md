@@ -296,7 +296,7 @@ milik induk. Pecahannya:
 |---|---|---|
 | 0 | Baseline + freeze (dokumen ini) | Selesai (dokumen ini) |
 | 1 | Validasi pola: updater, security, history, bookmarks, profile_transfer, icons | Selesai @ `436359a` + fix `fd0395d`, `7c45b61`, `37eeb71`, `c2b82a8`, `f4c69e5`, `e2f0b76`, `84e7209` (CI hijau run 50476927615) |
-| 2 | Core menengah: responsive, adblock, mobile_sim, profile, passwords, state | Belum |
+| 2 | Core menengah: responsive, adblock, mobile_sim, profile, passwords, state | Selesai @ `51e9343` + fix `9a8d2f1`, `ccd039f`, `47f07cc`, `93356c2` (CI hijau run 50478289959) |
 | 3 | Core besar: ffi, torrent, downloads | Belum |
 | 4 | Desktop utilitas: popup, drawer_win | Belum |
 | 5 | `webview_host` | Belum |
