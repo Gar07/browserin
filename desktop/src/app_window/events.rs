@@ -9,17 +9,13 @@ impl BrowserWindow {
                 AppEvent::WebViewCreated { tab_id, pid } => {
                     // Hidden AI controllers: kick off any queued
                     // navigation now that the controller exists.
-                    if tab_id == AI_TEXT_CTRL_ID {
-                        if self.ai_chat_busy {
-                            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                                ctrl.navigate(AI_TEXT_GENERATOR_URL);
-                            }
+                    if tab_id == AI_TEXT_CTRL_ID && self.ai_chat_busy {
+                        if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                            ctrl.navigate(AI_TEXT_GENERATOR_URL);
                         }
-                    } else if tab_id == AI_IMAGE_CTRL_ID {
-                        if self.ai_image_busy {
-                            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                                ctrl.navigate(AI_IMAGE_GENERATOR_URL);
-                            }
+                    } else if tab_id == AI_IMAGE_CTRL_ID && self.ai_image_busy {
+                        if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                            ctrl.navigate(AI_IMAGE_GENERATOR_URL);
                         }
                     }
                     let (base_id, pane) = split_ctrl_key(&tab_id);
