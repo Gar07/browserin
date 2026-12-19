@@ -16,7 +16,6 @@ pub struct TorrentManager {
 }
 
 impl TorrentManager {
-impl TorrentManager {
     pub fn new(store_path: PathBuf) -> Self {
         let meta_dir = store_path.with_file_name("torrents_meta");
         let dht_path = store_path.with_file_name("torrent_dht.json");
