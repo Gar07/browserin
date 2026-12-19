@@ -360,7 +360,7 @@ pub fn import_profile_zip_to_dir(
     for candidate_name in [MANIFEST_ENTRY_NAME, LEGACY_MANIFEST_ENTRY_NAME] {
         if let Ok(mut mf) = archive.by_name(candidate_name) {
             let mut raw = String::new();
-            let _ = mf.take(MANIFEST_MAX_BYTES).read_to_string(&mut raw);
+            let _ = (&mut mf).take(MANIFEST_MAX_BYTES).read_to_string(&mut raw);
             manifest_opt = serde_json::from_str(&raw).ok();
             if manifest_opt.is_some() {
                 break;

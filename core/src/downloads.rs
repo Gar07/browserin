@@ -432,7 +432,7 @@ pub fn same_origin_str(a: &str, b: &str) -> bool {
     };
     ua.scheme() == ub.scheme()
         && ua.host_str() == ub.host_str()
-        && ua.port_or_known_port() == ub.port_or_known_port()
+        && ua.port_or_known_default() == ub.port_or_known_default()
 }
 
 /// True when navigating from `from` to `to` downgrades HTTPS to HTTP.
@@ -2254,7 +2254,7 @@ mod tests {
         ));
         let mgr = DownloadManager::new(root.join("downloads.json"));
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let dl_id = mgr.start_segmented_download(
+        let _dl_id = mgr.start_segmented_download(
             SegmentedDownloadRequest {
                 dl_id: None,
                 tab_id: "tab-1".into(),
