@@ -124,6 +124,7 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 | `Ctrl + N` | Open a new Browserin window |
 | `Ctrl + W` | Close the active tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Switch to the next / previous tab |
+| `Ctrl + Shift + T` | Reopen the most recently closed tab |
 | `Ctrl + L` | Focus the Address Bar |
 | `Ctrl + Shift + L` | Lock the browser (*Browser Lock*, when enabled) |
 | `Ctrl + H` | Open the active profile's History sidebar |
@@ -140,7 +141,14 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ## Security & Privacy
 
-- **100% Local, Zero Telemetry:** All login sessions, cookies, preferences, profile DNS, history, Ad Blocker filters/whitelist, vault passwords, and workspaces are stored locally in your Windows directory (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
+- **Local Storage, No Browserin Telemetry:** All login sessions, cookies, preferences, profile DNS, history, Ad Blocker filters/whitelist, vault passwords, and workspaces are stored locally in your Windows directory (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`). Browserin itself sends no telemetry/analytics anywhere. Outbound traffic that still happens:
+  - **Browsing itself** opens the sites you visit.
+  - **Omnibox search** sends the query to your chosen search engine (default: Google; switchable to Bing/DuckDuckGo in Settings, or turned off entirely with **No Search** — typed non-URL text is then rejected with a message instead of being sent anywhere).
+  - **Downloads** fetch files from their source URLs.
+  - **Torrents** announce to peers/DHT and keep seeding until auto-stop triggers (per-profile SOCKS5 available).
+  - **Update checks** contact `api.github.com` (this repo) at startup and on manual request from the Info tab.
+  - **DNS-over-HTTPS** sends name-resolution queries to the profile's chosen resolver.
+- **Adblock Filter List Is a Local Snapshot:** The bundled filter list is a curated local snapshot whose integrity the app verifies with SHA-256 before use — it is not the full EasyList.
 - **Protected Password Storage:** The *Browser Lock* and each profile's *Password Vault* are secured and encrypted locally.
 - **Strict Session Isolation:** Websites run in per-profile WebView2 environments with a validated message bridge that never freely exposes host system APIs.
 

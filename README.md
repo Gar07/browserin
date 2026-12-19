@@ -124,6 +124,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 | `Ctrl + N` | Buka jendela Browserin baru |
 | `Ctrl + W` | Tutup tab aktif |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Pindah ke tab berikutnya / sebelumnya |
+| `Ctrl + Shift + T` | Buka kembali tab yang baru saja ditutup |
 | `Ctrl + L` | Fokus ke Address Bar |
 | `Ctrl + Shift + L` | Kunci browser (*Browser Lock*, bila diaktifkan) |
 | `Ctrl + H` | Buka sidebar Riwayat profil aktif |
@@ -140,7 +141,14 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ## Keamanan & Privasi
 
-- **100% Lokal Tanpa Telemetri:** Seluruh sesi login, cookies, preferensi, DNS profil, riwayat, Ad Blocker filter/whitelist, kata sandi vault, dan workspace tersimpan lokal di direktori Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`).
+- **Penyimpanan Lokal, Tanpa Telemetri Browserin:** Seluruh sesi login, cookies, preferensi, DNS profil, riwayat, Ad Blocker filter/whitelist, kata sandi vault, dan workspace tersimpan lokal di direktori Windows Anda (`%LOCALAPPDATA%\com.browserin.browser` & `%APPDATA%\com.browserin.browser`). Browserin sendiri tidak mengirim telemetri/analytics ke mana pun. Komunikasi keluar yang tetap terjadi:
+  - **Browsing itu sendiri** membuka situs yang Anda tuju.
+  - **Pencarian omnibox** mengirim query ke mesin pencari terpilih (default: Google; dapat diganti ke Bing/DuckDuckGo di Pengaturan, atau dimatikan sepenuhnya lewat opsi **Tanpa Pencarian** — mengetik teks non-URL lalu akan ditolak dengan pesan, bukan dikirim ke mana pun).
+  - **Unduhan** mengambil berkas dari URL sumber.
+  - **Torrent** mengumumkan ke peer/DHT dan tetap melakukan seeding hingga auto-stop tercapai (SOCKS5 per profil tersedia).
+  - **Cek pembaruan** menghubungi `api.github.com` (repo ini) saat aplikasi dimulai dan saat diminta manual dari tab Info.
+  - **DNS-over-HTTPS** mengirim query resolusi nama ke resolver yang dipilih profil.
+- **Daftar Filter Adblock Adalah Snapshot Lokal:** Daftar filter bawaan adalah snapshot kurasi lokal yang integritasnya diverifikasi SHA-256 oleh aplikasi sebelum dipakai — bukan daftar EasyList lengkap.
 - **Penyimpanan Sandi Terproteksi:** *Browser Lock* dan *Password Vault* per profil diamankan dan terenkripsi secara lokal.
 - **Isolasi Sesi Ketat:** Situs web berjalan di lingkungan WebView2 per profil dengan jembatan pesan tervalidasi tanpa mengekspos API sistem host secara bebas.
 

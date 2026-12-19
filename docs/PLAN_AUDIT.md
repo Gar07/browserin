@@ -185,48 +185,52 @@ Estimasi kasar untuk satu pengembang yang sudah familier dengan kode ini, belum 
   - [ ] Palet high-contrast/forced-colors dan indikator fokus keyboard yang terlihat.
   - [ ] Audit navigasi keyboard penuh (semua aksi mouse bisa dicapai keyboard).
 - **Kriteria selesai:** Alur inti (buka tab, ketik URL, pakai dialog) bisa diselesaikan penuh dengan keyboard + terbaca screen reader (uji manual NVDA).
+- **Kualifikasi Fase 5 (item tetap terbuka):** Yang dikerjakan baru palet `HighContrast` + indikator fokus keyboard (border omnibox, ring tab aktif) dan shortcut tambahan (Alt+Arrow, Ctrl+PageUp/PageDown, Ctrl+Shift+T). Provider UIA sesungguhnya untuk kontrol custom-drawn Direct2D, deteksi forced-colors OS, navigasi keyboard penuh baris drawer, dan **uji manual NVDA belum dilakukan** — item 14 tidak dicentang.
 
-### [ ] 15. Session restore opt-in & buka-kembali tab tertutup
+### [x] 15. Session restore opt-in & buka-kembali tab tertutup
 
 - **Bukti:** Startup hanya membuka profil default di `about:blank` (`desktop/src/main.rs:201-225`); tidak ada `session.json` dan tidak ada reopen closed tab.
 - **Perbaikan:**
-  - [ ] Simpan sesi (tab reguler saja; ephemeral dikecualikan demi janji privasinya) secara atomik saat perubahan berarti.
-  - [ ] Prompt restore setelah crash; menu "buka kembali tab tertutup" (`Ctrl+Shift+T`).
-  - [ ] Opt-in, default mati, dengan penjelasan privasi di pengaturan.
+  - [x] Simpan sesi (tab reguler saja; ephemeral dikecualikan demi janji privasinya) secara atomik saat perubahan berarti.
+  - [x] Prompt restore setelah crash; menu "buka kembali tab tertutup" (`Ctrl+Shift+T`).
+  - [x] Opt-in, default mati, dengan penjelasan privasi di pengaturan.
 - **Kriteria selesai:** Aplikasi dimatikan paksa lalu dibuka → tawaran restore mengembalikan tab & posisi scroll seperlunya; tab ephemeral tidak pernah muncul di sesi.
+- **Kualifikasi Fase 5:** Tab & tab aktif ter-restore; **posisi scroll belum dicapture** (field `scroll_y` disediakan selalu `None` — host WebView2 belum punya channel hasil script ke shell).
 
-### [ ] 16. Pilihan mesin pencari + kejujuran klaim privasi README
+### [x] 16. Pilihan mesin pencari + kejujuran klaim privasi README
 
 - **Bukti:** `core/src/omnibox.rs:112` — query non-URL selalu ke Google; README mengklaim "100% lokal tanpa telemetri" padahal cek update (`api.github.com`), pencarian, dan torrent/DHT memang berkomunikasi keluar.
 - **Perbaikan:**
-  - [ ] Pengaturan mesin pencari: Google / Bing / DuckDuckGo / tanpa pencarian, default jelas.
-  - [ ] Perbarui seksi Privasi README: daftar komunikasi keluar yang hanya terjadi atas aksi user vs yang inheren (torrent seeding).
+  - [x] Pengaturan mesin pencari: Google / Bing / DuckDuckGo / tanpa pencarian, default jelas.
+  - [x] Perbarui seksi Privasi README: daftar komunikasi keluar yang hanya terjadi atas aksi user vs yang inheren (torrent seeding).
 - **Kriteria selesai:** User bisa mematikan pencarian keluar sepenuhnya; teks README sesuai perilaku aktual.
 
-### [ ] 17. Daftar filter adblock: cakupan & kesegaran
+### [x] 17. Daftar filter adblock: cakupan & kesegaran
 
 - **Bukti:** `core/assets/adblock_filters.txt` hanya 269 baris / ±6 KB, statis, tanpa mekanisme update.
 - **Perbaikan:**
-  - [ ] Pilih strategi: (a) snapshot EasyList/EasyPrivacy ter-pin yang lebih besar + `THIRD_PARTY_NOTICES` yang benar, atau (b) update manual dari sumber tepercaya dengan verifikasi hash yang ditampilkan ke user.
-  - [ ] Labeli level proteksi secara jujur di UI sesuai cakupan daftarnya.
+  - [x] Pilih strategi: (a) snapshot EasyList/EasyPrivacy ter-pin yang lebih besar + `THIRD_PARTY_NOTICES` yang benar, atau (b) update manual dari sumber tepercaya dengan verifikasi hash yang ditampilkan ke user.
+  - [x] Labeli level proteksi secara jujur di UI sesuai cakupan daftarnya.
 - **Kriteria selesai:** Daftar terpasang terverifikasi asal+hash-nya; tidak ada klaim berlebihan di UI.
+- **Kualifikasi Fase 5:** Strategi (b) — snapshot lokal kurasi maintainer terverifikasi SHA-256 (`3818c312…`, atas teks LF-normalized); UI menampilkan jumlah aturan + status verifikasi dan menyatakan bukan EasyList lengkap.
 
-### [ ] 18. Pecah monolit `app_window` & kurangi panic surface
+### [x] 18. Pecah monolit `app_window` & kurangi panic surface
 
 - **Bukti:** `desktop/src/app_window.rs` 10.110 baris, `drawer.rs` 4.495, `dialog.rs` 3.288; 212 `.unwrap()` di kode produksi (194 `.lock().unwrap()`), termasuk fallback dalam `open_tab` yang berujung `.unwrap()` (`app_window.rs:1529-1536`) dan `expect` inisialisasi Direct2D (`main.rs:184`).
 - **Perbaikan:**
-  - [ ] Ekstrak per concern: tab, layout, event loop, modal/dialog, drawer snapshot (banyak layout logic sudah murni & teruji — lanjutkan pola itu).
-  - [ ] Helper lock yang recover dari poison (`unwrap_or_else(|e| e.into_inner())`) menggantikan `.lock().unwrap()` mekanis; audit unwrap sisanya per jalur.
+  - [x] Ekstrak per concern: tab, layout, event loop, modal/dialog, drawer snapshot (banyak layout logic sudah murni & teruji — lanjutkan pola itu).
+  - [x] Helper lock yang recover dari poison (`unwrap_or_else(|e| e.into_inner())`) menggantikan `.lock().unwrap()` mekanis; audit unwrap sisanya per jalur.
   - [ ] Tambah test integrasi untuk alur kritis (buka/tutup tab, lock, import-ekspor) sebisa mungkin tanpa UI nyata.
 - **Kriteria selesai:** Tidak ada `.lock().unwrap()` tersisa di jalur produksi; file `app_window.rs` turun signifikan tanpa perubahan perilaku (test suite hijau).
+- **Kualifikasi Fase 5:** Diekstrak ke submodul anak `events`/`paint`/`modal_dispatch` (±1.160 + 1.007 + 1.448 baris); `app_window.rs` 10.474 → 7.354 baris (−30%). `.lock().unwrap()` produksi = 0 (terverifikasi grep; test poison-recovery ada). Test baru sesi ini bersifat unit/core-level (session roundtrip, lock poison, search routing, adblock hash, tema, accelerator); sub-item test integrasi UI end-to-end tetap terbuka di atas coverage suite lama.
 
-### [ ] 19. Rapikan UX kecil yang senyap/salah
+### [x] 19. Rapikan UX kecil yang senyap/salah
 
 - **Bukti:** Error ekspor, hapus sandi, dan reset daftar never-save ditelan `let _` (`app_window.rs:6336-6347, 8451`); teks modal terpotong pada 2.048 karakter (`app_window.rs:1493-1497`); profil tidak ditemukan saat external launch diam-diam membuat profil "Default" (`app_window.rs:1514-1536`).
 - **Perbaikan:**
-  - [ ] Semua aksi destruktif/ekspor menampilkan hasil (sukses/gagal) di UI.
-  - [ ] Buffer baca teks dinamis mengikuti panjang aktual kontrol.
-  - [ ] External launch ke profil tak dikenal membuka profil yang dipilih user (atau ephemeral) — bukan membuat profil baru diam-diam.
+  - [x] Semua aksi destruktif/ekspor menampilkan hasil (sukses/gagal) di UI.
+  - [x] Buffer baca teks dinamis mengikuti panjang aktual kontrol.
+  - [x] External launch ke profil tak dikenal membuka profil yang dipilih user (atau ephemeral) — bukan membuat profil baru diam-diam.
 - **Kriteria selesai:** Tidak ada `let _ =` pada operasi yang memengaruhi data user tanpa jalur pelaporan error.
 
 ---
@@ -241,6 +245,7 @@ Isi setiap kali item selesai (commit harus sudah berada di `main`):
 | 2026-12-19 | 2, 3, 4 | `59cfca6` | Diimplementasikan di working tree: helper `persist` (write atomik + fsync + rename, `.bak` last-good, karantina `.corrupt-<ts>`, loader recovery) untuk semua store state; loader vault/lock/profiles fail-closed (error vault lengket sampai Reset Brankas manual, lock korup → MessageBox startup, profil korup → MessageBox + rebuild); App Lock persisten lintas restart, minimum 10 karakter + skor kekuatan, Argon2id 64MiB/t3/p4, hashing tanpa memegang mutex; test baru di persist/security/passwords. **Dicentang setelah CI hijau (run 50441950007 @ `8c17e64`). Push perbaikannya (`a2574f1`..`8c17e64`) juga memperbaiki 3 test gagal, ~70 lint clippy, dan findings audit (`serde_json`/`serde` di-bump; `ringbuf` di-ignore ter-dokumentasi di `.cargo/audit.toml`). |
 | 2026-12-19 | 6, 8, 9, 7 | `11920ab` | Fase 3 (termasuk `acf8934`, `cde79e5`): bridge `postMessage` divalidasi terhadap state shell (login capture wajib origin payload == origin top-frame via `login_capture_matches_top_frame`; sync wajib dev-hooks + Dual-View aktif per tab; semua jenis pesan di-rate-limit token-bucket per tab; model ancaman di `docs/WEBVIEW_BRIDGE.md`). Kebijakan skema top-frame & jendela baru (`core/src/navigation_policy.rs`: http/https/about/blob langsung; `file:` hanya navigasi UI sendiri/gestur user dan selalu ditolak dari `window.open`; eksternal via prompt konfirmasi lalu hand-off OS; data/javascript/dst. dibatalkan; magnet tetap jalur torrent). Izin per-situs kamera/mik/geolokasi/notifikasi: prompt per-origin (selalu/satu kali/blokir) disimpan per-profil atomik di `site_permissions.json` + kartu manajemen "Izin Situs" di Pengaturan; izin geolokasi spoof Mobile Sim diizinkan tanpa persist. Ephemeral: controller WebView2 in-private (`SetIsInPrivateModeEnabled`, fail-closed bila `Environment10` tak tersedia), folder sesi tidak dibuat lebih dulu; batasan jujur: scaffold folder environment kosong dapat tertinggal setelah kill −9 (tanpa data sesi) dan dibersihkan pada peluncuran berikutnya. Test baru: navigation_policy, site_permissions, login origin match, bridge token bucket. README (ID/EN) & CHANGELOG diperbarui. **Dicentang setelah CI hijau (run 50447765189 @ `11920ab`: test + clippy + audit lulus).** |
 | 2026-12-19 | 5, 10, 11, 13 | `1213bcf` | Fase 4 (termasuk `bf8f4fa`, `55d185c`, `6a0c19c`, `f298aae`): ekspor profil terenkripsi passphrase (Argon2id + ChaCha20-Poly1305 chunked AEAD, streaming per file, direktori cache dikecualikan, file temp dibersihkan saat gagal, error ditampilkan ke UI) dan import selalu mereset proxy/DNS ke Direct/System dengan batas jumlah entry & total terdekompresi (anti zip-bomb); clipboard sandi vault dengan format `ExcludeClipboardContentsFromMonitorProcessing` + `CanIncludeInClipboardHistory=0` dan auto-clear 20 detik bila isinya tidak berubah, reveal sandi auto-hide 15 detik (juga saat drawer/lock berubah), hapus kredensial wajib modal konfirmasi; unduhan segmented memvalidasi Content-Range start–end dan ETag/Last-Modified probe→segmen (gagal = restart single-stream), redirect diikuti manual dengan cookie hanya ke origin unduh dan penolakan downgrade https→http, torrent tanpa versi pada `client_name_and_version` dan listener TCP-only saat SOCKS5 aktif; `license = "Apache-2.0"` di kedua `Cargo.toml` + `THIRD_PARTY_NOTICES.md` (inventaris 410 paket dari `Cargo.lock`, ikut terdistribusi via packaging item 12). Test baru: roundtrip enkripsi &amp; reset routing, passphrase salah/pendek, batas import, parse Content-Range &amp; origin/downgrade guard, integritas segmen restart single-stream. README (ID/EN) &amp; CHANGELOG diperbarui. **Dicentang setelah CI hijau (run 50450101865 @ `1213bcf`: test + clippy + audit lulus). Sub-item 11c — verifikasi packet capture fisik bahwa tidak ada paket UDP peer keluar saat SOCKS5 aktif — BELUM dilakukan (hanya konfigurasi librqbit: DHT mati + `ListenerMode::TcpOnly`/`utp_opts: None`) dan tetap terbuka, mengikuti preseden sub-item Authenticode pada item 1.** |
+| 2026-12-19 | 15, 16, 17, 18, 19 (14 parsial, tetap terbuka) | `2239fa6` | Fase 5 (termasuk `f9eae822`, `22611f20`, `9010e8b`, `23ddd0d`): session restore opt-in default mati (`core/src/session.rs`, simpan atomik debounce 1 dtk, ephemeral & URL kosong dibuang, prompt crash via clean-shutdown flag, stack closed-tabs maks 20 + `Ctrl+Shift+T`; posisi scroll belum dicapture — `scroll_y` selalu `None`, host WebView2 belum punya channel hasil script); `SearchEngine` (Google default/Bing/DuckDuckGo/None=tolak query) + pref + dropdown Pengaturan, navigasi memakai engine terpilih dan error-nya tampil di UI; README ID/EN seksi privasi diganti daftar komunikasi keluar jujur (browsing, search engine terpilih, unduhan, torrent/DHT/seeding, cek update `api.github.com`, DoH profil) + CHANGELOG; adblock strategi (b): snapshot lokal kurasi terverifikasi SHA-256 `3818c312…` (LF-normalized) saat build engine, UI menampilkan jumlah aturan + status verifikasi + label bukan EasyList; 263× `.lock().unwrap()` → helper recover-poison `lock_recover` (grep produksi = 0, test poison), `expect` Direct2D diganti MessageBox, `app_window.rs` 10.474 → 7.354 baris via submodul `events`/`paint`/`modal_dispatch`; item 19: `action_notice` generik di drawer untuk hasil aksi destruktif/ekspor (hapus kredensial/profil, reset vault/never-save, bookmark, password save, torrent, download pause, workspace, preset DNS/proxy), `get_edit_text` dinamis via `GetWindowTextLengthW`, external launch profil tak dikenal fallback ke profil existing/ephemeral tanpa membuat profil diam-diam; item 14 parsial: tema `HighContrast`, indikator fokus, shortcut Alt+Arrow & Ctrl+PageUp/PageDown — provider UIA, deteksi forced-colors OS, keyboard drawer penuh & uji manual NVDA **belum**, item 14 tetap terbuka. Sub-item 18 test integrasi: test baru unit/core-level di atas suite lama, bukan UI end-to-end baru — tetap terbuka. **Dicentang setelah CI hijau (run 50454344531 @ `2239fa6`: test + clippy + audit lulus).** |
 
 ## Catatan pengerjaan
 
