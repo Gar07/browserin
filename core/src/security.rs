@@ -563,6 +563,10 @@ mod tests {
             let mgr = BrowserLockManager::new(path.clone()).unwrap();
             mgr.setup_password("Rahasia123!", "Rahasia123!", 100).unwrap();
         }
+        // Remove the last-good backup so this exercises the fail-closed path
+        // (corrupt primary with no valid backup); with the .bak present the
+        // loader would legitimately restore it and succeed.
+        let _ = std::fs::remove_file(crate::persist::backup_path(&path));
         std::fs::write(&path, "{corrupt").unwrap();
         assert!(BrowserLockManager::new(path.clone()).is_err());
         assert!(!path.exists());

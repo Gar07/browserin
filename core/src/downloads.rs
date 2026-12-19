@@ -13,6 +13,18 @@ use crate::state::{DownloadEngineKind, DownloadEntry, DownloadStatus};
 
 pub const MIN_SEGMENT_CHUNK_BYTES: u64 = 256 * 1024;
 
+/// Serializes every `downloads.json` write (snapshot clone + atomic write).
+/// Background worker threads and UI-thread manager calls persist from
+/// different threads; without this a slower stale snapshot could finish
+/// writing after a newer one and overwrite it.
+static DOWNLOAD_PERSIST_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_download_persist() -> std::sync::MutexGuard<'static, ()> {
+    DOWNLOAD_PERSIST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Builds a Windows `SHFileOperationW` double-null-terminated UTF-16 path string,
 /// stripping extended `\\?\` prefixes and rejecting empty or drive-root paths.
 pub fn build_recycle_bin_double_null_path(path: &Path) -> Result<Vec<u16>, String> {
@@ -683,6 +695,7 @@ impl DownloadManager {
     }
 
     fn persist_entries(&self) -> Result<(), String> {
+        let _persist_guard = lock_download_persist();
         let list: Vec<DownloadEntry> = {
             let guard = self.entries.lock().unwrap();
             guard
@@ -1227,6 +1240,7 @@ impl DownloadManager {
         store_path: &Path,
         entries: &Arc<Mutex<Vec<DownloadEntry>>>,
     ) -> Result<(), String> {
+        let _persist_guard = lock_download_persist();
         let list: Vec<DownloadEntry> = {
             let guard = entries.lock().unwrap();
             guard.iter().filter(|d| !d.is_ephemeral).take(200).cloned().collect()
@@ -1987,10 +2001,25 @@ mod tests {
         assert_eq!(entries[0].received_bytes, payload_len as u64);
         assert_eq!(fs::read(&entries[0].path).unwrap(), payload);
 
-        // Persisted to downloads.json
-        let reloaded = DownloadManager::new(store_path.clone());
-        assert_eq!(reloaded.list().len(), 1);
-        assert_eq!(reloaded.list()[0].status, DownloadStatus::Completed);
+        // Persisted to downloads.json. The worker marks the entry Completed
+        // in memory just before its final persist flush runs, so poll the
+        // on-disk state briefly instead of racing that flush.
+        let persist_deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let reloaded = DownloadManager::new(store_path.clone());
+            if matches!(
+                reloaded.list().first().map(|e| &e.status),
+                Some(DownloadStatus::Completed)
+            ) {
+                assert_eq!(reloaded.list().len(), 1);
+                break;
+            }
+            assert!(
+                Instant::now() < persist_deadline,
+                "status terpersist tidak pernah Completed"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
 
         // B. Single-stream fallback + Ephemeral isolation (not persisted)
         let _dl_eph = mgr.start_segmented_download(

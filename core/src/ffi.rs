@@ -1014,7 +1014,7 @@ mod tests {
         dispatch_on_context(
             &ctx,
             "lock_setup",
-            json!({ "password": "master-lock", "confirmPassword": "master-lock" }),
+            json!({ "password": "MasterLock123!", "confirmPassword": "MasterLock123!" }),
         )
         .unwrap();
         dispatch_on_context(&ctx, "lock_now", json!({})).unwrap();
@@ -1024,10 +1024,10 @@ mod tests {
                 .unwrap()["shouldPrompt"],
             false
         );
-        dispatch_on_context(&ctx, "lock_unlock", json!({ "password": "master-lock" })).unwrap();
+        dispatch_on_context(&ctx, "lock_unlock", json!({ "password": "MasterLock123!" })).unwrap();
         let ops_pw = dispatch_on_context(&ctx, "password_list", json!({ "profileId": pid3 })).unwrap();
         assert_eq!(ops_pw["entries"].as_array().unwrap().len(), 1);
-        dispatch_on_context(&ctx, "lock_disable", json!({ "oldPassword": "master-lock" })).unwrap();
+        dispatch_on_context(&ctx, "lock_disable", json!({ "oldPassword": "MasterLock123!" })).unwrap();
         // Disabling browser lock never deletes default-encrypted saved passwords
         let ops_after = dispatch_on_context(&ctx, "password_list", json!({ "profileId": pid3 })).unwrap();
         assert_eq!(ops_after["entries"].as_array().unwrap().len(), 1);
