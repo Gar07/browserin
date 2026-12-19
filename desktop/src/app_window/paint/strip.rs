@@ -46,10 +46,6 @@ impl BrowserWindow {
             warning_title: None,
         });
 
-        let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-            a: 0.25,
-            ..pal.text_muted
-        };
         let avail_tabs_w = strip.avail_tabs_w;
         let tab_w = strip.tab_w;
         let mut tx = strip.tabs_start_x - self.tab_scroll_x;
@@ -60,18 +56,18 @@ impl BrowserWindow {
             );
         }
         for (i, t) in self.tabs.iter().enumerate() {
-            let tr = LogicalRect::new(tx, 5.0, tab_w - 2.0, tab_h - 5.0);
+            let tr = LogicalRect::new(tx, 3.0, tab_w - 2.0, tab_h - 3.0);
             tab_rects.push(tr);
             let is_active = self.active_tab_id.as_deref() == Some(t.entry.id.as_str());
             let hovered = hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
 
-            let tab_radius = ((tr.h - 5.0) * 0.5).clamp(6.0, 12.0);
+            let tab_radius = ((tr.h - 5.0) * 0.5).clamp(6.0, 14.0);
             if is_active {
-                fill_tab_shape(f, rt, tr, tab_radius, 5.0, 7.0, pal.toolbar_bg);
+                fill_tab_shape(f, rt, tr, tab_radius, 4.0, 9.0, pal.toolbar_bg);
                 // Audit item 14: visible keyboard-focus ring on the active
                 // tab while the shell window itself holds focus.
                 if unsafe { GetFocus() == self.hwnd } {
-                    draw_tab_shape(f, rt, LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 2.0), tab_radius + 1.0, 6.0, 8.0, 1.5, pal.accent);
+                    draw_tab_shape(f, rt, LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 2.0), tab_radius + 1.0, 5.0, 10.0, 1.5, pal.accent);
                 }
             } else if hovered {
                 fill_rounded(
@@ -80,16 +76,6 @@ impl BrowserWindow {
                     (tab_radius * 0.85).max(6.0),
                     pal.tab_hover_bg,
                 );
-            } else if let Some(next_tab) = self.tabs.get(i + 1) {
-                let next_active = self.active_tab_id.as_deref() == Some(next_tab.entry.id.as_str());
-                let next_tr = LogicalRect::new(tx + tab_w, 5.0, tab_w - 2.0, tab_h - 5.0);
-                let next_hovered = hover.is_some_and(|(hx, hy)| next_tr.contains(hx, hy));
-                if !next_active && !next_hovered {
-                    let div_x = tr.x + tr.w + 0.5;
-                    let div_h = 14.0_f32;
-                    let div_y = tr.y + (tr.h - div_h) * 0.5;
-                    draw_line(rt, div_x, div_y, div_x, div_y + div_h, 1.0, sep_col);
-                }
             }
 
             // Favicon or Media/Globe icon
