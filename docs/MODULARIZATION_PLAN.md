@@ -286,12 +286,12 @@ milik induk. Pecahannya:
 
 ## 7. Kriteria selesai
 
-- [ ] Semua file `*.rs` di `core/src` dan `desktop/src` ≤ 500 baris
+- [x] Semua file `*.rs` di `core/src` dan `desktop/src` ≤ 500 baris
       (terverifikasi script hitung baris, termasuk test).
-- [ ] CI hijau pada commit terakhir (test + clippy `-D warnings` + audit).
-- [ ] API publik crate tidak berubah; tidak ada perubahan perilaku terlihat.
-- [ ] Tabel progres per fase di dokumen ini terisi; `PLAN_AUDIT.md`
-      dan `CHANGELOG.md` diperbarui bila relevan.
+- [x] CI hijau pada commit terakhir (test + clippy `-D warnings` + audit).
+- [x] API publik crate tidak berubah; tidak ada perubahan perilaku terlihat.
+- [x] Tabel progres per fase di dokumen ini terisi; `PLAN_AUDIT.md`
+      item 20 + log; `CHANGELOG.md` tidak berubah (murni pemindahan kode, tanpa perubahan terlihat pengguna).
 
 ## 8. Tabel progres
 
@@ -305,5 +305,26 @@ milik induk. Pecahannya:
 | 5 | `webview_host` | Selesai @ `cb1e88e` + fix `c7d9a98`, `7af16e5` (CI hijau run 50481860532) |
 | 6 | `dialog` | Selesai @ `4e7ac3b` + fix `36cb2d2`, `bd0a11e`, `3fd9b92`, `424653f`, `3a3d89f` (CI hijau run 50483899549) |
 | 7 | `drawer` (potong per tab) | Selesai @ `d781119` + fix `c2237b5`, `7dd5171`, `05456cb`, `72bc708`, `9e72f01`, `e7e6c0e`, `0135bb8`, `884d6e4`, `2c5721e`, `6d26391` (CI hijau run 50487341528) |
-| 8 | `app_window` + events/paint/modal_dispatch | Belum |
-| 9 | Pengetatan visibilitas + audit akhir | Belum |
+| 8 | `app_window` + events/paint/modal_dispatch | Selesai: 8a induk+17 anak @ `13775db` (run 50490397344); 8b `paint` per seksi @ `616ebae` (run 50492042304); 8c `events` per grup `AppEvent` @ `363ceda` (run 50492678010); 8d `modal_dispatch` per grup varian @ `84aca99` (run 50493425561) |
+| 9 | Pengetatan visibilitas + audit akhir | Selesai @ `a678be4` (run 50493986964); audit §9 di bawah |
+
+## 9. Audit akhir (Fase 9, 2026-12-19)
+
+Metode: hitung baris per file `*.rs` di seluruh repo (termasuk test), diukur dengan `wc -l`. Hasil akhir: **193 file, 47036 baris, 0 file > 500 baris** (baseline Fase 0: 44 file kode, 24 file > 500).
+
+10 file terbesar (semua ≤ 500):
+
+| File | Baris |
+|---|---|
+| `desktop/src/app_window/stage.rs` | 498 |
+| `desktop/src/webview_host.rs` | 485 |
+| `desktop/src/drawer/paint/monitor_settings_b.rs` | 483 |
+| `desktop/src/webview_host/wire.rs` | 479 |
+| `core/src/downloads/workers.rs` | 478 |
+| `desktop/src/app_window/tabs.rs` | 465 |
+| `core/src/profile_transfer.rs` | 454 |
+| `core/src/torrent/engine.rs` | 450 |
+| `core/src/bookmarks.rs` | 450 |
+| `desktop/src/app_window/profile_ops.rs` | 449 |
+
+Pengetatan visibilitas: item `pub`→`pub(crate)` dan `pub use`→`pub(crate) use` hanya di crate `desktop` (binary; compiler CI membuktikan aman, item yang gagal E0364 dikembalikan lewat re-export `pub(crate)`). API publik `core` sengaja tidak diubah (kriteria §7). Re-export tak terpakai sudah dibersihkan clippy `-D warnings` di setiap fase.
