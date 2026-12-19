@@ -87,7 +87,7 @@ fn dpapi_protect_with_entropy(plain: &[u8], entropy_bytes: &[u8]) -> Result<Vec<
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
-    let mut input = CRYPT_INTEGER_BLOB {
+    let input = CRYPT_INTEGER_BLOB {
         cbData: plain.len() as u32,
         pbData: plain.as_ptr() as *mut u8,
     };
@@ -98,7 +98,7 @@ fn dpapi_protect_with_entropy(plain: &[u8], entropy_bytes: &[u8]) -> Result<Vec<
     let mut output = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptProtectData(
-            &mut input,
+            &input,
             PCWSTR::null(),
             Some(&entropy),
             None,
@@ -124,7 +124,7 @@ fn dpapi_unprotect_with_entropy(cipher: &[u8], entropy_bytes: &[u8]) -> Result<V
     if cipher.is_empty() {
         return Err("Data vault kosong".to_string());
     }
-    let mut input = CRYPT_INTEGER_BLOB {
+    let input = CRYPT_INTEGER_BLOB {
         cbData: cipher.len() as u32,
         pbData: cipher.as_ptr() as *mut u8,
     };
@@ -135,7 +135,7 @@ fn dpapi_unprotect_with_entropy(cipher: &[u8], entropy_bytes: &[u8]) -> Result<V
     let mut output = CRYPT_INTEGER_BLOB::default();
     unsafe {
         CryptUnprotectData(
-            &mut input,
+            &input,
             None,
             Some(&entropy),
             None,
@@ -439,7 +439,7 @@ impl PasswordVaultManager {
     pub fn list_for_profile(&self, profile_id: &str) -> Vec<SavedPasswordEntry> {
         self.with_vault(profile_id, |v, _, _| {
             let mut out = v.entries.clone();
-            out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            out.sort_by_key(|e| std::cmp::Reverse(e.updated_at));
             out
         })
     }
@@ -455,7 +455,7 @@ impl PasswordVaultManager {
                 .filter(|e| e.origin == origin)
                 .cloned()
                 .collect();
-            out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            out.sort_by_key(|e| std::cmp::Reverse(e.updated_at));
             out
         })
     }

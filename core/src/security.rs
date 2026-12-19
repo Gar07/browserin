@@ -236,11 +236,7 @@ impl BrowserLockManager {
 
     pub fn status(&self, now_secs: u64) -> BrowserLockStatus {
         let g = self.inner.lock().unwrap();
-        let remaining = if g.config.lockout_until_secs > now_secs {
-            g.config.lockout_until_secs - now_secs
-        } else {
-            0
-        };
+        let remaining = g.config.lockout_until_secs.saturating_sub(now_secs);
         BrowserLockStatus {
             enabled: g.config.enabled,
             locked: g.config.enabled && g.locked,

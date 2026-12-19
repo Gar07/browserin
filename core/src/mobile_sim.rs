@@ -1155,8 +1155,10 @@ mod tests {
             (GeoPresetId::Tokyo, GeoRandomRadius::Km10),
             (GeoPresetId::London, GeoRandomRadius::Km15),
         ] {
-            let mut geo = MobileGeoOverride::default();
-            geo.random_radius = radius;
+            let mut geo = MobileGeoOverride {
+                random_radius: radius,
+                ..Default::default()
+            };
             geo.apply_preset(preset);
             for _ in 0..8 {
                 geo.randomize_within_radius();

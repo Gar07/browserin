@@ -156,6 +156,7 @@ impl BookmarkManager {
         self.find_by_url(raw_url).is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_bookmark(
         &self,
         edit_id: Option<&str>,

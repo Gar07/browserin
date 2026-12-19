@@ -693,10 +693,12 @@ mod tests {
 
     #[test]
     fn computes_split_layout_with_proportional_desktop_zoom_and_mobile_scale() {
-        let mut cfg = ResponsiveSplitConfig::default();
-        cfg.enabled = true;
-        cfg.mobile_preset = MobilePreset::Phone390;
-        cfg.desktop_preset = DesktopTargetPreset::W1280;
+        let cfg = ResponsiveSplitConfig {
+            enabled: true,
+            mobile_preset: MobilePreset::Phone390,
+            desktop_preset: DesktopTargetPreset::W1280,
+            ..Default::default()
+        };
 
         let layout = compute_split_layout(0.0, 78.0, 1280.0, 720.0, &cfg);
         assert_eq!(layout.bar.h, SPLIT_BAR_HEIGHT_DIP);

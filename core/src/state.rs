@@ -1,49 +1,34 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 /// Supported UI Shell themes (`system` follows Windows/macOS preference).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
+    #[default]
     System,
     Dark,
     Light,
 }
 
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::System
-    }
-}
-
 /// Supported UI Shell density presets (`comfortable` = 78px shell, `compact` = 66px shell).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum UiDensity {
+    #[default]
     Comfortable,
     Compact,
 }
 
-impl Default for UiDensity {
-    fn default() -> Self {
-        Self::Comfortable
-    }
-}
-
 /// Supported UI Shell languages.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
+    #[default]
     Id,
     En,
-}
-
-impl Default for Language {
-    fn default() -> Self {
-        Self::Id
-    }
 }
 
 /// Application operating mode separating daily multi-role browsing from developer/QA tooling.
@@ -669,7 +654,7 @@ pub fn compute_dedup_memory_mb(tabs: &[TabEntry]) -> u64 {
 /// Loads saved preferences from disk, falling back to defaults only when
 /// the file is missing. A corrupt file is quarantined and the last-good
 /// backup restored when available (see crate::persist).
-pub fn load_preferences(path: &PathBuf) -> AppPreferences {
+pub fn load_preferences(path: &Path) -> AppPreferences {
     match crate::persist::load_json_with_recovery(path) {
         Ok(Some(prefs)) => prefs,
         Ok(None) => AppPreferences::default(),
@@ -681,7 +666,7 @@ pub fn load_preferences(path: &PathBuf) -> AppPreferences {
 }
 
 /// Persists preferences to disk.
-pub fn save_preferences(path: &PathBuf, prefs: &AppPreferences) -> Result<(), String> {
+pub fn save_preferences(path: &Path, prefs: &AppPreferences) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

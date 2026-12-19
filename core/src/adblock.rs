@@ -113,7 +113,7 @@ fn build_engine_from_bundled(cache_path: Option<&PathBuf>) -> Engine {
     let fp = bundled_filter_fingerprint().to_le_bytes();
     if let Some(cp) = cache_path {
         if let Ok(bytes) = std::fs::read(cp) {
-            if bytes.len() > 16 && &bytes[..8] == CACHE_MAGIC && &bytes[8..16] == fp {
+            if bytes.len() > 16 && bytes[..8] == CACHE_MAGIC && &bytes[8..16] == fp {
                 let mut eng = Engine::default();
                 if eng.deserialize(&bytes[16..]).is_ok() {
                     return eng;
@@ -553,6 +553,7 @@ impl AdblockManager {
     }
 
     /// Evaluates whether a `NewWindowRequested` popup or pop-under tab should be blocked.
+    #[allow(clippy::too_many_arguments)]
     pub fn should_block_popup(
         &self,
         prefs: &AdblockPreferences,

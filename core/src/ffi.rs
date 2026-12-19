@@ -821,6 +821,10 @@ fn dispatch_json(req_str: &str) -> Result<Value, String> {
 /// Dispatches a UTF-8 JSON request (`{"op": "...", "payload": ...}`) and returns a newly allocated
 /// UTF-8 JSON C-string (`{"ok": true, "data": ...}` or `{"ok": false, "error": "..."}`).
 /// Caller MUST free the returned pointer with `roletab_core_free`.
+///
+/// # Safety
+/// `req_json` must be null or must point to a valid NUL-terminated C string
+/// that remains valid for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn roletab_core_dispatch(req_json: *const c_char) -> *mut c_char {
     let reply = if req_json.is_null() {
@@ -842,6 +846,10 @@ pub unsafe extern "C" fn roletab_core_dispatch(req_json: *const c_char) -> *mut 
 }
 
 /// Frees a C-string returned by `roletab_core_dispatch`.
+///
+/// # Safety
+/// `ptr` must be null or a pointer previously returned by
+/// `roletab_core_dispatch` that has not been freed yet.
 #[no_mangle]
 pub unsafe extern "C" fn roletab_core_free(ptr: *mut c_char) {
     if !ptr.is_null() {

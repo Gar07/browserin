@@ -94,11 +94,11 @@ pub fn format_history_entry_meta(
     (group, meta)
 }
 
-pub fn group_history_entries<'a>(
-    entries: &'a [HistoryEntry],
+pub fn group_history_entries(
+    entries: &[HistoryEntry],
     now_ms: u64,
     local_offset_secs: i64,
-) -> Vec<(HistoryDayGroup, Vec<(&'a HistoryEntry, String)>)> {
+) -> Vec<(HistoryDayGroup, Vec<(&HistoryEntry, String)>)> {
     let mut today = Vec::new();
     let mut yesterday = Vec::new();
     let mut week = Vec::new();
@@ -207,6 +207,10 @@ impl HistoryStore {
         self.entries.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn record_visit(&mut self, url: &str, title: &str, now_ms: u64) {
         let Some(key) = normalize_history_url(url) else {
             return;
@@ -226,7 +230,7 @@ impl HistoryStore {
                 last_visit_ms: now_ms,
             });
             if self.entries.len() > MAX_ENTRIES_PER_PROFILE {
-                self.entries.sort_by(|a, b| b.last_visit_ms.cmp(&a.last_visit_ms));
+                self.entries.sort_by_key(|e| std::cmp::Reverse(e.last_visit_ms));
                 self.entries.truncate(MAX_ENTRIES_PER_PROFILE);
             }
         }
@@ -287,7 +291,7 @@ impl HistoryStore {
                 query_lc.split_whitespace().all(|t| hay.contains(t))
             })
             .collect();
-        items.sort_by(|a, b| b.last_visit_ms.cmp(&a.last_visit_ms));
+        items.sort_by_key(|e| std::cmp::Reverse(e.last_visit_ms));
         items.into_iter().skip(offset).take(limit).cloned().collect()
     }
 

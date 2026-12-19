@@ -302,6 +302,7 @@ struct WorkerHandle {
 }
 
 /// Lazy-initialized BitTorrent task manager keeping startup memory and thread count at zero until used.
+#[allow(clippy::type_complexity)]
 pub struct TorrentManager {
     store_path: PathBuf,
     meta_dir: PathBuf,
@@ -369,6 +370,7 @@ impl TorrentManager {
         Self::emit_notify_arc(&self.notify);
     }
 
+    #[allow(clippy::type_complexity)]
     fn emit_notify_arc(notify: &Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>) {
         if let Some(cb) = notify.lock().unwrap().as_ref().cloned() {
             cb();
@@ -553,6 +555,7 @@ impl TorrentManager {
     }
 
     /// Starts or deduplicates a `.torrent` download from raw bencoded bytes.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_torrent_bytes(
         &self,
         bytes: Vec<u8>,
@@ -780,7 +783,7 @@ impl TorrentManager {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn run_worker_thread(
     worker_tx: Sender<WorkerCmd>,
     rx: Receiver<WorkerCmd>,
@@ -939,7 +942,7 @@ async fn create_librqbit_session(
         .map_err(|e| format!("Gagal inisialisasi session torrent: {e}"))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn handle_worker_cmd(
     cmd: WorkerCmd,
     worker_tx: &Sender<WorkerCmd>,
@@ -1287,10 +1290,12 @@ fn spawn_add_to_session(
     if let Some(prev) = in_flight_adds.remove(task_id) {
         prev.abort();
     }
-    let mut opts = AddTorrentOptions::default();
-    opts.overwrite = true;
-    opts.output_folder = Some(save_dir.display().to_string());
-    opts.ratelimits = rate_limits_from_prefs(prefs);
+    let opts = AddTorrentOptions {
+        overwrite: true,
+        output_folder: Some(save_dir.display().to_string()),
+        ratelimits: rate_limits_from_prefs(prefs),
+        ..Default::default()
+    };
     let session_c = Arc::clone(session);
     let tx_c = worker_tx.clone();
     let tid_c = task_id.to_string();
@@ -1469,7 +1474,7 @@ mod tests {
 
     fn sample_minimal_torrent_bytes(name: &str, length: u64) -> Vec<u8> {
         let piece_len = 16384_u64;
-        let num_pieces = ((length.max(1) + piece_len - 1) / piece_len) as usize;
+        let num_pieces = length.max(1).div_ceil(piece_len) as usize;
         let pieces = vec![0xAA_u8; num_pieces * 20];
         let ann = "http://tracker.local/ann";
         let mut out = Vec::new();

@@ -74,7 +74,7 @@ pub fn move_path_to_recycle_bin(path: &Path) -> Result<(), String> {
         if res != 0 || op.fAnyOperationsAborted.as_bool() {
             return Err(format!("Gagal memindahkan ke Recycle Bin (kode {res})"));
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(test)]
@@ -87,7 +87,7 @@ pub fn move_path_to_recycle_bin(path: &Path) -> Result<(), String> {
             fs::remove_file(path)
                 .map_err(|e| format!("Gagal membersihkan berkas uji: {e}"))?;
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(not(windows), not(test)))]
@@ -107,6 +107,10 @@ pub struct ByteSegment {
 impl ByteSegment {
     pub fn len(&self) -> u64 {
         self.end.saturating_sub(self.start).saturating_add(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.start > self.end
     }
 }
 
@@ -501,7 +505,7 @@ fn rename_with_retry(src: &Path, dest: &Path, attempts: u32, delay: Duration) ->
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "rename gagal")))
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename gagal")))
 }
 
 pub(crate) fn apply_common_headers(
@@ -608,8 +612,7 @@ pub fn probe_http_download(
                 suggested_name: disp,
             });
         }
-        Err(ureq::Error::Status(code, _))
-            if matches!(code, 400 | 403 | 404 | 405 | 406 | 416 | 501) =>
+        Err(ureq::Error::Status(400 | 403 | 404 | 405 | 406 | 416 | 501, _)) =>
         {
             if let Some(info) = head_ok {
                 return Ok(info);
@@ -988,7 +991,7 @@ impl DownloadManager {
                     done: 0,
                 })
                 .collect();
-            let actual_seg_count = (seg_states.len().max(1)).min(255) as u8;
+            let actual_seg_count = seg_states.len().clamp(1, 255) as u8;
 
             {
                 let mut guard = entries.lock().unwrap();
@@ -1115,7 +1118,7 @@ impl DownloadManager {
                     .into_iter()
                     .map(|s| SegmentProgressState { start: s.start, end: s.end, done: 0 })
                     .collect();
-                let seg_cnt = (segs.len().max(1)).min(255) as u8;
+                let seg_cnt = segs.len().clamp(1, 255) as u8;
                 {
                     let mut guard = entries.lock().unwrap();
                     if let Some(item) = guard.iter_mut().find(|d| d.id == id_bg) {
@@ -1339,6 +1342,7 @@ fn run_segmented_workers(
 
     let file_res = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&part_p);
@@ -1821,7 +1825,7 @@ mod tests {
 
         let p1 = resolve_unique_download_path(&base, "laporan.pdf");
         assert_eq!(p1.file_name().unwrap(), "laporan (1).pdf");
-        fs::write(&part_file_path(&p1), b"in-progress").unwrap();
+        fs::write(part_file_path(&p1), b"in-progress").unwrap();
 
         let p2 = resolve_unique_download_path(&base, "laporan.pdf");
         assert_eq!(p2.file_name().unwrap(), "laporan (2).pdf");
