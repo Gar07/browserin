@@ -3,6 +3,7 @@
 //! changing the browser viewport dimensions.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
@@ -19,14 +20,15 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetWindowLongPtrW,
     GetWindowTextW, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTCLIENT,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT,
+    SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GWL_STYLE,
+    GWLP_USERDATA, HTCLIENT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
     WM_PARENTNOTIFY, WM_SETCURSOR, WM_SETFONT, WM_SIZE, HWND_TOP, WNDCLASSEXW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
@@ -36,8 +38,8 @@ use crate::d2d::{
     arrow_cursor, dip_to_px, px_to_dip, set_pointer_cursor, D2dFactorySet, LogicalRect,
 };
 use crate::drawer::{
-    clamp_drawer_scroll, has_pinned_subbar, paint_drawer, DrawerAction, DrawerHit, DrawerSnapshot,
-    DrawerTab, DrawerTooltip,
+    clamp_drawer_scroll, has_pinned_subbar, paint_drawer, AiImageBitmapCache, DrawerAction,
+    DrawerHit, DrawerSnapshot, DrawerTab, DrawerTooltip, AI_PROMPT_BOX_H,
 };
 use crate::theme::ThemePalette;
 use crate::webview_host::{post_event, AppEvent};
@@ -67,6 +69,7 @@ struct DrawerInner {
     split_y: Cell<Option<f32>>,
     hover_pt: Cell<Option<(f32, f32)>>,
     hits: RefCell<Vec<DrawerHit>>,
+    ai_image_cache: RefCell<AiImageBitmapCache>,
     tooltips: RefCell<Vec<DrawerTooltip>>,
     tooltip_key: RefCell<Option<String>>,
     visible: Cell<bool>,
@@ -132,6 +135,7 @@ impl FloatingDrawer {
             split_y: Cell::new(None),
             hover_pt: Cell::new(None),
             hits: RefCell::new(Vec::new()),
+            ai_image_cache: RefCell::new(HashMap::new()),
             tooltips: RefCell::new(Vec::new()),
             tooltip_key: RefCell::new(None),
             visible: Cell::new(false),
@@ -263,7 +267,7 @@ impl FloatingDrawer {
                 DrawerTab::Downloads => "Cari file unduhan...",
                 DrawerTab::Workspaces => "Nama workspace...",
                 DrawerTab::DeveloperToolbox => "Cari developer tool...",
-                DrawerTab::AiAssistant => "Tulis prompt AI di sini, lalu klik Kirim...",
+                DrawerTab::AiAssistant => "Tulis prompt AI di sini... (Ctrl+Enter untuk Kirim)",
                 _ => "",
             };
             let cue_w = HSTRING::from(cue);
@@ -304,7 +308,7 @@ impl FloatingDrawer {
 }
 
 fn get_edit_text(ed: HWND) -> String {
-    let mut buf = [0_u16; 1024];
+    let mut buf = [0_u16; 8192];
     let len = unsafe { GetWindowTextW(ed, &mut buf) } as usize;
     String::from_utf16_lossy(&buf[..len])
 }
@@ -320,6 +324,25 @@ impl DrawerInner {
         let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
         let card_w = (w_dip - 28.0).max(120.0);
         let sub_y = 44.0 + 15.0;
+        // The shared EDIT is single-line (auto-hscroll) for the search
+        // tabs and multi-line for the AI prompt box; switch its style
+        // to match the active tab. Positions computed below pass
+        // SWP_FRAMECHANGED so the frame is recalculated on a switch.
+        let multi = matches!(tab, Some(DrawerTab::AiAssistant));
+        let cur_style = unsafe { GetWindowLongPtrW(self.edit_hwnd, GWL_STYLE) } as u32;
+        let scroll_bits =
+            ES_AUTOHSCROLL as u32 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32;
+        let want_bits = if multi {
+            ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32
+        } else {
+            ES_AUTOHSCROLL as u32
+        };
+        let new_style = (cur_style & !scroll_bits) | want_bits;
+        if new_style != cur_style {
+            unsafe {
+                SetWindowLongPtrW(self.edit_hwnd, GWL_STYLE, new_style as isize);
+            }
+        }
         unsafe {
             match tab {
                 Some(DrawerTab::Bookmarks)
@@ -334,20 +357,21 @@ impl DrawerInner {
                         dip_to_px(sub_y, dpi),
                         dip_to_px((card_w - 64.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
                     );
                 }
                 Some(DrawerTab::AiAssistant) => {
-                    // Prompt box sits below the Chat/Image subtab strip
-                    // (header 44 + strip 36 + box top padding 9 + inset 7).
+                    // Multi-line prompt box below the Chat/Image subtab
+                    // strip (header 44 + strip 36 + box top padding 9 +
+                    // inset 7), sized to the backdrop in drawer.rs.
                     let _ = SetWindowPos(
                         self.edit_hwnd,
                         None,
                         dip_to_px(20.0, dpi),
                         dip_to_px(96.0, dpi),
-                        dip_to_px((card_w - 16.0).max(60.0), dpi),
-                        dip_to_px(20.0, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        dip_to_px((card_w - 12.0).max(60.0), dpi),
+                        dip_to_px((AI_PROMPT_BOX_H - 14.0).max(20.0), dpi),
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
                     );
                 }
                 Some(DrawerTab::Workspaces) => {
@@ -358,7 +382,7 @@ impl DrawerInner {
                         dip_to_px(sub_y, dpi),
                         dip_to_px((card_w - 114.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
                     );
                 }
                 _ => {
@@ -411,6 +435,7 @@ impl DrawerInner {
             rt.BeginDraw();
         }
 
+        let mut ai_cache = self.ai_image_cache.borrow_mut();
         let out = paint_drawer(
             &rt,
             &self.factories,
@@ -420,6 +445,7 @@ impl DrawerInner {
             self.scroll_y.get(),
             self.bottom_scroll_y.get(),
             snap,
+            &mut ai_cache,
         );
         self.max_scroll.set(out.max_scroll);
         self.bottom_max_scroll.set(out.bottom_max_scroll);
@@ -491,14 +517,45 @@ unsafe extern "system" fn drawer_edit_subclass_proc(
     _subclass_id: usize,
     ref_data: usize,
 ) -> LRESULT {
-    if msg == WM_CHAR && matches!(wparam.0, 0x09 | 0x0D | 0x1B) {
-        return LRESULT(0);
-    }
     let drawer_hwnd = HWND(ref_data as *mut _);
     let ptr = GetWindowLongPtrW(drawer_hwnd, GWLP_USERDATA) as *const DrawerInner;
+    let is_ai = !ptr.is_null()
+        && unsafe {
+            (*ptr)
+                .snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.active == DrawerTab::AiAssistant)
+        };
+    if msg == WM_CHAR && matches!(wparam.0, 0x09 | 0x1B) {
+        return LRESULT(0);
+    }
+    // Enter inserts a newline in the multi-line AI prompt box
+    // (Ctrl+Enter sends, handled on WM_KEYDOWN below); on the
+    // single-line search tabs it stays swallowed.
+    if msg == WM_CHAR && wparam.0 == 0x0D && !is_ai {
+        return LRESULT(0);
+    }
     if !ptr.is_null() && msg == WM_KEYDOWN {
         let inner = &*ptr;
         if wparam.0 == 0x0D {
+            if is_ai {
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                if ctrl {
+                    post_event(
+                        inner.parent_hwnd,
+                        &inner.tx,
+                        AppEvent::DrawerAction {
+                            action: DrawerAction::AiSendCurrent,
+                            anchor_x: 0,
+                            anchor_y: 0,
+                        },
+                    );
+                    return LRESULT(0);
+                }
+                // Plain Enter: new line in the prompt box.
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            }
             if inner
                 .snapshot
                 .borrow()

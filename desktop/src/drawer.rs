@@ -1,7 +1,7 @@
 //! Direct2D floating sidebar rendering & hit-zone generation for History, Profiles,
 //! Downloads, Workspaces, and Task Monitor / Settings / Updater.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use roletab_core::bookmarks::BookmarkEntry;
 use roletab_core::downloads::{
@@ -18,11 +18,11 @@ use roletab_core::state::{
 use roletab_core::torrent::{resolve_torrent_open_path, TorrentState, TorrentTaskEntry};
 use roletab_core::updater::UpdateCheckResult;
 use roletab_core::workspace::WorkspacePreset;
-use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget};
 
 use crate::d2d::{
-    draw_line, draw_rounded, draw_text, fill_rect, fill_rounded, measure_text_width,
-    D2dFactorySet, LogicalRect, TextAlign,
+    decode_png_bitmap, draw_bitmap_rect, draw_line, draw_rounded, draw_text, fill_rect, fill_rounded,
+    measure_text_width, D2dFactorySet, LogicalRect, TextAlign,
 };
 use crate::default_browser::DefaultBrowserStatus;
 use crate::icons::{draw_icon, IconKind};
@@ -87,6 +87,16 @@ pub struct AiImageEntry {
     pub status: String,
     pub file_path: Option<String>,
 }
+
+/// Height (dip) of the AI prompt box in the sidebar header. The
+/// native EDIT child is inset by 7 dip top/bottom, leaving room
+/// for about five lines of prompt text.
+pub const AI_PROMPT_BOX_H: f32 = 84.0;
+
+/// Decoded AI result thumbnails keyed by saved file path. `None`
+/// caches a decode failure so paint does not retry the file I/O
+/// on every frame.
+pub type AiImageBitmapCache = HashMap<String, Option<ID2D1Bitmap>>;
 
 pub fn compute_subtab_rects<const N: usize>(
     area_x: f32,
@@ -1175,6 +1185,7 @@ pub fn paint_drawer(
     scroll_y: f32,
     scroll_bottom_y: f32,
     data: &DrawerSnapshot,
+    ai_image_cache: &mut AiImageBitmapCache,
 ) -> DrawerPaintOutput {
     let mut hits = Vec::new();
     let mut tooltips: Vec<DrawerTooltip> = Vec::new();
@@ -1477,13 +1488,24 @@ pub fn paint_drawer(
             );
             scroll_top += sub_h;
             // Prompt box backdrop (the actual EDIT child is positioned
-            // by drawer_win::layout_edit below the strip).
-            let prompt_box = LogicalRect::new(x, scroll_top + 9.0, card_w, 34.0);
+            // by drawer_win::layout_edit below the strip). Multi-line,
+            // sized for about five rows of prompt text.
+            let prompt_box = LogicalRect::new(x, scroll_top + 9.0, card_w, AI_PROMPT_BOX_H);
             if prompt_box.y + prompt_box.h >= area.y && prompt_box.y <= area.y + area.h {
                 fill_rounded(rt, prompt_box, 8.0, pal.surface_bg);
                 draw_rounded(rt, prompt_box, 8.0, 1.0, pal.border);
             }
-            scroll_top += 50.0;
+            // Send / Stop row directly under the prompt box, in the
+            // fixed header above the scrolling transcript/results.
+            let btn_y = scroll_top + 9.0 + AI_PROMPT_BOX_H + 8.0;
+            let half_w = ((card_w - 8.0) * 0.5).max(80.0);
+            let send_r = LogicalRect::new(x, btn_y, half_w, 32.0);
+            let stop_r = LogicalRect::new(x + half_w + 8.0, btn_y, (card_w - half_w - 8.0).max(80.0), 32.0);
+            draw_btn(rt, f, pal, send_r, "Kirim", true, false, hover);
+            draw_btn(rt, f, pal, stop_r, "Berhenti", false, true, hover);
+            hits.push(DrawerHit { rect: send_r, action: DrawerAction::AiSendCurrent });
+            hits.push(DrawerHit { rect: stop_r, action: DrawerAction::AiStopCurrent });
+            scroll_top += 9.0 + AI_PROMPT_BOX_H + 48.0;
             draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
         }
         DrawerTab::Monitor => {
@@ -4365,6 +4387,13 @@ pub fn paint_drawer(
             }
         }
         DrawerTab::AiAssistant => {
+            // Drop cached thumbnails whose entries no longer exist.
+            let cur_paths: HashSet<&str> = data
+                .ai_images
+                .iter()
+                .filter_map(|img| img.file_path.as_deref())
+                .collect();
+            ai_image_cache.retain(|path, _| cur_paths.contains(path.as_str()));
             let status = if data.ai_subtab == AiSubTab::Chat {
                 data.ai_chat_status.as_str()
             } else {
@@ -4392,7 +4421,7 @@ pub fn paint_drawer(
                         draw_text(
                             rt,
                             &f.ui_11,
-                            "Tulis pertanyaan di kotak atas, lalu klik Kirim.",
+                            "Tulis pertanyaan di kotak atas, lalu klik Kirim (atau Ctrl+Enter).",
                             LogicalRect::new(hint.x + 12.0, hint.y + 10.0, card_w - 24.0, 40.0),
                             pal.text_muted,
                             TextAlign::Left,
@@ -4401,6 +4430,9 @@ pub fn paint_drawer(
                     y += 84.0;
                     unscroll_h += 84.0;
                 } else {
+                    // Chat bubbles: user messages right-aligned,
+                    // assistant messages left-aligned; each bubble
+                    // hugs the width of its longest wrapped line.
                     for entry in &data.ai_chat {
                         let label = if entry.user { "Kamu" } else { "AI" };
                         let body = if entry.text.is_empty() && !entry.user {
@@ -4408,22 +4440,30 @@ pub fn paint_drawer(
                         } else {
                             entry.text.as_str()
                         };
-                        let lines = wrap_text_for_drawer(
-                            &f.dwrite,
-                            &f.ui_11,
-                            body,
-                            (card_w - 24.0).max(40.0),
-                        );
+                        let max_bw = if entry.user {
+                            (card_w * 0.82).max(140.0)
+                        } else {
+                            card_w
+                        };
+                        let inner_w = (max_bw - 24.0).max(60.0);
+                        let lines = wrap_text_for_drawer(&f.dwrite, &f.ui_11, body, inner_w);
+                        let text_w = lines
+                            .iter()
+                            .map(|line| measure_text_width(&f.dwrite, &f.ui_11, line))
+                            .fold(0.0_f32, f32::max);
+                        let bw = (text_w + 24.0).clamp(110.0, max_bw);
+                        let bx = if entry.user { x + card_w - bw } else { x };
                         let card_h = 26.0 + (lines.len() as f32) * 15.0 + 8.0;
-                        let cr = LogicalRect::new(x, y, card_w, card_h);
+                        let cr = LogicalRect::new(bx, y, bw, card_h);
                         if cr.y + cr.h >= scroll_top && cr.y <= clip_bottom {
-                            fill_rounded(rt, cr, 8.0, pal.surface_bg);
+                            let bg = if entry.user { pal.hover_overlay } else { pal.surface_bg };
+                            fill_rounded(rt, cr, 8.0, bg);
                             draw_rounded(rt, cr, 8.0, 1.0, pal.border);
                             draw_text(
                                 rt,
                                 &f.ui_10_bold,
                                 label,
-                                LogicalRect::new(cr.x + 12.0, cr.y + 5.0, card_w - 24.0, 16.0),
+                                LogicalRect::new(cr.x + 12.0, cr.y + 5.0, (bw - 24.0).max(40.0), 16.0),
                                 if entry.user { pal.accent } else { pal.text_muted },
                                 TextAlign::Left,
                             );
@@ -4435,7 +4475,7 @@ pub fn paint_drawer(
                                     LogicalRect::new(
                                         cr.x + 12.0,
                                         cr.y + 24.0 + (li as f32) * 15.0,
-                                        (card_w - 24.0).max(40.0),
+                                        (bw - 24.0).max(40.0),
                                         15.0,
                                     ),
                                     pal.text_main,
@@ -4455,7 +4495,7 @@ pub fn paint_drawer(
                     draw_text(
                         rt,
                         &f.ui_11,
-                        "Tulis deskripsi gambar di kotak atas, lalu klik Kirim.",
+                        "Tulis deskripsi gambar di kotak atas, lalu klik Kirim (atau Ctrl+Enter).",
                         LogicalRect::new(hint.x + 12.0, hint.y + 10.0, card_w - 24.0, 40.0),
                         pal.text_muted,
                         TextAlign::Left,
@@ -4464,74 +4504,142 @@ pub fn paint_drawer(
                 y += 84.0;
                 unscroll_h += 84.0;
             } else {
-                for (idx, img) in data.ai_images.iter().enumerate() {
-                    let lines = wrap_text_for_drawer(
-                        &f.dwrite,
-                        &f.ui_11,
-                        &img.prompt,
-                        (card_w - 24.0).max(40.0),
-                    );
-                    let shown = lines.iter().take(3).count();
-                    let card_h = 26.0 + (shown as f32) * 15.0 + 40.0;
-                    let cr = LogicalRect::new(x, y, card_w, card_h);
-                    if cr.y + cr.h >= scroll_top && cr.y <= clip_bottom {
-                        fill_rounded(rt, cr, 8.0, pal.surface_bg);
-                        draw_rounded(rt, cr, 8.0, 1.0, pal.border);
-                        for (li, line) in lines.iter().take(3).enumerate() {
+                // Results grid: two thumbnail cells per row. Finished
+                // images are decoded once and cached by file path;
+                // clicking a cell opens the full saved image.
+                let cell_w = ((card_w - 8.0) * 0.5).max(90.0);
+                let img_h = cell_w * 0.75;
+                let cap_h = 34.0_f32;
+                let cell_h = img_h + cap_h;
+                let mut idx = 0_usize;
+                while idx < data.ai_images.len() {
+                    for col in 0..2_usize {
+                        let gi = idx + col;
+                        let Some(img) = data.ai_images.get(gi) else {
+                            break;
+                        };
+                        let cx = x + (col as f32) * (cell_w + 8.0);
+                        let cell = LogicalRect::new(cx, y, cell_w, cell_h);
+                        if cell.y + cell.h >= scroll_top && cell.y <= clip_bottom {
+                            fill_rounded(rt, cell, 8.0, pal.surface_bg);
+                            draw_rounded(rt, cell, 8.0, 1.0, pal.border);
+                            let img_rect = LogicalRect::new(cx, y, cell_w, img_h);
+                            let mut drew = false;
+                            if let Some(path) = &img.file_path {
+                                let bmp = ai_image_cache.entry(path.clone()).or_insert_with(|| {
+                                    std::fs::read(path)
+                                        .ok()
+                                        .and_then(|bytes| decode_png_bitmap(f, rt, &bytes))
+                                });
+                                if let Some(bmp) = bmp {
+                                    let sz = bmp.GetSize();
+                                    if sz.width > 0.0 && sz.height > 0.0 {
+                                        let scale = (img_rect.w / sz.width).min(img_rect.h / sz.height);
+                                        let dw = sz.width * scale;
+                                        let dh = sz.height * scale;
+                                        let dest = LogicalRect::new(
+                                            img_rect.x + (img_rect.w - dw) * 0.5,
+                                            img_rect.y + (img_rect.h - dh) * 0.5,
+                                            dw,
+                                            dh,
+                                        );
+                                        draw_bitmap_rect(rt, bmp, dest);
+                                        drew = true;
+                                    }
+                                }
+                            }
+                            if !drew {
+                                if img.file_path.is_none() {
+                                    // Still generating: prompt preview in
+                                    // the image area, status in the caption.
+                                    let lines = wrap_text_for_drawer(
+                                        &f.dwrite,
+                                        &f.ui_11,
+                                        &img.prompt,
+                                        (img_rect.w - 16.0).max(60.0),
+                                    );
+                                    for (li, line) in lines.iter().take(4).enumerate() {
+                                        draw_text(
+                                            rt,
+                                            &f.ui_11,
+                                            line,
+                                            LogicalRect::new(
+                                                img_rect.x + 8.0,
+                                                img_rect.y + 8.0 + (li as f32) * 15.0,
+                                                (img_rect.w - 16.0).max(60.0),
+                                                15.0,
+                                            ),
+                                            pal.text_main,
+                                            TextAlign::Left,
+                                        );
+                                    }
+                                } else {
+                                    draw_text(
+                                        rt,
+                                        &f.ui_11,
+                                        "Gambar tidak dapat dimuat",
+                                        LogicalRect::new(img_rect.x + 8.0, img_rect.y + 10.0, (img_rect.w - 16.0).max(60.0), 15.0),
+                                        pal.text_muted,
+                                        TextAlign::Left,
+                                    );
+                                }
+                            }
+                            // Caption: prompt (first wrapped line) + status.
+                            let cap_lines = wrap_text_for_drawer(
+                                &f.dwrite,
+                                &f.ui_11,
+                                &img.prompt,
+                                (cell_w - 16.0).max(60.0),
+                            );
+                            let mut cap = cap_lines.first().cloned().unwrap_or_default();
+                            if cap_lines.len() > 1 && !cap.is_empty() {
+                                cap.push('…');
+                            }
+                            let cap_y = y + img_h + 3.0;
                             draw_text(
                                 rt,
                                 &f.ui_11,
-                                line,
-                                LogicalRect::new(
-                                    cr.x + 12.0,
-                                    cr.y + 8.0 + (li as f32) * 15.0,
-                                    (card_w - 24.0).max(40.0),
-                                    15.0,
-                                ),
+                                &cap,
+                                LogicalRect::new(cx + 8.0, cap_y, (cell_w - 16.0).max(60.0), 15.0),
                                 pal.text_main,
                                 TextAlign::Left,
                             );
-                        }
-                        let sy = cr.y + card_h - 34.0;
-                        draw_text(
-                            rt,
-                            &f.ui_11,
-                            &img.status,
-                            LogicalRect::new(cr.x + 12.0, sy, (card_w - 110.0).max(60.0), 16.0),
-                            pal.text_muted,
-                            TextAlign::Left,
-                        );
-                        if let Some(path) = &img.file_path {
-                            let bw = measure_text_width(&f.dwrite, &f.ui_11, "Buka gambar");
-                            let br = LogicalRect::new(cr.x + cr.w - bw - 16.0, sy, bw + 6.0, 17.0);
-                            draw_anchor_link(rt, f, pal, br, "Buka gambar", false, body_hover, TextAlign::Left);
-                            push_clipped_hit(
-                                &mut hits,
-                                br,
-                                DrawerAction::AiOpenImageFile(path.clone()),
-                                scroll_top,
-                                clip_bottom,
+                            draw_text(
+                                rt,
+                                &f.ui_11,
+                                &img.status,
+                                LogicalRect::new(cx + 8.0, cap_y + 16.0, (cell_w - 16.0).max(60.0), 15.0),
+                                pal.text_muted,
+                                TextAlign::Left,
                             );
+                            if let Some(path) = &img.file_path {
+                                let hovered = body_hover.is_some_and(|(hx, hy)| cell.contains(hx, hy));
+                                if hovered {
+                                    draw_rounded(rt, cell, 8.0, 1.5, pal.accent);
+                                }
+                                push_clipped_hit(
+                                    &mut hits,
+                                    cell,
+                                    DrawerAction::AiOpenImageFile(path.clone()),
+                                    scroll_top,
+                                    clip_bottom,
+                                );
+                                tooltips.push(DrawerTooltip {
+                                    rect: cell,
+                                    key: format!("ai_img_{gi}"),
+                                    text: format!("{}\nKlik untuk membuka gambar.", img.prompt),
+                                });
+                            }
                         }
                     }
-                    y += card_h + 8.0;
-                    unscroll_h += card_h + 8.0;
-                    let _ = idx;
+                    idx += 2;
+                    y += cell_h + 8.0;
+                    unscroll_h += cell_h + 8.0;
                 }
             }
 
-            // Send / Stop row (prompt text comes from the drawer edit box).
-            let half_w = ((card_w - 8.0) * 0.5).max(80.0);
-            let send_r = LogicalRect::new(x, y, half_w, 32.0);
-            let stop_r = LogicalRect::new(x + half_w + 8.0, y, (card_w - half_w - 8.0).max(80.0), 32.0);
-            if y + 32.0 >= scroll_top && y <= clip_bottom {
-                draw_btn(rt, f, pal, send_r, "Kirim", true, false, body_hover);
-                draw_btn(rt, f, pal, stop_r, "Berhenti", false, true, body_hover);
-                push_clipped_hit(&mut hits, send_r, DrawerAction::AiSendCurrent, scroll_top, clip_bottom);
-                push_clipped_hit(&mut hits, stop_r, DrawerAction::AiStopCurrent, scroll_top, clip_bottom);
-            }
-            y += 40.0;
-            unscroll_h += 40.0;
+            // Send / Stop live in the fixed header directly under the
+            // prompt box (see the AiAssistant header arm above).
 
             // Page-context actions (explicit click only).
             let (ctx_label, ctx_action) = if data.ai_subtab == AiSubTab::Chat {
