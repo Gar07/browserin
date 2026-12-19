@@ -302,6 +302,7 @@ pub fn export_profile_dir_to_zip(
 
 mod import;
 pub use import::{import_profile_archive_to_dir, import_profile_zip_to_dir};
+use import::validate_import_limits;
 
 #[cfg(test)]
 mod tests {
