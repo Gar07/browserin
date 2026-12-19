@@ -320,14 +320,14 @@ mod widgets2;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{
+pub(crate) use layout::{
     clamp_drawer_scroll, compute_bookmarks_header_layout,
     compute_default_browser_action_layout, compute_info_update_link_rects,
     compute_monitor_tab_rects, compute_profiles_header_layout, compute_subtab_rects,
     compute_subtab_rects_dyn, compute_toolbox_grid_rects, compute_toolbox_split_geometry,
 };
-pub use paint::paint_drawer;
-pub use widgets2::has_pinned_subbar;
+pub(crate) use paint::paint_drawer;
+pub(crate) use widgets2::has_pinned_subbar;
 
 #[cfg(test)]
 use filter::{

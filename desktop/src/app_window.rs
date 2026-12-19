@@ -409,10 +409,10 @@ mod wndproc;
 #[cfg(test)]
 mod tests;
 
-pub use ai_const::{AI_IMAGE_GENERATOR_URL, AI_TEXT_GENERATOR_URL};
-pub use create::create_browser_window;
-pub use misc::compute_tab_width;
-pub use misc::compute_centered_edit_box;
+pub(crate) use ai_const::{AI_IMAGE_GENERATOR_URL, AI_TEXT_GENERATOR_URL};
+pub(crate) use create::create_browser_window;
+pub(crate) use misc::compute_tab_width;
+pub(crate) use misc::compute_centered_edit_box;
 
 use ai::{
     ai_host_label, ai_image_generate_js, ai_image_visible_rect_px, ai_text_send_now_js,

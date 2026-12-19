@@ -99,13 +99,13 @@ mod wire_bridge;
 mod wire_downloads;
 mod wire_popup;
 
-pub use create::create_tab_webview;
-pub use download_ops::{
+pub(crate) use create::create_tab_webview;
+pub(crate) use download_ops::{
     attach_webview_download_op, spawn_fetch_torrent_with_cookies, DownloadDispatchPrefs,
     PendingWebViewDownload,
 };
-pub use env::EnvCache;
-pub use helpers::{check_webview2_runtime, map_accelerator_key, read_process_memory_mb};
+pub(crate) use env::EnvCache;
+pub(crate) use helpers::{check_webview2_runtime, map_accelerator_key, read_process_memory_mb};
 
 pub(crate) const WM_APP_EVENT: u32 = WM_APP + 42;
 

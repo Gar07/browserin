@@ -62,27 +62,27 @@ mod file_picker;
 mod modal;
 mod modal_state;
 
-pub use file_picker::{
+pub(crate) use file_picker::{
     pick_folder, pick_open_html, pick_open_torrent, pick_open_zip, pick_save_html, pick_save_zip,
 };
-pub use confirm::{
+pub(crate) use confirm::{
     show_confirm_modal, show_torrent_confirm_modal, show_warning_confirm_modal,
     TorrentConfirmChoice,
 };
-pub use confirm_forms::{
+pub(crate) use confirm_forms::{
     show_adblock_whitelist_modal, show_custom_sound_volume_modal,
     show_disable_browser_lock_modal, show_download_url_modal,
     show_export_profile_passphrase_modal, show_import_profile_passphrase_modal,
     show_profile_form_modal, show_setup_browser_lock_modal, show_torrent_prompt_modal,
     show_torrent_proxy_modal,
 };
-pub use credential::{
+pub(crate) use credential::{
     show_change_browser_lock_modal, show_credential_modal, show_mobile_custom_coords_modal,
     show_mobile_custom_device_modal,
 };
-pub use chip_run::{show_profile_dns_modal, show_profile_proxy_modal};
-pub use bookmark::{BookmarkModalOutcome, BookmarkTargetOption};
-pub use bookmark_show::show_bookmark_modal;
+pub(crate) use chip_run::{show_profile_dns_modal, show_profile_proxy_modal};
+pub(crate) use bookmark::{BookmarkModalOutcome, BookmarkTargetOption};
+pub(crate) use bookmark_show::show_bookmark_modal;
 
 #[cfg(test)]
 use confirm::{
