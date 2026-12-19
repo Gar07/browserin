@@ -275,8 +275,6 @@ impl BrowserWindow {
                     self.repaint();
                 }
             }
-        }
-    }
 
             _ => {}
         }
