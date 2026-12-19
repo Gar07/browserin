@@ -250,7 +250,5 @@ pub(super) fn paint_monitor_passwords(
                 }
             }
             unscroll_h += vault_card.h;
-        }
-    }
     unscroll_h
 }
