@@ -4546,7 +4546,7 @@ pub fn paint_drawer(
                                         .and_then(|bytes| decode_png_bitmap(f, rt, &bytes))
                                 });
                                 if let Some(bmp) = bmp {
-                                    let sz = bmp.GetSize();
+                                    let sz = unsafe { bmp.GetSize() };
                                     if sz.width > 0.0 && sz.height > 0.0 {
                                         let scale = (img_rect.w / sz.width).min(img_rect.h / sz.height);
                                         let dw = sz.width * scale;
