@@ -25,6 +25,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2CookieList,
     ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs,
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5, ICoreWebView2Environment9,
+    ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
     ICoreWebView2EnvironmentOptions, ICoreWebView2GetFaviconCompletedHandler,
     ICoreWebView2PermissionRequestedEventArgs2,
     ICoreWebView2Profile2, ICoreWebView2Settings2, ICoreWebView2Settings4, ICoreWebView2_11,
@@ -77,7 +78,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SH
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, IDCANCEL, IDNO, IDYES, IsWindow, LoadImageW, MB_ICONQUESTION,
+    GetWindowLongPtrW, IDNO, IDYES, IsWindow, LoadImageW, MB_ICONQUESTION,
     MB_YESNOCANCEL, MessageBoxW, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWLP_USERDATA, HICON, HWND_TOP, IMAGE_ICON, LR_DEFAULTCOLOR,
     SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW,
@@ -1459,7 +1460,7 @@ pub fn create_tab_webview(
 fn create_controller_with_options(
     env: &ICoreWebView2Environment,
     hwnd: HWND,
-    handler: &CreateCoreWebView2ControllerCompletedHandler,
+    handler: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
     in_private: bool,
 ) -> windows::core::Result<()> {
     unsafe {
