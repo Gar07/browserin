@@ -22,8 +22,8 @@ impl BrowserWindow {
                         t,
                         msl,
                         is_blank_url(&t.entry.url),
-                        &mut hits,
-                        &mut tooltips,
+                        hits,
+                        tooltips,
                     );
                 } else if let Some(sl) = self
                     .active_split_layout(t)
