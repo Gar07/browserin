@@ -539,7 +539,8 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                         target_profile_id: next_pid,
                         profile_only: next_profile_only,
                     } => {
-                        let _ = core.bookmarks.upsert_bookmark(
+                        let mut bw = bundle.state.borrow_mut();
+                        match core.bookmarks.upsert_bookmark(
                             edit_id.as_deref(),
                             &next_title,
                             &url,
@@ -548,7 +549,15 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                             next_profile_only,
                             favicon_url,
                             unix_now_secs(),
-                        );
+                        ) {
+                            Ok(_) => {
+                                bw.bookmark_notice = Some("Bookmark disimpan.".into());
+                            }
+                            Err(e) => {
+                                bw.bookmark_notice =
+                                    Some(format!("Gagal menyimpan bookmark: {e}"));
+                            }
+                        }
                     }
                     BookmarkModalOutcome::Delete => {
                         if let Some(eid) = edit_id.as_deref() {
@@ -732,13 +741,33 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                 bw.auto_cache_cleared_at.remove(&pid);
                 bw.pending_dns_respawns.retain(|(_, p, _)| p != &pid);
                 bw.env_cache.invalidate(&dir.display().to_string());
-                let _ = delete_dir_with_retry(&dir, 15, std::time::Duration::from_millis(120));
-                let _ = remove_profile_record(&core.profiles_store_path, &pid);
+                // Audit item 19: profile deletion failures are reported,
+                // not swallowed.
+                let mut delete_errors: Vec<String> = Vec::new();
+                if let Err(e) = delete_dir_with_retry(&dir, 15, std::time::Duration::from_millis(120)) {
+                    delete_errors.push(format!("data folder: {e}"));
+                }
+                if let Err(e) = remove_profile_record(&core.profiles_store_path, &pid) {
+                    delete_errors.push(format!("record profil: {e}"));
+                }
                 core.history.remove_profile(&pid);
                 core.passwords.remove_profile(&pid);
-                let _ = core.bookmarks.clear_deleted_profile_bindings(&pid);
+                if let Err(e) = core.bookmarks.clear_deleted_profile_bindings(&pid) {
+                    delete_errors.push(format!("ikatan bookmark: {e}"));
+                }
                 core.torrents.remove_profile_tasks(&pid);
                 bw.torrents = core.torrents.snapshot_tasks();
+                // Drop closed-tab reopen entries for the deleted profile so
+                // Ctrl+Shift+T cannot resurrect it.
+                bw.closed_tabs.retain(|c| c.profile_id != pid);
+                bw.action_notice = if delete_errors.is_empty() {
+                    Some("Profil dihapus.".into())
+                } else {
+                    Some(format!(
+                        "Profil dihapus dengan error: {}",
+                        delete_errors.join("; ")
+                    ))
+                };
                 bw.sync_drawer(false);
                 bw.repaint();
             }
@@ -1010,7 +1039,7 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                     show_confirm_modal(hwnd, factories, palette, "Konfirmasi Unduh Torrent", &msg, "Mulai Unduh")
                 };
                 if accepted {
-                    let _ = core.torrents.add_magnet(
+                    let add_result = core.torrents.add_magnet(
                         &uri,
                         &profile_id,
                         &profile_name,
@@ -1019,6 +1048,9 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                         &save_dir,
                     );
                     let mut bw = bundle.state.borrow_mut();
+                    if let Err(e) = add_result {
+                        bw.action_notice = Some(format!("Gagal memulai torrent: {e}"));
+                    }
                     bw.torrents = core.torrents.snapshot_tasks();
                     bw.drawer = Some(DrawerTab::Downloads);
                     bw.sync_drawer(true);
@@ -1061,7 +1093,7 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                     allow_save_file,
                 ) {
                     TorrentConfirmChoice::StartTorrent => {
-                        let _ = core.torrents.add_torrent_bytes(
+                        let add_result = core.torrents.add_torrent_bytes(
                             bytes,
                             &source_url,
                             &profile_id,
@@ -1071,6 +1103,9 @@ pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
                             &save_dir,
                         );
                         let mut bw = bundle.state.borrow_mut();
+                        if let Err(e) = add_result {
+                            bw.action_notice = Some(format!("Gagal memulai torrent: {e}"));
+                        }
                         bw.torrents = core.torrents.snapshot_tasks();
                         bw.drawer = Some(DrawerTab::Downloads);
                         bw.sync_drawer(true);

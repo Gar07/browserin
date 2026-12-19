@@ -29,7 +29,8 @@ pub fn unix_now_secs() -> u64 {
 
 /// Locks `mutex`, recovering from poison instead of panicking (audit item 18).
 /// Production code should use this (or the equivalent
-/// `unwrap_or_else(|e| e.into_inner())`) rather than `.lock().unwrap()`, so a
+/// `unwrap_or_else(|e| e.into_inner())`) rather than unwrapping the lock
+/// result directly, so a
 /// panicked holder cannot cascade failures into every later lock acquisition.
 pub fn lock_recover<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -211,7 +212,7 @@ mod tests {
         let m2 = std::sync::Arc::new(m);
         let cloned = m2.clone();
         let _ = std::thread::spawn(move || {
-            let _guard = cloned.lock().unwrap();
+            let _guard = lock_recover(&cloned);
             panic!("intentional poison for test");
         })
         .join();

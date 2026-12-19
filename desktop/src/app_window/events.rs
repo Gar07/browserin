@@ -424,7 +424,7 @@ impl BrowserWindow {
                                 let _ = pending.args.SetHandled(true);
                                 let _ = pending.def.Complete();
                             }
-                            let _ = self.core.downloads.start_segmented_download(
+                            if let Err(e) = self.core.downloads.start_segmented_download(
                                 SegmentedDownloadRequest {
                                     dl_id: Some(dl_id.clone()),
                                     tab_id: pending.tab_id,
@@ -444,7 +444,11 @@ impl BrowserWindow {
                                     probe_before_start: false,
                                 },
                                 self.download_notifier(),
-                            );
+                            ) {
+                                eprintln!("ERROR memulai unduhan segmented: {e}");
+                                self.action_notice =
+                                    Some(format!("Gagal memulai unduhan: {e}"));
+                            }
                         } else {
                             let _ = std::fs::create_dir_all(&pending.target_dir);
                             let target =
@@ -639,7 +643,16 @@ impl BrowserWindow {
                                 } else if id == "bm:edit" {
                                     self.open_bookmark_modal_for_entry(bm);
                                 } else if id == "bm:delete" {
-                                    let _ = self.core.bookmarks.remove_bookmark(&bm.id);
+                                    match self.core.bookmarks.remove_bookmark(&bm.id) {
+                                        Ok(_) => {
+                                            self.bookmark_notice = Some("Bookmark dihapus.".into());
+                                        }
+                                        Err(e) => {
+                                            self.bookmark_notice = Some(format!(
+                                                "Gagal menghapus bookmark: {e}"
+                                            ));
+                                        }
+                                    }
                                     self.sync_drawer(false);
                                     self.repaint();
                                 } else if let Some(pid) = id.strip_prefix("bm:open_prof:") {
@@ -730,20 +743,37 @@ impl BrowserWindow {
                         Some(MenuContext::PasswordPrompt(cap)) => {
                             match id.as_str() {
                                 "pw:save" => {
-                                    let _ = self.core.passwords.upsert_credential(
+                                    match self.core.passwords.upsert_credential(
                                         &cap.profile_id,
                                         &cap.origin,
                                         &cap.username,
                                         &cap.password,
                                         unix_now_secs(),
-                                    );
+                                    ) {
+                                        Ok(_) => {
+                                            self.action_notice =
+                                                Some("Kata sandi tersimpan di brankas.".into());
+                                        }
+                                        Err(e) => {
+                                            eprintln!("ERROR menyimpan kredensial: {e}");
+                                            self.action_notice = Some(format!(
+                                                "Gagal menyimpan kata sandi: {e}"
+                                            ));
+                                        }
+                                    }
                                     self.sync_drawer(false);
                                 }
                                 "pw:never" => {
-                                    let _ = self
+                                    if let Err(e) = self
                                         .core
                                         .passwords
-                                        .mark_origin_never_save(&cap.profile_id, &cap.origin);
+                                        .mark_origin_never_save(&cap.profile_id, &cap.origin)
+                                    {
+                                        eprintln!("ERROR menandai never-save: {e}");
+                                        self.action_notice = Some(format!(
+                                            "Gagal menandai origin never-save: {e}"
+                                        ));
+                                    }
                                     self.sync_drawer(false);
                                 }
                                 _ => {}
@@ -918,7 +948,7 @@ impl BrowserWindow {
                     user_agent,
                     proxy_url,
                 } => {
-                    let _ = self.core.downloads.start_segmented_download(
+                    if let Err(e) = self.core.downloads.start_segmented_download(
                         SegmentedDownloadRequest {
                             dl_id: None,
                             tab_id,
@@ -938,7 +968,10 @@ impl BrowserWindow {
                             probe_before_start: true,
                         },
                         self.download_notifier(),
-                    );
+                    ) {
+                        eprintln!("ERROR memulai unduhan: {e}");
+                        self.action_notice = Some(format!("Gagal memulai unduhan: {e}"));
+                    }
                     self.downloads = self.core.downloads.list();
                     self.sync_drawer(false);
                     self.repaint();
