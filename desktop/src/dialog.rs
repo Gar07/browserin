@@ -42,6 +42,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
     WS_VISIBLE,
 };
+use crate::d2d::{
+    arrow_cursor, attach_silent_edit_subclass, dip_to_px, draw_line, draw_rounded, draw_text,
+    fill_rect, fill_rounded, measure_wrapped_text_height, px_to_dip, set_pointer_cursor,
+    D2dFactorySet, LogicalRect, TextAlign,
+};
+use crate::icons::{draw_icon, IconKind};
+use crate::theme::{parse_hex_color, ThemePalette};
 
 mod bookmark;
 mod bookmark_show;

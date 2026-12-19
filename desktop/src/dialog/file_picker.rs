@@ -29,13 +29,6 @@ pub fn pick_folder(owner: HWND, initial_dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-use crate::d2d::{
-    arrow_cursor, attach_silent_edit_subclass, dip_to_px, draw_line, draw_rounded, draw_text,
-    fill_rect, fill_rounded, measure_wrapped_text_height, px_to_dip, set_pointer_cursor,
-    D2dFactorySet, LogicalRect, TextAlign,
-};
-use crate::icons::{draw_icon, IconKind};
-use crate::theme::{parse_hex_color, ThemePalette};
 
 fn pick_open_file(owner: HWND, filter_str: &str, title_str: &str) -> Option<PathBuf> {
     let mut buf = vec![0_u16; 1024];
