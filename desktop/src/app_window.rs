@@ -213,6 +213,16 @@ fn build_ai_image_url(prompt: &str) -> String {
     )
 }
 
+/// The text generator reads `prompt`/`auto` from the URL hash
+/// (`#prompt=...&auto=1`, URLSearchParams semantics) and auto-sends
+/// once its AI plugin is ready — no DOM injection needed.
+fn build_ai_text_url(prompt: &str) -> String {
+    format!(
+        "{AI_TEXT_GENERATOR_URL}#prompt={}&auto=1",
+        percent_encode_component(prompt)
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AiContextMode {
     Text,
@@ -1922,6 +1932,19 @@ impl BrowserWindow {
         self.open_tab(key, eph, Some(&url));
     }
 
+    fn open_ai_text_with_prompt(&mut self, prompt: &str) {
+        let url = build_ai_text_url(prompt);
+        if let Some(t) = self.find_ai_tab(false) {
+            self.activate_tab_by_id(&t.entry.id);
+            if let Some(ctrl) = self.controllers.borrow().get(&t.entry.id).cloned() {
+                ctrl.navigate(&url);
+                return;
+            }
+        }
+        let (key, eph) = self.ai_profile_pair();
+        self.open_tab(key, eph, Some(&url));
+    }
+
     fn close_drawer_overlay(&mut self) {
         self.drawer = None;
         self.drawer_win.hide();
@@ -2002,17 +2025,25 @@ impl BrowserWindow {
                     "Ringkas halaman web berikut dan sebutkan poin-poin pentingnya dalam Bahasa Indonesia."
                 };
                 let prompt = format!("{intro}\n\nURL: {url}\nJudul: {title}\n\n---\n{text}");
-                let (ai_id, reused) = self.open_ai_tab(false);
-                let already_loaded = reused
-                    && self
-                        .tabs
-                        .iter()
-                        .find(|t| t.entry.id == ai_id)
-                        .is_some_and(|t| !t.entry.is_loading);
-                if already_loaded {
-                    self.send_ai_prompt(&ai_id, &prompt);
+                // Short prompts travel in the generator's #prompt=&auto=1
+                // hash (self-sending, no DOM timing). Long page texts
+                // would exceed sane URL lengths, so those keep the
+                // queued DOM-injection path into #inputEl + kirim().
+                if percent_encode_component(&prompt).len() <= 6_000 {
+                    self.open_ai_text_with_prompt(&prompt);
                 } else {
-                    self.pending_ai_prompt = Some((ai_id, prompt));
+                    let (ai_id, reused) = self.open_ai_tab(false);
+                    let already_loaded = reused
+                        && self
+                            .tabs
+                            .iter()
+                            .find(|t| t.entry.id == ai_id)
+                            .is_some_and(|t| !t.entry.is_loading);
+                    if already_loaded {
+                        self.send_ai_prompt(&ai_id, &prompt);
+                    } else {
+                        self.pending_ai_prompt = Some((ai_id, prompt));
+                    }
                 }
                 self.close_drawer_overlay();
             }
@@ -7436,6 +7467,10 @@ mod tests {
         assert_eq!(
             build_ai_image_url("kucing oren"),
             "https://null.perchance.org/browserin-img-generator?prompt=kucing%20oren&count=1&auto=1"
+        );
+        assert_eq!(
+            build_ai_text_url("Jelaskan gravitasi"),
+            "https://null.perchance.org/browserin-text-generator#prompt=Jelaskan%20gravitasi&auto=1"
         );
     }
 
