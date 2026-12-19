@@ -300,8 +300,8 @@ milik induk. Pecahannya:
 | 0 | Baseline + freeze (dokumen ini) | Selesai (dokumen ini) |
 | 1 | Validasi pola: updater, security, history, bookmarks, profile_transfer, icons | Selesai @ `436359a` + fix `fd0395d`, `7c45b61`, `37eeb71`, `c2b82a8`, `f4c69e5`, `e2f0b76`, `84e7209` (CI hijau run 50476927615) |
 | 2 | Core menengah: responsive, adblock, mobile_sim, profile, passwords, state | Selesai @ `51e9343` + fix `9a8d2f1`, `ccd039f`, `47f07cc`, `93356c2` (CI hijau run 50478289959) |
-| 3 | Core besar: ffi, torrent, downloads | Belum |
-| 4 | Desktop utilitas: popup, drawer_win | Belum |
+| 3 | Core besar: ffi, torrent, downloads | Selesai @ `4f7342a` + fix `45ee967`, `3950e0a`, `28f9539`, `005d98e`, `8b98143`, `217d237` (CI hijau run 50480119480) |
+| 4 | Desktop utilitas: popup, drawer_win | Selesai @ `c1f89b7` + fix `7c833c8` (CI hijau run 50480572822) |
 | 5 | `webview_host` | Belum |
 | 6 | `dialog` | Belum |
 | 7 | `drawer` (potong per tab) | Belum |
