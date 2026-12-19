@@ -42,10 +42,8 @@ pub(super) const AI_WEBDRIVER_SPOOF_JS: &str = r#"(function(){try{if(window.top!
 pub(super) const AI_IMAGE_VISIBLE_W_DIP: f32 = 480.0;
 pub(super) const AI_IMAGE_VISIBLE_H_DIP: f32 = 360.0;
 
-/// Bottom-left rect inside `vp` for the temporarily visible
-/// image controller: at most the preferred size, shrunk to fit
-/// small viewports, never empty.
-
+/// Poller injected into the hidden text-generator controller: reports
+/// `browserinText` status/output changes back to the shell bridge.
 pub(super) const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var bt=window.browserinText;var st=bt?bt.getStatus():'',out=bt?bt.getOutput():'';var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}var key=st+'|'+out+'|'+plugin;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out,ready:!!bt,plugin:plugin,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}}}catch(e){}},400);})();"#;
 
 /// Poller injected into the hidden image-generator controller: on a

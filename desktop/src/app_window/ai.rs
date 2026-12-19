@@ -1,5 +1,8 @@
 use super::*;
 
+/// Bottom-left rect inside `vp` for the temporarily visible
+/// image controller: at most the preferred size, shrunk to fit
+/// small viewports, never empty.
 pub(super) fn ai_image_visible_rect_px(vp: RECT, dpi: u32) -> RECT {
     let vw = (vp.right - vp.left).max(0);
     let vh = (vp.bottom - vp.top).max(0);
@@ -62,9 +65,6 @@ pub(super) fn build_ai_text_url(prompt: &str) -> String {
         percent_encode_component(prompt)
     )
 }
-
-/// Poller injected into the hidden text-generator controller: reports
-/// `browserinText` status/output changes back to the shell bridge.
 
 pub(super) fn ai_text_send_now_js(prompt: &str) -> String {
     let json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());

@@ -161,9 +161,6 @@ pub(super) fn compute_split_bar_rects(bar_sr: SplitRect) -> SplitBarRects {
     }
 }
 
-/// Draws hardware-styled Monitor (left) and Smartphone (right) mockup frames around the
-/// responsive split WebView viewports using native Direct2D primitives.
-
 pub(super) fn draw_rect_outline(rt: &ID2D1HwndRenderTarget, r: LogicalRect, color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
     draw_rounded(rt, r, 0.0, 1.0, color);
 }

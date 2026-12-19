@@ -1,5 +1,7 @@
 use super::*;
 
+/// Draws hardware-styled Monitor (left) and Smartphone (right) mockup frames around the
+/// responsive split WebView viewports using native Direct2D primitives.
 pub(super) fn draw_split_device_frames(rt: &ID2D1HwndRenderTarget, pal: &ThemePalette, sl: &SplitLayout) {
     let stage_bg = if pal.is_dark {
         d2d_rgb(19, 21, 26)

@@ -260,7 +260,6 @@ pub fn compute_centered_edit_box(omni_y_px: i32, omni_h_px: i32, text_h_px: i32)
 }
 
 #[allow(dead_code)]
-
 pub(super) fn _unused_helpers() {
     let _ = (IsIconic, WM_APP);
 }

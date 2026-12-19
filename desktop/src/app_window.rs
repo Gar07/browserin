@@ -417,7 +417,7 @@ pub use misc::compute_centered_edit_box;
 use ai::{
     ai_host_label, ai_image_generate_js, ai_image_visible_rect_px, ai_text_send_now_js,
     build_ai_image_url, build_ai_text_url, decode_image_data_url, is_ai_image_url,
-    is_ai_text_url, is_ai_url, percent_encode_component, AiContextMode, PendingAiContext,
+    is_ai_text_url, is_ai_url, AiContextMode, PendingAiContext,
 };
 use ai_const::{
     AI_IMAGE_HIDDEN_URL, AI_IMAGE_POLLER_JS, AI_IMAGE_POLL_JS, AI_IMAGE_PUBLIC_ID,
@@ -439,7 +439,7 @@ use misc::{
 };
 use paint::{HitZone, TooltipZone};
 #[cfg(test)]
-use ai::decode_base64;
+use ai::{decode_base64, percent_encode_component};
 use session_lock::ClosedTab;
 use stage::{draw_mobile_sim_stage, draw_split_device_frames};
 use edit_subclass::edit_subclass_proc;
