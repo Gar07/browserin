@@ -411,7 +411,6 @@ impl BrowserWindow {
                     }
                 }
             }
-        }
 
             _ => {}
         }
