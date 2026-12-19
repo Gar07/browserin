@@ -15,6 +15,15 @@ mod profile;
 mod profile_data;
 mod transfer;
 
+use bookmark::modal_bookmark;
+use credential::modal_credential;
+use downloads::modal_downloads;
+use misc::modal_misc;
+use mobile_sim::modal_mobile_sim;
+use profile::modal_profile;
+use profile_data::modal_profile_data;
+use transfer::modal_transfer;
+
 pub(super) enum PendingModal {
     ClearHistory { profile_id: String, profile_name: String },
     ClearDownloads,

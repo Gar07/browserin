@@ -5,7 +5,7 @@
 
 use super::*;
 
-pub(super) fn modal_mobile_sim(bundle: &WindowBundle, modal: PendingModal, hwnd: HWND, factories: Rc<D2dFactorySet>, palette: ThemePalette, core: Arc<CoreContext>) {
+pub(super) fn modal_mobile_sim(bundle: &WindowBundle, modal: PendingModal, hwnd: HWND, factories: Rc<D2dFactorySet>, palette: ThemePalette, _core: Arc<CoreContext>) {
     match modal {
         PendingModal::MobileCustomDevice(tid) => {
             let (iw, ih, idpr) = {
