@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn computes_split_layout_with_proportional_desktop_zoom_and_mobile_scale() {
-        let cfg = ResponsiveSplitConfig {
+        let mut cfg = ResponsiveSplitConfig {
             enabled: true,
             mobile_preset: MobilePreset::Phone390,
             desktop_preset: DesktopTargetPreset::W1280,
