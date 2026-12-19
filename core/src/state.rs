@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -543,6 +544,8 @@ pub struct CoreContext {
     pub downloads: crate::downloads::DownloadManager,
     pub torrents: crate::torrent::TorrentManager,
     pub adblock: crate::adblock::AdblockManager,
+    pub site_permissions:
+        Mutex<HashMap<String, Arc<Mutex<crate::site_permissions::SitePermissionsStore>>>>,
 }
 
 impl CoreContext {
@@ -607,6 +610,7 @@ impl CoreContext {
             downloads,
             torrents,
             adblock,
+            site_permissions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -622,6 +626,32 @@ impl CoreContext {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         custom.unwrap_or_else(|| self.downloads_dir.clone())
+    }
+
+    /// Returns the cached per-profile site-permissions store, loading it
+    /// from disk on first use. A corrupt store file is surfaced on stderr
+    /// and replaced with an empty (prompt-again) store; decisions are
+    /// never silently treated as allowed.
+    pub fn site_permissions_for(
+        &self,
+        profile_id: &str,
+    ) -> Arc<Mutex<crate::site_permissions::SitePermissionsStore>> {
+        let mut cache = self.site_permissions.lock().unwrap();
+        if let Some(store) = cache.get(profile_id) {
+            return store.clone();
+        }
+        let path = crate::profile::profile_data_dir(&self.profiles_dir, profile_id)
+            .join("site_permissions.json");
+        let store = match crate::site_permissions::SitePermissionsStore::load(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ERROR memuat izin situs: {e}");
+                crate::site_permissions::SitePermissionsStore::empty(path)
+            }
+        };
+        let store = Arc::new(Mutex::new(store));
+        cache.insert(profile_id.to_string(), store.clone());
+        store
     }
 }
 

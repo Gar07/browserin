@@ -56,6 +56,20 @@ pub fn normalize_password_origin(raw: &str) -> Option<String> {
     Some(origin)
 }
 
+/// Returns true when a page-supplied origin (from `roletab_login_capture`)
+/// matches the origin of the current top-frame URL. A page in one origin
+/// must not be able to trigger a credential-save prompt claiming to be a
+/// different origin (audit item 6): the payload origin is untrusted input.
+pub fn login_capture_matches_top_frame(payload_origin: &str, current_top_url: &str) -> bool {
+    match (
+        normalize_password_origin(payload_origin),
+        normalize_password_origin(current_top_url),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Normalizes manual user input (`app.example.com` -> `https://app.example.com`, `localhost:3000` -> `http://localhost:3000`).
 pub fn normalize_manual_password_origin(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -765,6 +779,38 @@ mod tests {
         );
         assert!(normalize_manual_password_origin("   ").is_err());
         assert!(normalize_manual_password_origin("bad host").is_err());
+    }
+
+    #[test]
+    fn login_capture_origin_must_match_top_frame() {
+        // Same origin, even with path/query and default port noise: match.
+        assert!(login_capture_matches_top_frame(
+            "https://example.com",
+            "https://example.com/login?next=/dash"
+        ));
+        assert!(login_capture_matches_top_frame(
+            "https://example.com/login",
+            "https://example.com:443/auth"
+        ));
+        // Different host / scheme: no match (page A must not pose as B).
+        assert!(!login_capture_matches_top_frame(
+            "https://evil.example",
+            "https://bank.example/login"
+        ));
+        assert!(!login_capture_matches_top_frame(
+            "http://example.com",
+            "https://example.com/login"
+        ));
+        // Non-web top frame or malformed payload: no match.
+        assert!(!login_capture_matches_top_frame(
+            "https://example.com",
+            "about:blank"
+        ));
+        assert!(!login_capture_matches_top_frame("", "https://example.com/login"));
+        assert!(!login_capture_matches_top_frame(
+            "file:///C:/evil.html",
+            "https://example.com/login"
+        ));
     }
 
     #[test]

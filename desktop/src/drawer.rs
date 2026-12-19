@@ -192,6 +192,7 @@ pub enum DrawerAction {
     DefaultBrowserUnregister,
     AdblockAddWhitelist,
     AdblockRemoveWhitelist(String),
+    SitePermissionRevoke(String, String),
     OpenDropdown(DropdownKind),
     DevClearQuery,
     DevToggleTool(DevToolId),
@@ -231,6 +232,7 @@ pub struct DrawerSnapshot {
     pub passwords: Vec<SavedPasswordEntry>,
     pub password_never_count: usize,
     pub password_load_error: Option<String>,
+    pub site_permissions: Vec<roletab_core::site_permissions::SitePermissionEntry>,
     pub revealed_password_id: Option<String>,
     pub history: Vec<HistoryEntry>,
     pub history_query: String,
@@ -3181,6 +3183,82 @@ pub fn paint_drawer(
                     }
                     y += wl_h + 10.0;
                     unscroll_h += wl_h + 10.0;
+
+                    // Izin Situs (kamera/mik/geolokasi/notifikasi per origin,
+                    // disimpan per profil; lihat docs/WEBVIEW_BRIDGE.md)
+                    let sp = &data.site_permissions;
+                    let sp_h = if sp.is_empty() {
+                        68.0
+                    } else {
+                        40.0 + (sp.len() as f32) * 32.0 + 4.0
+                    };
+                    let sp_card = LogicalRect::new(x, y, card_w, sp_h);
+                    if sp_card.y + sp_card.h >= scroll_top && sp_card.y <= clip_bottom {
+                        fill_rounded(rt, sp_card, 8.0, pal.surface_bg);
+                        draw_rounded(rt, sp_card, 8.0, 1.0, pal.border);
+                        draw_text(
+                            rt,
+                            &f.ui_12_bold,
+                            "Izin Situs",
+                            LogicalRect::new(sp_card.x + 12.0, sp_card.y + 8.0, card_w - 24.0, 20.0),
+                            pal.text_main,
+                            TextAlign::Left,
+                        );
+                        if sp.is_empty() {
+                            draw_text(
+                                rt,
+                                &f.ui_11,
+                                "Belum ada izin situs yang disimpan",
+                                LogicalRect::new(sp_card.x + 12.0, sp_card.y + 38.0, card_w - 24.0, 18.0),
+                                pal.text_muted,
+                                TextAlign::Left,
+                            );
+                        } else {
+                            let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                                a: 0.45,
+                                ..pal.border
+                            };
+                            for (idx, entry) in sp.iter().enumerate() {
+                                let ry = sp_card.y + 38.0 + (idx as f32) * 32.0;
+                                if idx > 0 {
+                                    draw_line(
+                                        rt,
+                                        sp_card.x + 12.0,
+                                        ry,
+                                        sp_card.x + card_w - 12.0,
+                                        ry,
+                                        1.0,
+                                        sep_col,
+                                    );
+                                }
+                                let label = format!(
+                                    "{} — {}: {}",
+                                    entry.origin,
+                                    roletab_core::site_permissions::site_permission_kind_label(&entry.kind),
+                                    entry.state.label()
+                                );
+                                draw_text(
+                                    rt,
+                                    &f.ui_11,
+                                    &label,
+                                    LogicalRect::new(sp_card.x + 12.0, ry + 4.0, card_w - 84.0, 24.0),
+                                    pal.text_main,
+                                    TextAlign::Left,
+                                );
+                                let del_r = LogicalRect::new(sp_card.x + card_w - 64.0, ry + 5.0, 52.0, 22.0);
+                                draw_anchor_link(rt, f, pal, del_r, "Hapus", true, body_hover, TextAlign::Right);
+                                push_clipped_hit(
+                                    &mut hits,
+                                    del_r,
+                                    DrawerAction::SitePermissionRevoke(entry.origin.clone(), entry.kind.clone()),
+                                    scroll_top,
+                                    clip_bottom,
+                                );
+                            }
+                        }
+                    }
+                    y += sp_h + 10.0;
+                    unscroll_h += sp_h + 10.0;
 
                     // 3. Unduhan & Torrent (including Lokasi Unduhan)
                     let h3 = draw_setting_group_card(

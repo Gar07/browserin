@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use roletab_core::adblock::AdblockManager;
@@ -24,8 +24,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, GetAvailableCoreWebView2BrowserVersionString,
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2CookieList,
     ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs,
-    ICoreWebView2Environment, ICoreWebView2Environment5, ICoreWebView2Environment9,
+    ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5, ICoreWebView2Environment9,
     ICoreWebView2EnvironmentOptions, ICoreWebView2GetFaviconCompletedHandler,
+    ICoreWebView2PermissionRequestedEventArgs2,
     ICoreWebView2Profile2, ICoreWebView2Settings2, ICoreWebView2Settings4, ICoreWebView2_11,
     ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4,
     ICoreWebView2_8, COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
@@ -36,8 +37,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_WEB_ERROR_STATUS,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
@@ -73,7 +77,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SH
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-    GetWindowLongPtrW, IsWindow, LoadImageW, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
+    GetWindowLongPtrW, IDCANCEL, IDNO, IDYES, IsWindow, LoadImageW, MB_ICONQUESTION,
+    MB_YESNOCANCEL, MessageBoxW, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, GWLP_USERDATA, HICON, HWND_TOP, IMAGE_ICON, LR_DEFAULTCOLOR,
     SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW,
     WM_APP, WM_CLOSE, WM_NCDESTROY, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
@@ -313,6 +318,10 @@ pub enum AppEvent {
         tab_id: String,
         uri: String,
     },
+    ExternalSchemeRequested {
+        tab_id: String,
+        url: String,
+    },
     TorrentUrlFetched {
         profile_id: String,
         profile_name: String,
@@ -544,6 +553,8 @@ pub struct TabWebView {
     pub controller: ICoreWebView2Controller,
     pub core: ICoreWebView2,
     dev_hooks_installed: Rc<Cell<bool>>,
+    dual_view_active: Rc<Cell<bool>>,
+    user_nav_expected: Rc<RefCell<HashSet<String>>>,
     adblock_script_id: Rc<RefCell<Option<String>>>,
     geo_override_active: Rc<Cell<bool>>,
 }
@@ -581,10 +592,21 @@ impl TabWebView {
     }
 
     pub fn navigate(&self, url: &str) {
+        // `file:` navigations requested by Browserin's own UI (omnibox,
+        // Open File menu, local media) are recorded so the NavigationStarting
+        // policy can distinguish them from page-initiated `file:` loads
+        // (audit item 8). Entries are consumed by that handler.
+        if roletab_core::navigation_policy::scheme_of(url).as_deref() == Some("file") {
+            self.user_nav_expected.borrow_mut().insert(url.to_string());
+        }
         let w = windows::core::HSTRING::from(url);
         unsafe {
             let _ = self.core.Navigate(&w);
         }
+    }
+
+    pub fn set_dual_view_active(&self, active: bool) {
+        self.dual_view_active.set(active);
     }
 
     pub fn go_back(&self) {
@@ -1427,6 +1449,37 @@ pub fn create_tab_webview(
     }
 }
 
+/// Creates a WebView2 controller, honouring ephemeral in-private mode.
+///
+/// In-private mode is a *controller* option (`SetIsInPrivateModeEnabled`
+/// via `ICoreWebView2Environment10::CreateCoreWebView2ControllerOptions`),
+/// not an environment option. When in-private is requested but the
+/// environment10 cast fails we fail closed instead of silently falling
+/// back to a persistent controller that would write session data to disk.
+fn create_controller_with_options(
+    env: &ICoreWebView2Environment,
+    hwnd: HWND,
+    handler: &CreateCoreWebView2ControllerCompletedHandler,
+    in_private: bool,
+) -> windows::core::Result<()> {
+    unsafe {
+        match env.cast::<ICoreWebView2Environment10>() {
+            Ok(env10) => {
+                let opts = env10.CreateCoreWebView2ControllerOptions()?;
+                opts.SetIsInPrivateModeEnabled(in_private)?;
+                env10.CreateCoreWebView2ControllerWithOptions(hwnd, &opts, handler)
+            }
+            Err(_) => {
+                if in_private {
+                    Err(windows::core::Error::from(E_FAIL))
+                } else {
+                    env.CreateCoreWebView2Controller(hwnd, handler)
+                }
+            }
+        }
+    }
+}
+
 fn create_controller_with_env(
     parent_hwnd: HWND,
     tx: Sender<AppEvent>,
@@ -1440,6 +1493,7 @@ fn create_controller_with_env(
     let tx_done = tx.clone();
     let tab_done = params.tab_id.clone();
     let tab_err_id = params.tab_id.clone();
+    let is_ephemeral = params.is_ephemeral;
 
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, ctrl_opt| {
         if hr.is_err() || ctrl_opt.is_none() {
@@ -1477,6 +1531,8 @@ fn create_controller_with_env(
             controller: controller.clone(),
             core: core.clone(),
             dev_hooks_installed: Rc::new(Cell::new(params.install_dev_hooks)),
+            dual_view_active: Rc::new(Cell::new(false)),
+            user_nav_expected: Rc::new(RefCell::new(HashSet::new())),
             adblock_script_id: Rc::new(RefCell::new(None)),
             geo_override_active: geo_flag.clone(),
         };
@@ -1510,6 +1566,13 @@ fn create_controller_with_env(
         let init_ab_prefs = params.core.preferences.lock().unwrap().adblock.clone();
         twv.sync_adblock_shield(&init_ab_prefs);
 
+        let site_permissions = if params.is_ephemeral {
+            Arc::new(Mutex::new(
+                roletab_core::site_permissions::SitePermissionsStore::in_memory(),
+            ))
+        } else {
+            params.core.site_permissions_for(&params.profile_id)
+        };
         wire_events(
             parent_hwnd,
             &controller,
@@ -1520,6 +1583,10 @@ fn create_controller_with_env(
             profiles_provider.clone(),
             &params,
             geo_flag,
+            twv.dev_hooks_installed.clone(),
+            twv.dual_view_active.clone(),
+            twv.user_nav_expected.clone(),
+            site_permissions,
         );
 
         if !params.initial_url.is_empty() && params.initial_url != "about:blank" {
@@ -1529,7 +1596,7 @@ fn create_controller_with_env(
     }));
 
     unsafe {
-        if let Err(e) = env.CreateCoreWebView2Controller(parent_hwnd, &handler) {
+        if let Err(e) = create_controller_with_options(&env, parent_hwnd, &handler, is_ephemeral) {
             post_event(
                 parent_hwnd,
                 &tx,
@@ -1693,6 +1760,40 @@ pub fn attach_webview_download_op(
     }
 }
 
+/// Simple continuous-refill token bucket used to rate-limit messages
+/// arriving from web pages via `postMessage`
+/// (see `docs/WEBVIEW_BRIDGE.md`): every page message is untrusted input,
+/// so a hostile page must not be able to flood the shell with events.
+struct BridgeTokenBucket {
+    tokens: f64,
+    burst: f64,
+    refill_per_sec: f64,
+    last: Instant,
+}
+
+impl BridgeTokenBucket {
+    fn new(burst: f64, refill_per_sec: f64) -> Self {
+        Self {
+            tokens: burst,
+            burst,
+            refill_per_sec,
+            last: Instant::now(),
+        }
+    }
+
+    fn allow(&mut self, now: Instant) -> bool {
+        let elapsed = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.burst);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn wire_events(
     parent_hwnd: HWND,
@@ -1704,6 +1805,10 @@ fn wire_events(
     profiles_provider: Rc<dyn Fn() -> Vec<(String, String, bool)>>,
     params: &TabSpawnParams,
     geo_override_active: Rc<Cell<bool>>,
+    dev_hooks_installed: Rc<Cell<bool>>,
+    dual_view_active: Rc<Cell<bool>>,
+    user_nav_expected: Rc<RefCell<HashSet<String>>>,
+    site_permissions: Arc<Mutex<roletab_core::site_permissions::SitePermissionsStore>>,
 ) {
     let mut token: i64 = 0;
     let current_top_url = Rc::new(RefCell::new(params.initial_url.clone()));
@@ -1756,6 +1861,7 @@ fn wire_events(
     let dp_nav = params.download_prefs_provider.clone();
     let core_nav = params.core.clone();
     let top_url_nav = current_top_url.clone();
+    let user_nav_start = user_nav_expected.clone();
     let start_h = NavigationStartingEventHandler::create(Box::new(move |_, args| unsafe {
         if let Some(args) = args {
             let mut raw_uri = PWSTR::null();
@@ -1774,6 +1880,37 @@ fn wire_events(
                         },
                     );
                     return Ok(());
+                }
+                // Scheme policy (audit item 8): web pages may only navigate
+                // the top frame to http/https/about/blob. `file:` requires a
+                // user gesture or a Browserin-UI-initiated navigation (recorded
+                // in `TabWebView::navigate`); data:/javascript:/... are always
+                // cancelled; other external schemes need user confirmation.
+                let mut is_user_init = BOOL::default();
+                let _ = args.IsUserInitiated(&mut is_user_init);
+                let is_expected = user_nav_start.borrow_mut().remove(&uri);
+                match roletab_core::navigation_policy::decide_top_frame_navigation(
+                    &uri,
+                    is_user_init.as_bool(),
+                    is_expected,
+                ) {
+                    roletab_core::navigation_policy::TopFrameDecision::Allow => {}
+                    roletab_core::navigation_policy::TopFrameDecision::Cancel => {
+                        let _ = args.SetCancel(true);
+                        return Ok(());
+                    }
+                    roletab_core::navigation_policy::TopFrameDecision::ExternalPrompt => {
+                        let _ = args.SetCancel(true);
+                        post_event(
+                            parent_hwnd,
+                            &tx_start,
+                            AppEvent::ExternalSchemeRequested {
+                                tab_id: tid_start.clone(),
+                                url: uri,
+                            },
+                        );
+                        return Ok(());
+                    }
                 }
                 *top_url_nav.borrow_mut() = uri.clone();
                 let mut is_redir = BOOL::default();
@@ -2119,15 +2256,94 @@ fn wire_events(
         let _ = core.add_ProcessFailed(&crash_h, &mut token);
     }
 
-    // Grant Geolocation permission cleanly when per-tab Mobile Sim GPS spoofing is active
+    // Site permissions (audit item 9): prompt per request, remember the
+    // choice per origin per profile. Allow-once is never persisted, and a
+    // geolocation grant caused by the Mobile Sim GPS spoof is allowed
+    // without being recorded as the origin's real permission.
     let geo_flag_perm = geo_override_active;
+    let site_perm_store = site_permissions;
+    let top_url_perm = current_top_url.clone();
     let perm_h = PermissionRequestedEventHandler::create(Box::new(move |_, args| unsafe {
         if let Some(args) = args {
             let mut pkind = COREWEBVIEW2_PERMISSION_KIND::default();
-            if args.PermissionKind(&mut pkind).is_ok()
-                && pkind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION
-                && geo_flag_perm.get()
-            {
+            if args.PermissionKind(&mut pkind).is_err() {
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return Ok(());
+            }
+            let kind_key = if pkind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+                "camera"
+            } else if pkind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                "microphone"
+            } else if pkind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+                "geolocation"
+            } else if pkind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+                "notifications"
+            } else {
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                return Ok(());
+            };
+            if pkind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION && geo_flag_perm.get() {
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                return Ok(());
+            }
+            let mut req_uri = String::new();
+            if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                let mut raw_uri = PWSTR::null();
+                if args2.Uri(&mut raw_uri).is_ok() {
+                    req_uri = take_pwstr(raw_uri);
+                }
+            }
+            if req_uri.trim().is_empty() {
+                req_uri = top_url_perm.borrow().clone();
+            }
+            let origin = match roletab_core::passwords::normalize_password_origin(&req_uri) {
+                Some(o) => o,
+                None => {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    return Ok(());
+                }
+            };
+            let stored = site_perm_store.lock().unwrap().decision(&origin, kind_key);
+            match stored {
+                Some(roletab_core::site_permissions::SitePermissionState::Allow) => {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                    return Ok(());
+                }
+                Some(roletab_core::site_permissions::SitePermissionState::Block) => {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    return Ok(());
+                }
+                None => {}
+            }
+            let label = roletab_core::site_permissions::site_permission_kind_label(kind_key);
+            let body = windows::core::HSTRING::from(format!(
+                "Situs {origin} meminta izin {label}.\n\nYa = selalu izinkan\nTidak = blokir situs ini\nBatal = izinkan sekali ini saja"
+            ));
+            let res = MessageBoxW(
+                Some(parent_hwnd),
+                &body,
+                w!("Browserin - Izin Situs"),
+                MB_YESNOCANCEL | MB_ICONQUESTION,
+            );
+            if res == IDYES {
+                if let Err(e) = site_perm_store.lock().unwrap().record(
+                    &origin,
+                    kind_key,
+                    roletab_core::site_permissions::SitePermissionState::Allow,
+                ) {
+                    eprintln!("ERROR menyimpan izin situs: {e}");
+                }
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+            } else if res == IDNO {
+                if let Err(e) = site_perm_store.lock().unwrap().record(
+                    &origin,
+                    kind_key,
+                    roletab_core::site_permissions::SitePermissionState::Block,
+                ) {
+                    eprintln!("ERROR menyimpan izin situs: {e}");
+                }
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            } else {
                 let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
             }
         }
@@ -2384,6 +2600,8 @@ fn wire_events(
     let pname_nw = params.profile_name.clone();
     let env_nw = env.clone();
     let core_nw = params.core.clone();
+    let dp_nw = params.download_prefs_provider.clone();
+    let in_private_nw = params.is_ephemeral;
     let top_url_nw = current_top_url.clone();
     let nw_h = NewWindowRequestedEventHandler::create(Box::new(move |wv, args| unsafe {
         let Some(args) = args else { return Ok(()) };
@@ -2455,6 +2673,43 @@ fn wire_events(
             return Ok(());
         }
 
+        // Scheme policy (audit item 8) also applies to new windows/popups:
+        // magnet links keep their existing torrent hand-off, `file:` opened
+        // from page content is always dropped (a window.open is never a
+        // Browserin UI navigation), dangerous schemes are dropped, and
+        // other external schemes need user confirmation before hand-off.
+        if dp_nw(&pname_nw).torrent_enabled && roletab_core::torrent::is_magnet_uri(&uri) {
+            let _ = args.SetHandled(true);
+            post_event(
+                parent_hwnd,
+                &tx_nw,
+                AppEvent::TorrentMagnetRequested {
+                    tab_id: tid_nw.clone(),
+                    uri,
+                },
+            );
+            return Ok(());
+        }
+        match roletab_core::navigation_policy::decide_top_frame_navigation(&uri, false, false) {
+            roletab_core::navigation_policy::TopFrameDecision::Allow => {}
+            roletab_core::navigation_policy::TopFrameDecision::Cancel => {
+                let _ = args.SetHandled(true);
+                return Ok(());
+            }
+            roletab_core::navigation_policy::TopFrameDecision::ExternalPrompt => {
+                let _ = args.SetHandled(true);
+                post_event(
+                    parent_hwnd,
+                    &tx_nw,
+                    AppEvent::ExternalSchemeRequested {
+                        tab_id: tid_nw.clone(),
+                        url: uri,
+                    },
+                );
+                return Ok(());
+            }
+        }
+
         if is_popup {
             let Ok(def) = args.GetDeferral() else {
                 return Ok(());
@@ -2522,7 +2777,7 @@ fn wire_events(
                 let _ = def_c.Complete();
                 Ok(())
             }));
-            if env_nw.CreateCoreWebView2Controller(popup_hwnd, &ch).is_err() {
+            if create_controller_with_options(&env_nw, popup_hwnd, &ch, in_private_nw).is_err() {
                 let _ = DestroyWindow(popup_hwnd);
                 let _ = def.Complete();
             }
@@ -2653,6 +2908,18 @@ fn wire_events(
         let tid_msg = params.tab_id.clone();
         let core_msg = params.core.clone();
         let top_url_msg = current_top_url.clone();
+        let dev_hooks_msg = dev_hooks_installed.clone();
+        let dual_view_msg = dual_view_active.clone();
+        let sync_bucket_msg = Rc::new(RefCell::new(BridgeTokenBucket::new(240.0, 120.0)));
+        let login_bucket_msg = Rc::new(RefCell::new(BridgeTokenBucket::new(10.0, 1.0)));
+        let adblock_bucket_msg = Rc::new(RefCell::new(BridgeTokenBucket::new(60.0, 20.0)));
+        // Bridge threat model (audit item 6, see docs/WEBVIEW_BRIDGE.md):
+        // every WebMessageReceived payload is untrusted input — any frame
+        // (including ads/iframes) can post here, and claimed origins inside
+        // the payload are assertions, not proof. Handlers below therefore
+        // validate against shell-side state only: the current top-frame URL,
+        // whether Browserin itself installed dev-hooks for this tab, whether
+        // Dual-View is active for this tab, and per-kind rate limits.
         let msg_h = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut raw_msg = PWSTR::null();
@@ -2662,36 +2929,43 @@ fn wire_events(
             let text = take_pwstr(raw_msg);
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                 if val["kind"].as_str() == Some("roletab_adblock_link_intent") {
-                    let href = val["href"].as_str().unwrap_or("");
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    let (base_id, _) = split_ctrl_key(&tid_msg);
-                    core_msg.adblock.record_link_intent(base_id, href, now_ms);
+                    if adblock_bucket_msg.borrow_mut().allow(Instant::now()) {
+                        let href = val["href"].as_str().unwrap_or("");
+                        let now_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let (base_id, _) = split_ctrl_key(&tid_msg);
+                        core_msg.adblock.record_link_intent(base_id, href, now_ms);
+                    }
                 } else if val["kind"].as_str() == Some("roletab_adblock_popup_blocked") {
-                    let blocked_url = val["url"].as_str().unwrap_or("");
-                    let (base_id, _) = split_ctrl_key(&tid_msg);
-                    let src_now = top_url_msg.borrow().clone();
-                    let page_host = roletab_core::adblock::extract_http_host(&src_now).unwrap_or_default();
-                    let cnt = core_msg
-                        .adblock
-                        .record_blocked_popup(base_id, blocked_url, &page_host);
-                    post_event(
-                        parent_hwnd,
-                        &tx_msg,
-                        AppEvent::AdblockStatsChanged {
-                            tab_id: base_id.to_string(),
-                            blocked_count: cnt,
-                        },
-                    );
+                    if adblock_bucket_msg.borrow_mut().allow(Instant::now()) {
+                        let blocked_url = val["url"].as_str().unwrap_or("");
+                        let (base_id, _) = split_ctrl_key(&tid_msg);
+                        let src_now = top_url_msg.borrow().clone();
+                        let page_host = roletab_core::adblock::extract_http_host(&src_now).unwrap_or_default();
+                        let cnt = core_msg
+                            .adblock
+                            .record_blocked_popup(base_id, blocked_url, &page_host);
+                        post_event(
+                            parent_hwnd,
+                            &tx_msg,
+                            AppEvent::AdblockStatsChanged {
+                                tab_id: base_id.to_string(),
+                                blocked_count: cnt,
+                            },
+                        );
+                    }
                 } else if val["kind"].as_str() == Some("roletab_login_capture") {
                     let origin = val["origin"].as_str().unwrap_or("").trim().to_string();
                     let username = val["username"].as_str().unwrap_or("").trim().to_string();
                     let password = val["password"].as_str().unwrap_or("").to_string();
-                    if (origin.starts_with("http://") || origin.starts_with("https://"))
-                        && !username.is_empty()
+                    if roletab_core::passwords::login_capture_matches_top_frame(
+                        &origin,
+                        &top_url_msg.borrow(),
+                    ) && !username.is_empty()
                         && !password.is_empty()
+                        && login_bucket_msg.borrow_mut().allow(Instant::now())
                     {
                         post_event(
                             parent_hwnd,
@@ -2705,20 +2979,29 @@ fn wire_events(
                         );
                     }
                 } else if val["kind"].as_str() == Some("roletab_scroll_sync") {
-                    if let Some(ratio) = val["ratio"].as_f64() {
-                        let (base_id, pane) = split_ctrl_key(&tid_msg);
-                        post_event(
-                            parent_hwnd,
-                            &tx_msg,
-                            AppEvent::ScrollSynced {
-                                tab_id: base_id.to_string(),
-                                pane,
-                                ratio,
-                            },
-                        );
+                    if dev_hooks_msg.get()
+                        && dual_view_msg.get()
+                        && sync_bucket_msg.borrow_mut().allow(Instant::now())
+                    {
+                        if let Some(ratio) = val["ratio"].as_f64() {
+                            let (base_id, pane) = split_ctrl_key(&tid_msg);
+                            post_event(
+                                parent_hwnd,
+                                &tx_msg,
+                                AppEvent::ScrollSynced {
+                                    tab_id: base_id.to_string(),
+                                    pane,
+                                    ratio,
+                                },
+                            );
+                        }
                     }
                 } else if val["kind"].as_str() == Some("roletab_input_sync") {
-                    if !val["payload"].is_null() {
+                    if dev_hooks_msg.get()
+                        && dual_view_msg.get()
+                        && sync_bucket_msg.borrow_mut().allow(Instant::now())
+                        && !val["payload"].is_null()
+                    {
                         let (base_id, pane) = split_ctrl_key(&tid_msg);
                         post_event(
                             parent_hwnd,
@@ -2731,6 +3014,9 @@ fn wire_events(
                         );
                     }
                 } else if val["kind"].as_str() == Some("roletab_click_sync")
+                    && dev_hooks_msg.get()
+                    && dual_view_msg.get()
+                    && sync_bucket_msg.borrow_mut().allow(Instant::now())
                     && !val["payload"].is_null()
                 {
                     let (base_id, pane) = split_ctrl_key(&tid_msg);
@@ -2755,7 +3041,8 @@ fn wire_events(
 
 #[cfg(test)]
 mod tests {
-    use super::map_accelerator_key;
+    use super::{map_accelerator_key, BridgeTokenBucket};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn maps_f11_and_core_browser_accelerators() {
@@ -2767,5 +3054,19 @@ mod tests {
         assert_eq!(map_accelerator_key(0x4D, true, true), Some("toggle_mobile_sim"));
         assert_eq!(map_accelerator_key(0x44, true, false), Some("toggle_bookmark_modal"));
         assert_eq!(map_accelerator_key(0x42, true, true), Some("toggle_bookmarks_drawer"));
+    }
+
+    #[test]
+    fn bridge_token_bucket_bursts_then_rate_limits_and_refills() {
+        let now = Instant::now();
+        let mut bucket = BridgeTokenBucket::new(2.0, 10.0);
+        bucket.last = now;
+        assert!(bucket.allow(now));
+        assert!(bucket.allow(now));
+        assert!(!bucket.allow(now), "burst exhausted");
+        // 200ms at 10 tokens/sec refills 2 tokens, capped at burst.
+        assert!(bucket.allow(now + Duration::from_millis(200)));
+        assert!(bucket.allow(now + Duration::from_millis(200)));
+        assert!(!bucket.allow(now + Duration::from_millis(200)));
     }
 }

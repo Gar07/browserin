@@ -86,10 +86,11 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecute
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
-    IsIconic, IsZoomed, KillTimer, LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    IsIconic, IsZoomed, KillTimer, LoadImageW, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
+    PostQuitMessage, RegisterClassExW, SendMessageW,
     SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
     EN_CHANGE, ES_AUTOHSCROLL, ES_CENTER, ES_PASSWORD, GWLP_USERDATA, GWL_STYLE, HICON, HTCAPTION,
-    HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO,
+    HTCLIENT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, MINMAXINFO,
     NCCALCSIZE_PARAMS, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON,
     SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
@@ -1500,8 +1501,12 @@ impl BrowserWindow {
     pub fn open_tab(&mut self, profile_key: String, is_ephemeral: bool, target_url: Option<&str>) {
         let tab_id = format!("tab-{}", uuid::Uuid::new_v4().simple());
         let (prof_id, display_name, color, data_dir, proxy_url, default_url) = if is_ephemeral {
+            // The ephemeral *controller* runs in WebView2 in-private mode, so
+            // session data (cookies, storage, cache) lives in memory and is
+            // never written to disk. `data_dir` remains only as the
+            // environment cache key / lifecycle handle; the folder is
+            // deliberately NOT pre-created here (audit item 7).
             let dir = self.core.ephemeral_dir.join(&tab_id);
-            let _ = std::fs::create_dir_all(&dir);
             (
                 format!("ephemeral-{tab_id}"),
                 "Ephemeral".to_string(),
@@ -2725,7 +2730,29 @@ impl BrowserWindow {
         }
     }
 
+    /// Publishes each tab's Dual-View state to its WebView2 controllers so
+    /// the bridge handler can reject sync messages unless Dual-View is
+    /// actually active for that tab (audit item 6).
+    fn refresh_sync_bridge_flags(&self) {
+        let flags: Vec<(String, bool)> = self
+            .tabs
+            .iter()
+            .map(|t| (t.entry.id.clone(), t.split.enabled))
+            .collect();
+        let ctrls = self.controllers.borrow();
+        for (tab_id, enabled) in &flags {
+            if let Some(c) = ctrls.get(tab_id) {
+                c.set_dual_view_active(*enabled);
+            }
+            let mkey = mobile_ctrl_key(tab_id);
+            if let Some(c) = ctrls.get(&mkey) {
+                c.set_dual_view_active(*enabled);
+            }
+        }
+    }
+
     fn layout_children(&mut self) {
+        self.refresh_sync_bridge_flags();
         let mut rc = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rc);
@@ -3051,6 +3078,16 @@ impl BrowserWindow {
         let password_load_error = monitor_dns_profile_id
             .as_deref()
             .and_then(|pid| self.core.passwords.vault_load_error(pid));
+        let site_permissions = monitor_dns_profile_id
+            .as_deref()
+            .map(|pid| {
+                self.core
+                    .site_permissions_for(pid)
+                    .lock()
+                    .unwrap()
+                    .entries()
+            })
+            .unwrap_or_default();
 
         let bm_filter_pid = match self.bookmark_filter {
             BookmarkScopeFilter::All => None,
@@ -3074,6 +3111,7 @@ impl BrowserWindow {
             passwords,
             password_never_count,
             password_load_error,
+            site_permissions,
             revealed_password_id: self.revealed_password_id.clone(),
             history: self.history_rows.clone(),
             history_query: self.history_filter.clone(),
@@ -3998,7 +4036,7 @@ impl BrowserWindow {
                     TextAlign::Center,
                 );
                 let role_meta = if active_is_eph {
-                    "Mode Ephemeral | Sesi sementara".to_string()
+                    "Mode Ephemeral | Sesi InPrivate (memori saja, tidak ditulis ke disk)".to_string()
                 } else {
                     format!("Profil aktif: {active_name} | Sesi terisolasi")
                 };
@@ -6428,6 +6466,34 @@ impl BrowserWindow {
                 self.sync_drawer(false);
                 self.repaint();
             }
+            DrawerAction::SitePermissionRevoke(origin, kind) => {
+                let pid = self
+                    .monitor_dns_profile_id
+                    .clone()
+                    .filter(|pid| !pid.trim().is_empty())
+                    .or_else(|| {
+                        self.active_tab().and_then(|t| {
+                            if t.entry.is_ephemeral {
+                                None
+                            } else {
+                                Some(t.entry.profile_id.clone())
+                            }
+                        })
+                    });
+                if let Some(pid) = pid {
+                    if let Err(e) = self
+                        .core
+                        .site_permissions_for(&pid)
+                        .lock()
+                        .unwrap()
+                        .revoke(&origin, &kind)
+                    {
+                        eprintln!("ERROR mencabut izin situs: {e}");
+                    }
+                }
+                self.sync_drawer(false);
+                self.repaint();
+            }
             DrawerAction::DevClearQuery => {
                 self.drawer_win.clear_edit();
                 self.dev_query.clear();
@@ -7621,6 +7687,27 @@ impl BrowserWindow {
                         save_dir: dir,
                         proxy_url: px,
                     });
+                }
+                AppEvent::ExternalSchemeRequested { tab_id: _, url } => {
+                    // Audit item 8: external schemes are never handed to the
+                    // OS automatically; ask first, then ShellExecute on Ya.
+                    let body = HSTRING::from(format!(
+                        "Aplikasi eksternal diminta membuka:\n\n{url}\n\nBuka dengan aplikasi bawaan Windows?"
+                    ));
+                    let res = unsafe {
+                        MessageBoxW(
+                            Some(self.hwnd),
+                            &body,
+                            w!("Browserin - Buka Aplikasi Eksternal"),
+                            MB_YESNO | MB_ICONQUESTION,
+                        )
+                    };
+                    if res == IDYES {
+                        let wurl = HSTRING::from(url);
+                        unsafe {
+                            let _ = ShellExecuteW(None, w!("open"), &wurl, None, None, SW_SHOWNORMAL);
+                        }
+                    }
                 }
                 AppEvent::TorrentUrlFetched {
                     profile_id,
