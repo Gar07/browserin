@@ -320,6 +320,7 @@ pub(crate) fn fill_tab_shape(f: &D2dFactorySet, rt: &ID2D1HwndRenderTarget, r: L
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_tab_shape(f: &D2dFactorySet, rt: &ID2D1HwndRenderTarget, r: LogicalRect, r_top: f32, r_bottom: f32, flare: f32, stroke: f32, color: D2D1_COLOR_F) {
     unsafe {
         if let (Ok(brush), Some(path)) = (rt.CreateSolidColorBrush(&color, None), tab_shape_path(f, r, r_top, r_bottom, flare)) {
