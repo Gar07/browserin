@@ -178,7 +178,7 @@ const DRAWER_WIDTH_DIP: f32 = 390.0;
 /// Perchance-hosted AI generators used by the built-in AI assistant.
 /// Loaded via the `null.perchance.org` redirector so each generator is
 /// the top-level frame (its DOM/JS API is then reachable from the shell
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum HitAction {
     TabSelect(usize),
     TabClose(usize),
@@ -226,6 +226,7 @@ enum HitAction {
     OpenCreateProfileModal,
 }
 
+#[derive(Clone)]
 struct LocalTab {
     entry: TabEntry,
     data_dir: String,
