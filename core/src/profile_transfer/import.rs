@@ -22,7 +22,7 @@ fn pick_unique_import_name(base_name: &str, existing: &[ProfileRecord]) -> Strin
     format!("Profile {}", Uuid::new_v4().simple())
 }
 
-fn validate_import_limits(entry_count: usize, total_uncompressed: u64) -> Result<(), String> {
+pub(super) fn validate_import_limits(entry_count: usize, total_uncompressed: u64) -> Result<(), String> {
     if entry_count > MAX_IMPORT_ENTRIES {
         return Err(format!(
             "Arsip berisi terlalu banyak berkas ({entry_count} > {MAX_IMPORT_ENTRIES})."
