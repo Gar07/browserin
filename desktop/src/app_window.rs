@@ -124,8 +124,8 @@ use crate::default_browser::{
 use crate::icons::{draw_icon, IconKind};
 use crate::d2d::{
     arrow_cursor, decode_png_bitmap, dip_to_px, draw_bitmap_rect, draw_line, draw_rounded,
-    draw_text, fill_rect, fill_rounded, measure_text_width, px_to_dip, set_pointer_cursor,
-    D2dFactorySet, LogicalRect, TextAlign,
+    draw_tab_shape, draw_text, fill_rect, fill_rounded, fill_tab_shape, measure_text_width,
+    px_to_dip, set_pointer_cursor, D2dFactorySet, LogicalRect, TextAlign,
 };
 use crate::dialog::{
     pick_folder, pick_open_html, pick_open_zip, pick_save_html, pick_save_zip,
