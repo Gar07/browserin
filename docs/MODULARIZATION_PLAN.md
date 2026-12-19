@@ -303,7 +303,7 @@ milik induk. Pecahannya:
 | 3 | Core besar: ffi, torrent, downloads | Selesai @ `4f7342a` + fix `45ee967`, `3950e0a`, `28f9539`, `005d98e`, `8b98143`, `217d237` (CI hijau run 50480119480) |
 | 4 | Desktop utilitas: popup, drawer_win | Selesai @ `c1f89b7` + fix `7c833c8` (CI hijau run 50480572822) |
 | 5 | `webview_host` | Selesai @ `cb1e88e` + fix `c7d9a98`, `7af16e5` (CI hijau run 50481860532) |
-| 6 | `dialog` | Belum |
+| 6 | `dialog` | Selesai @ `4e7ac3b` + fix `36cb2d2`, `bd0a11e`, `3fd9b92`, `424653f`, `3a3d89f` (CI hijau run 50483899549) |
 | 7 | `drawer` (potong per tab) | Belum |
 | 8 | `app_window` + events/paint/modal_dispatch | Belum |
 | 9 | Pengetatan visibilitas + audit akhir | Belum |
