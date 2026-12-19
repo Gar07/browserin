@@ -49,58 +49,6 @@ pub(super) fn paint_monitor_settings_a(
     let search_val = data.prefs.search_engine.label();
     let session_val = if data.prefs.session_restore_enabled { "Aktif" } else { "Mati" };
 
-    let dl_loc_val = if data.has_custom_downloads_dir {
-        compact_folder_label(&data.downloads_dir_display)
-    } else {
-        "Bawaan OS".to_string()
-    };
-    let grp_val = if data.prefs.group_downloads_by_profile { "Aktif" } else { "Mati" };
-    let seg_val = if data.prefs.segmented_downloads_enabled { "Aktif" } else { "Mati" };
-    let th_val = format!("{} Thread", data.prefs.download_threads.clamp(1, 8));
-    let media_open_val = if data.prefs.open_downloaded_media_in_tab {
-        "Tab Browserin"
-    } else {
-        "Aplikasi OS"
-    };
-    let tor_en_val = if data.prefs.torrent.enabled { "Aktif" } else { "Mati" };
-    let tor_stop_val = if data.prefs.torrent.auto_stop_seed { "Ya" } else { "Tidak" };
-    let has_socks = data
-        .prefs
-        .torrent
-        .socks5_proxy
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let tor_dht_val = if has_socks {
-        "Mati (SOCKS5)"
-    } else if data.prefs.torrent.enable_dht {
-        "Aktif"
-    } else {
-        "Mati"
-    };
-    let tor_px_val = if has_socks { "SOCKS5" } else { "Direct" };
-    let fmt_limit = |kbps: u32| -> String {
-        if kbps == 0 {
-            "Bebas".to_string()
-        } else if kbps >= 1024 && kbps.is_multiple_of(1024) {
-            format!("{} MB/s", kbps / 1024)
-        } else {
-            format!("{kbps} KB/s")
-        }
-    };
-    let (cur_vol, cur_eff_muted) = data.prefs.effective_audio_state();
-    let sound_status_val = if data.prefs.sound_muted { "Dibisukan" } else { "Aktif" };
-    let sound_vol_val = if cur_eff_muted && cur_vol == 0 {
-        "0% (Bisu)".to_string()
-    } else {
-        format!("{cur_vol}%")
-    };
-    let lock_status_val = if data.lock_enabled { "Aktif" } else { "Nonaktif" };
-    let auto_lock_val = if data.prefs.auto_lock_minutes == 0 {
-        "Mati".to_string()
-    } else {
-        format!("{} menit", data.prefs.auto_lock_minutes)
-    };
-
     // 0. Mode Aplikasi
     let h0 = draw_setting_group_card(
         rt,

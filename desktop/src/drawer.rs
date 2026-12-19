@@ -331,4 +331,9 @@ pub use paint::paint_drawer;
 pub use widgets2::has_pinned_subbar;
 
 #[cfg(test)]
-use filter::{filter_downloads, push_clipped_hit};
+use filter::{
+    filter_downloads, filter_profiles, filter_unified_downloads, push_clipped_hit,
+    push_clipped_tooltip,
+};
+use widgets::compute_download_item_action_rects;
+use widgets2::compact_folder_label;
