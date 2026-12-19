@@ -57,6 +57,7 @@ impl BrowserWindow {
         }
 
         let pal = self.palette;
+        let factories = self.factories.clone();
         let density = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
         let (tab_h, bar_h) = shell_metrics(density);
         let hover = self.hover_pt;
@@ -66,18 +67,18 @@ impl BrowserWindow {
 
         // Background frame
         fill_rect(&rt, LogicalRect::new(0.0, 0.0, w_dip, h_dip), pal.frame_bg);
-        if self.paint_lock_screen(&rt, &self.factories, pal, w_dip, h_dip, tab_h, hover, &mut hits, &mut tooltips, &mut tab_rects) {
+        if self.paint_lock_screen(&rt, &factories, pal, w_dip, h_dip, tab_h, hover, &mut hits, &mut tooltips, &mut tab_rects) {
             return;
         }
 
         let in_fullscreen = self.is_fullscreen();
         if !in_fullscreen {
-            self.paint_tab_strip(&rt, &self.factories, pal, w_dip, tab_h, hover, &mut hits, &mut tooltips, &mut tab_rects);
-            self.paint_nav_bar(&rt, &self.factories, pal, w_dip, tab_h, bar_h, hover, &mut hits, &mut tooltips);
-            self.paint_find_bar(&rt, &self.factories, pal, w_dip, tab_h, bar_h, &mut hits);
+            self.paint_tab_strip(&rt, &factories, pal, w_dip, tab_h, hover, &mut hits, &mut tooltips, &mut tab_rects);
+            self.paint_nav_bar(&rt, &factories, pal, w_dip, tab_h, bar_h, hover, &mut hits, &mut tooltips);
+            self.paint_find_bar(&rt, &factories, pal, w_dip, tab_h, bar_h, &mut hits);
         }
 
-        self.paint_viewport_overlays(&rt, &self.factories, pal, hover, &mut hits, &mut tooltips);
+        self.paint_viewport_overlays(&rt, &factories, pal, hover, &mut hits, &mut tooltips);
 
         self.hits = hits;
         self.tooltips = tooltips;

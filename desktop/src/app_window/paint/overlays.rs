@@ -7,7 +7,7 @@ use super::*;
 
 impl BrowserWindow {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn paint_viewport_overlays(&mut self, rt: &ID2D1HwndRenderTarget, f: &D2dFactorySet, pal: ThemePalette, hover: Option<(f32, f32)>, hits: &mut Vec<HitZone>, tooltips: &mut Vec<TooltipZone>) {
+    pub(super) fn paint_viewport_overlays(&mut self, rt: &ID2D1HwndRenderTarget, f: &D2dFactorySet, pal: ThemePalette, hover: Option<(f32, f32)>, mut hits: &mut Vec<HitZone>, mut tooltips: &mut Vec<TooltipZone>) {
         // ---- Viewport overlays (Mobile Sim stage, split bar, sleeping, crashed, or clean Start Screen when blank) ----
         if let Some(t) = self.active_tab() {
             let mut vp = self.viewport_rect_dip;
