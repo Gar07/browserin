@@ -23,7 +23,6 @@ pub(super) fn paint_body_devtools(
     mut bottom_max_scroll: f32,
 ) -> (f32, Option<f32>, f32, Option<f32>) {
     let unscroll_h: f32;
-    let out_split_y: Option<f32>;
     let mut active_config_tools: Vec<DevToolId> = Vec::new();
     if data.dev_dual_view_active {
         active_config_tools.push(DevToolId::DualView);
@@ -35,7 +34,7 @@ pub(super) fn paint_body_devtools(
         body_bottom,
         !active_config_tools.is_empty(),
     );
-    out_split_y = geom.split_y;
+    let out_split_y = geom.split_y;
 
     let tools = filter_dev_tools(&data.dev_query);
     let top_clip = geom.top_clip;
