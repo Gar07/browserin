@@ -7688,7 +7688,7 @@ impl BrowserWindow {
                         proxy_url: px,
                     });
                 }
-                AppEvent::ExternalSchemeRequested { tab_id: _, url } => {
+                AppEvent::ExternalSchemeRequested { url } => {
                     // Audit item 8: external schemes are never handed to the
                     // OS automatically; ask first, then ShellExecute on Ya.
                     let body = HSTRING::from(format!(

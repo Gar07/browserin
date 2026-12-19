@@ -320,7 +320,6 @@ pub enum AppEvent {
         uri: String,
     },
     ExternalSchemeRequested {
-        tab_id: String,
         url: String,
     },
     TorrentUrlFetched {
@@ -1596,17 +1595,15 @@ fn create_controller_with_env(
         Ok(())
     }));
 
-    unsafe {
-        if let Err(e) = create_controller_with_options(&env, parent_hwnd, &handler, is_ephemeral) {
-            post_event(
-                parent_hwnd,
-                &tx,
-                AppEvent::WebViewInitFailed {
-                    tab_id: tab_err_id,
-                    error: e.to_string(),
-                },
-            );
-        }
+    if let Err(e) = create_controller_with_options(&env, parent_hwnd, &handler, is_ephemeral) {
+        post_event(
+            parent_hwnd,
+            &tx,
+            AppEvent::WebViewInitFailed {
+                tab_id: tab_err_id,
+                error: e.to_string(),
+            },
+        );
     }
 }
 
@@ -1905,10 +1902,7 @@ fn wire_events(
                         post_event(
                             parent_hwnd,
                             &tx_start,
-                            AppEvent::ExternalSchemeRequested {
-                                tab_id: tid_start.clone(),
-                                url: uri,
-                            },
+                            AppEvent::ExternalSchemeRequested { url: uri },
                         );
                         return Ok(());
                     }
@@ -2702,10 +2696,7 @@ fn wire_events(
                 post_event(
                     parent_hwnd,
                     &tx_nw,
-                    AppEvent::ExternalSchemeRequested {
-                        tab_id: tid_nw.clone(),
-                        url: uri,
-                    },
+                    AppEvent::ExternalSchemeRequested { url: uri },
                 );
                 return Ok(());
             }
