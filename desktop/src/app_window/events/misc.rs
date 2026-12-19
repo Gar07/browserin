@@ -132,7 +132,7 @@ impl BrowserWindow {
             }
             AppEvent::ScrollSynced { tab_id, pane, ratio } => {
                 if !self.is_dev_mode() {
-                    continue;
+                    return;
                 }
                 let sync_enabled = self
                     .tabs
@@ -155,7 +155,7 @@ impl BrowserWindow {
                 payload_json,
             } => {
                 if !self.is_dev_mode() {
-                    continue;
+                    return;
                 }
                 let sync_enabled = self
                     .tabs
@@ -178,7 +178,7 @@ impl BrowserWindow {
                 payload_json,
             } => {
                 if !self.is_dev_mode() {
-                    continue;
+                    return;
                 }
                 let sync_enabled = self
                     .tabs

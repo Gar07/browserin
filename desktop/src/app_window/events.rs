@@ -26,14 +26,18 @@ impl BrowserWindow {
                 | AppEvent::ProcessFailed { .. }
                 | AppEvent::EnvProcessExited { .. }
                 | AppEvent::DiskCacheCleared { .. }
+                | AppEvent::AiPageText { .. }
                 => self.ev_nav(ev),
                 AppEvent::AiTextState { .. }
                 | AppEvent::AiImageState { .. }
                 | AppEvent::AiImageDone { .. }
+                | AppEvent::PasswordCaptured { .. }
                 => self.ev_ai(ev),
                 AppEvent::NewTabRequested { .. }
                 | AppEvent::OpenLinkInProfile { .. }
                 | AppEvent::ExternalLaunchTarget(_)
+                | AppEvent::DownloadStarted { .. }
+                | AppEvent::DownloadProbeFinished { .. }
                 => self.ev_tabs(ev),
                 AppEvent::DownloadProgress { .. }
                 | AppEvent::DownloadFinished { .. }
@@ -53,6 +57,7 @@ impl BrowserWindow {
                 | AppEvent::DrawerDevToolsQuery(_)
                 | AppEvent::AdblockStatsChanged { .. }
                 | AppEvent::AdblockQuickAction(_)
+                | AppEvent::ManualDownloadReady { .. }
                 => self.ev_drawer(ev),
                 AppEvent::TorrentMagnetRequested { .. }
                 | AppEvent::ExternalSchemeRequested { .. }
@@ -62,6 +67,9 @@ impl BrowserWindow {
                 | AppEvent::UpdateError(_)
                 | AppEvent::ScrollSynced { .. }
                 | AppEvent::FullScreenChanged { .. }
+                | AppEvent::TorrentUrlFetched { .. }
+                | AppEvent::InputSynced { .. }
+                | AppEvent::ClickSynced { .. }
                 => self.ev_misc(ev),
             }
         }
