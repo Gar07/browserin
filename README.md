@@ -182,4 +182,4 @@ Browserin dilisensikan di bawah **Apache License, Version 2.0** — lihat [LICEN
 
 ## Komunitas
 
-[Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date) | [Panduan kontribusi](CONTRIBUTING.md) | [Kebijakan keamanan](SECURITY.md)
+[Rencana audit & perbaikan](docs/PLAN_AUDIT.md) | [Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date) | [Panduan kontribusi](CONTRIBUTING.md) | [Kebijakan keamanan](SECURITY.md)

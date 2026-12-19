@@ -1,0 +1,247 @@
+# Rencana Perbaikan Audit — Branch `main` (v1.0.9)
+
+> Dokumen ini adalah daftar kerja hasil audit branch `main`. Kerjakan **satu per satu**
+> sesuai fase di bawah. Tandai item dengan `[x]` **hanya setelah** perbaikannya masuk
+> ke `main` dan terverifikasi, lalu isi barisnya di [Log progres](#log-progres).
+> Jangan menghapus item yang sudah selesai — coret/statusnya tetap jadi catatan sejarah.
+
+| | |
+|---|---|
+| Branch sasaran | `main` saja (branch lain tidak dibahas di dokumen ini) |
+| Baseline audit | v1.0.9 (`c27ebe9`) + commit lisensi/dokumen (`ead5e3d`) |
+| Tanggal audit | 19 Desember 2026 |
+| Cakupan kode | 33 file Rust, 39.232 baris (core 14.643, desktop 24.589), 113 test (82 core, 31 desktop), Windows x64 |
+| Cara pakai | Selesaikan berurutan Fase 1 → 2 → 3 → 4 → 5. Setiap item punya sub-langkah dan *kriteria selesai*. |
+
+## Ringkasan prioritas
+
+| Prioritas | Item | Tema | Estimasi kasar |
+|---|---|---|---|
+| P0 | 1 | Integritas updater & rilis | S–M |
+| P0 | 2 | Loader fail-open (vault/lock/profil) | M |
+| P0 | 3 | App Lock bisa di-reset via restart + sandi lemah | M |
+| P0 | 4 | Penulisan state tidak atomik & tanpa fsync | S–M |
+| P0 | 5 | Ekspor profil plaintext + import mewarisi proxy/DNS | M |
+| P1 | 6 | Bridge `postMessage` percaya payload halaman | S |
+| P1 | 7 | Tab Ephemeral hidup di disk plaintext | M |
+| P1 | 8 | Tidak ada kebijakan skema navigasi | S |
+| P1 | 9 | Izin situs (kamera/mik/geolokasi) tidak ada UI-nya | M |
+| P1 | 10 | Clipboard sandi tanpa perlindungan, hapus tanpa konfirmasi | S |
+| P1 | 11 | Integritas unduhan segmented & kebocoran proxy torrent | M |
+| P1 | 12 | Rantai rilis/CI lemah | M |
+| P1 | 13 | Metadata lisensi Cargo + third-party notices | S |
+| P2 | 14 | Aksesibilitas UI (UIA, high contrast) | L |
+| P2 | 15 | Session restore & buka-kembali tab tertutup | M |
+| P2 | 16 | Mesin pencari terkunci Google + kejujuran klaim privasi | S |
+| P2 | 17 | Daftar filter adblock kecil & statis | M |
+| P2 | 18 | Monolit `app_window` + panic surface (`unwrap`/lock poison) | L |
+| P2 | 19 | UX kecil: error ditelan, input terpotong, profil Default diam-diam | S |
+
+Estimasi kasar untuk satu pengembang yang sudah familier dengan kode ini, belum termasuk review.
+
+---
+
+## Fase 1 — Integritas updater & rilis (P0/P1)
+
+### [ ] 1. Updater wajib terverifikasi sebelum menjalankan file unduhan
+
+- **Bukti:** `desktop/src/updater_win.rs:51-69` (unduh → `UpdateReadyToInstall`), `:75-90` (`ShellExecuteW "open"`), `:123-221` (stream tanpa cek status HTTP dan tanpa cek kelengkapan); `core/src/updater.rs:152-157` (asset fallback ke asset pertama); nama file temp dari `asset_name` tanpa sanitasi (`updater_win.rs:51-53`).
+- **Risiko:** Akun/GitHub release yang terkompromi atau respons HTTP error yang diperlakukan sebagai file sukses → eksekusi kode arbitrer saat user klik "Pasang Update".
+- **Perbaikan:**
+  - [ ] Workflow rilis membuat `SHA256SUMS.txt`; updater menghitung SHA-256 file terunduh dan menolak launch bila tidak cocok.
+  - [ ] Hanya terima HTTP 200 dan pastikan byte terunduh == Content-Length sebelum menyatakan selesai.
+  - [ ] Pakai hanya `file_name()` dari nama asset; unduh ke nama sementara acak di folder temp.
+  - [ ] Hapus fallback "asset pertama" — bila tidak ada asset platform yang cocok, laporkan error.
+  - [ ] (Jangka menengah) Authenticode signing untuk `.exe`/setup dan verifikasi publisher sebelum launch.
+- **Kriteria selesai:** Unduhan dengan hash salah / HTTP 404 / terpotong ditolak dan tidak ada proses yang diluncurkan; test unit untuk pemilihan asset tanpa fallback.
+
+### [ ] 12. Perkuat rantai rilis & CI main
+
+- **Bukti:** `.github/workflows/release-windows.yml:16-49` — tidak ada CI untuk push/PR (hanya rilis dari tag), actions memakai tag mutable (`@v4`), `cargo test` tanpa `--locked`, tanpa clippy/fmt/audit, versi dibaca regex dari satu `Cargo.toml` padahal versi tersebar di 4 tempat (`core/Cargo.toml`, `desktop/Cargo.toml`, `desktop/app.manifest`, `packaging/windows/browserin.iss`), artifact hanya 3 file tanpa checksum, dan zip/setup hasil rilis **tidak menyertakan `LICENSE`/`NOTICE`** (diwajibkan Apache-2.0 §4a saat redistribusi binary).
+- **Perbaikan:**
+  - [ ] Tambah workflow CI untuk `push`/`pull_request` ke `main`: `cargo test --locked`, `clippy --all-targets -- -D warnings`, `cargo audit`.
+  - [ ] Pin actions ke SHA commit (bukan tag `@v4`).
+  - [ ] Workflow rilis: `--locked` di semua cargo, verifikasi `--version` binary == tag sebelum packaging, buat `SHA256SUMS.txt`.
+  - [ ] Sertakan `LICENSE`, `NOTICE` (dan `THIRD_PARTY_NOTICES.md` bila sudah ada — lihat item 13) di zip portable dan installer (`LicenseFile` di `.iss`).
+  - [ ] Installer: bahasa Indonesia (`Indonesian.isl`) dan deteksi/bootstrapper WebView2 Runtime (saat ini user offline hanya dapat MessageBox teks, `webview_host.rs:418-421`).
+- **Kriteria selesai:** Push ke `main` menjalankan CI hijau; artifact rilis berisi LICENSE/NOTICE/SHA256SUMS; versi tag yang salah ditolak workflow.
+- **Catatan urutan:** Lisensi di artifact dan SHA256SUMS sebaiknya selesai bersama item 1.
+
+## Fase 2 — Persistensi fail-closed & atomik (prasyarat: item 4)
+
+### [ ] 4. Satu helper `write_atomic` untuk semua state (tmp + rename + fsync)
+
+- **Bukti:** Penulisan langsung `fs::write`: `core/src/profile.rs:355-361` (`profiles.json`), `core/src/state.rs:666-672` (`preferences.json`), `core/src/workspace.rs:49-54`, `core/src/torrent.rs:399-411`. Rename yang gagal diabaikan: `core/src/downloads.rs:696-697`. Tidak ada `sync_all` di jalur penyimpanan.
+- **Perbaikan:**
+  - [ ] Buat satu fungsi bersama (mis. di `core`): tulis file `.tmp` unik → `sync_all` → rename → fsync direktori induk.
+  - [ ] Migrasikan semua penulis di atas; kegagalan rename diteruskan sebagai `Err`, bukan `let _ =`.
+  - [ ] Jalur `persist_*` yang sekarang mengembalikan `()` diubah menjadi `Result` dan errornya muncul ke UI/log.
+- **Kriteria selesai:** Tidak ada lagi `fs::write` langsung ke file state; mematikan proses di tengah tulis tidak menghasilkan file terpotong (uji dengan simulasi/fault-injection sederhana).
+
+### [ ] 2. Loader gagal = berhenti & karantina, bukan diam-diam kosong
+
+- **Bukti:** `core/src/passwords.rs:261-286` — dekripsi/parse vault gagal → vault kosong, tulis berikutnya menimpa semua sandi tersimpan; `core/src/security.rs:104-114` — `lock.json` korup → App Lock nonaktif; `core/src/profile.rs:347-352` — `profiles.json` korup → kosong lalu tertimpa; `core/src/state.rs:658-663` — preferensi korup → default.
+- **Perbaikan:**
+  - [ ] Ubah loader kritis (vault, lock, profiles) menjadi `Result<_, LoadError>`; bedakan "tidak ada file" (boleh buat baru) dari "file ada tapi korup/gagal dekripsi" (wajib error).
+  - [ ] File korup diganti namanya menjadi `<nama>.corrupt-<timestamp>` dan tidak pernah ditimpa otomatis; UI menampilkan pesan yang jelas + opsi reset manual.
+  - [ ] Simpan backup last-good (`.bak`) setiap penulisan sukses untuk ketiga file kritis.
+  - [ ] `load_vault`: kegagalan dekripsi tidak boleh menghasilkan vault kosong yang bisa disimpan.
+- **Kriteria selesai:** Mengkorup `vault`/`lock.json`/`profiles.json` secara manual tidak menghilangkan data dan tidak menonaktifkan lock; ada test untuk ketiga skenario itu.
+
+### [ ] 3. App Lock tahan restart & sandi tidak terlalu lemah
+
+- **Bukti:** `core/src/security.rs:13` (minimum 4 karakter), `:47-50` (Argon2 16 MiB, t=2, p=1), `:34-45, 198-228` (`failed_attempts`/`lockout_until` hanya di memori — restart mereset).
+- **Perbaikan:**
+  - [ ] Persistensikan `failed_attempts` + `lockout_until` (atomik, item 4) dan pulihkan saat startup; kegagalan tulis dihitung sebagai gagal (fail-closed).
+  - [ ] Minimum panjang 10 karakter (kode lama terverifikasi tetap bisa dibuka, hanya setup/ganti-sandi baru yang mengikuti aturan baru), plus indikator kekuatan sederhana.
+  - [ ] Naik ke parameter Argon2id level OWASP (mis. 64 MiB, t=3, p=4 atau setara yang tetap < ±1 detik di mesin target; ukur dulu).
+  - [ ] Jangan pegang mutex lock selama hashing Argon2 (verifikasi di luar lock, kunci hanya untuk update state) agar UI tidak macet.
+- **Kriteria selesai:** 5× gagal → restart aplikasi → lockout tetap berlaku sampai waktunya habis; password 4 karakter ditolak saat setup baru; waktu unlock terukur wajar.
+
+## Fase 3 — Bridge web, navigasi & izin (P1)
+
+### [ ] 6. Validasi pesan `postMessage` dari halaman web
+
+- **Bukti:** `desktop/src/webview_host.rs:2651-2745` — `roletab_login_capture` menerima `origin` dari payload tanpa dicocokkan ke URL top-frame (padahal `top_url_msg` tersedia dan dipakai untuk adblock); pesan `scroll/input/click_sync` diterima dari frame mana pun.
+- **Perbaikan:**
+  - [ ] Untuk `login_capture`: wajib `normalize_password_origin(payload.origin) == normalize_password_origin(current_top_url)`, selain itu abaikan.
+  - [ ] Pesan sync hanya diproses bila dev-hooks terpasang **dan** Dual-View aktif untuk tab itu; beri rate-limit per tab.
+  - [ ] Dokumentasikan model ancaman bridge ini di `docs`/komentar modul (pesan dari halaman = input tak tepercaya).
+- **Kriteria selesai:** Halaman A yang memposting origin B tidak memicu prompt simpan; sync palsu dari frame iklan diabaikan.
+
+### [ ] 8. Kebijakan skema navigasi & jendela baru
+
+- **Bukti:** `webview_host.rs:1754-1793` (hanya magnet yang dibatalkan), `:2527-2535` (URI jendela baru apa pun menjadi tab baru).
+- **Perbaikan:**
+  - [ ] Allowlist navigasi top-frame: `http`, `https`, `about`, `blob`; `file://` hanya bila inisiatif user (omnibox, menu Open File, media lokal).
+  - [ ] Skema eksternal lain (`mailto:`, `tel:`, handler kustom) melalui prompt konfirmasi/hand-off sistem, tidak langsung dibuka.
+  - [ ] Terapkan pemeriksaan yang sama di jalur popup OAuth (popup headless tetap immersive per profil seperti sekarang).
+- **Kriteria selesai:** Navigasi dari halaman web ke `file://`/`data:`/skema kustom ditolak; skenario file-attachment user tetap berfungsi.
+
+### [ ] 9. Izin per-situs (kamera, mik, geolokasi, notifikasi)
+
+- **Bukti:** `webview_host.rs:2119-2133` — satu-satunya handler meng-allow geolocation saat spoof GPS aktif; semua izin lain jatuh ke deny default tanpa UI.
+- **Perbaikan:**
+  - [ ] Prompt per-request per origin yang disimpan per-profil (Allow sekali / selalu / blokir), dengan daftar manajemen di pengaturan.
+  - [ ] Allow geolocation dari Mobile Sim spoof tidak dipersistensikan sebagai izin asli origin.
+- **Kriteria selesai:** Situs yang meminta kamera/mikrofon mendapat prompt; penolakan/persetujuan diingat per origin per profil.
+
+### [ ] 7. Tab Ephemeral tidak menyimpan sesi di disk plaintext
+
+- **Bukti:** `desktop/src/app_window.rs:1502-1504` (folder disk per tab), `:2378-2382` (dihapus saat tutup normal), `core/src/state.rs:632-641` (sisa crash dibersihkan saat startup berikutnya).
+- **Perbaikan:**
+  - [ ] Evaluasi & migrasikan environment ephemeral ke mode in-private WebView2 (`SetIsInPrivateModeEnabled`) sehingga data tidak menyentuh disk.
+  - [ ] Bila tidak memungkinkan, dokumentasikan batasan ini secara jujur di UI tab Ephemeral ("dibersihkan saat ditutup; bila aplikasi crash, data dibersihkan pada peluncuran berikutnya").
+- **Kriteria selesai:** Tidak ada direktori sesi ephemeral yang tertinggal di disk setelah tab ditutup **atau** setelah proses dimatikan paksa (uji kill −9).
+
+## Fase 4 — Data sensitif saat berpindah (P0/P1)
+
+### [ ] 5. Ekspor profil terenkripsi; import tidak mewarisi pengaturan berbahaya
+
+- **Bukti:** `core/src/profile_transfer.rs:43-106` — seluruh direktori profil (termasuk cookies/LocalStorage) masuk zip plaintext, dibaca utuh ke memori (`read_to_end`); `desktop/src/app_window.rs:8450-8455` — error ekspor ditelan (`let _`), snapshot diambil dari direktori yang sedang dipakai WebView2. Import menyalin `proxy_address`/`dns_template` dari manifest (`profile_transfer.rs:159-231`) tanpa konfirmasi.
+- **Perbaikan:**
+  - [ ] Format ekspor terenkripsi passphrase (Argon2id + ChaCha20-Poly1305, atau setara) dengan dialog peringatan isi zip.
+  - [ ] Streaming per file saat menulis zip; kegagalan di tengah membersihkan zip parsial dan mengembalikan error ke UI.
+  - [ ] Pertimbangkan exclude cache (`Cache`, `Code Cache`, `GPUCache`) dari ekspor secara default.
+  - [ ] Saat import: reset proxy/DNS ke Direct/System, atau tampilkan ringkasan manifest + minta konfirmasi eksplisit sebelum menerapkan proxy/DNS.
+  - [ ] Batasi ukuran/entry zip saat import (anti zip-bomb): batas total terdekompresi dan jumlah entry.
+- **Kriteria selesai:** Ekspor tidak bisa dibuka tanpa passphrase; import zip jahat tidak mengubah rute jaringan profil; path traversal tetap tertolak (test lama tetap lulus).
+
+### [ ] 10. Clipboard sandi & aksi destruktif yang aman
+
+- **Bukti:** `desktop/src/app_window.rs:6323-6342, 9879-9899` — salin sandi sebagai teks biasa tanpa format exclusion dan tanpa auto-clear; `drawer.rs:3596-3614` — reveal plaintext tanpa batas waktu dan tombol hapus langsung menghapus.
+- **Perbaikan:**
+  - [ ] Clipboard: daftarkan format `ExcludeClipboardContentsFromMonitorProcessing` + `CanIncludeInClipboardHistory=0`; auto-clear setelah ±20 detik bila isinya tidak berubah.
+  - [ ] Reveal password otomatis tersembunyi lagi setelah timeout dan saat drawer/lock berubah.
+  - [ ] Hapus kredensial butuh modal konfirmasi (atau undo beberapa detik).
+- **Kriteria selesai:** Sandi hasil salin tidak muncul di clipboard history Windows; hapus salah klik bisa dibatalkan/dikonfirmasi.
+
+### [ ] 11. Integritas unduhan segmented & anti-bocor proxy torrent
+
+- **Bukti:** `core/src/downloads.rs:372-379` (hanya total Content-Range yang divalidasi), `:1451-1503` (status 206 dicek — bagus), `:460-468` (redirect 10×); cookie per-profil diteruskan manual (`webview_host.rs:2313-2331`). `core/src/torrent.rs:901-926` — saat SOCKS5 aktif DHT dinonaktifkan (bagus) tetapi `peer_opts` dibiarkan default.
+- **Perbaikan:**
+  - [ ] Verifikasi start–end pada Content-Range dan konsistensi ETag/Last-Modified antara probe dan tiap segmen; kegagalan = restart unduhan single-stream.
+  - [ ] Cookie hanya dikirim ke origin unduh; redirect https→http ditolak/diperingatkan.
+  - [ ] Saat SOCKS5 aktif: nonaktifkan uTP/UDP peer discovery secara eksplisit; verifikasi kebocoran dengan packet capture/USB test jaringan.
+  - [ ] Pertimbangkan menyembunyikan versi dari `client_name_and_version` yang disiarkan ke peer (`torrent.rs:931`).
+- **Kriteria selesai:** Server yang mengganti konten di tengah unduhan terdeteksi; tidak ada paket UDP peer keluar saat proxy aktif (bukti capture).
+
+### [ ] 13. Metadata lisensi Cargo + third-party notices di `main`
+
+- **Bukti:** `LICENSE`/`NOTICE` sudah ada, tetapi `core/Cargo.toml` dan `desktop/Cargo.toml` tidak memiliki field `license`, dan tidak ada `THIRD_PARTY_NOTICES.md` di tree ini (pembanding: WebView2 Runtime, Inno Setup, ±410 crate termasuk `adblock` MPL-2.0).
+- **Perbaikan:**
+  - [ ] Tambahkan `license = "Apache-2.0"` ke kedua `Cargo.toml`.
+  - [ ] Tambah `THIRD_PARTY_NOTICES.md`: inventaris komponen + lisensinya, termasuk catatan lisensi `Cargo.lock` bisa diaudit via `cargo metadata`.
+  - [ ] Pastikan file ini ikut terdistribusi di artifact rilis (item 12).
+- **Kriteria selesai:** `cargo metadata` melaporkan lisensi proyek; notices ada di zip & setup.
+
+## Fase 5 — Produk & maintainability (P2)
+
+### [ ] 14. Aksesibilitas: UIA, nama kontrol, high contrast
+
+- **Bukti:** UI digambar Direct2D kustom; tidak ditemukan `UIAutomation`/`IAccessible` di seluruh tree; tema hanya dark/light/system (`desktop/src/theme.rs:72-106`).
+- **Perbaikan:**
+  - [ ] Nama/pattern aksesibel untuk kontrol utama: tab strip, address bar, tombol toolbar, dialog, drawer.
+  - [ ] Palet high-contrast/forced-colors dan indikator fokus keyboard yang terlihat.
+  - [ ] Audit navigasi keyboard penuh (semua aksi mouse bisa dicapai keyboard).
+- **Kriteria selesai:** Alur inti (buka tab, ketik URL, pakai dialog) bisa diselesaikan penuh dengan keyboard + terbaca screen reader (uji manual NVDA).
+
+### [ ] 15. Session restore opt-in & buka-kembali tab tertutup
+
+- **Bukti:** Startup hanya membuka profil default di `about:blank` (`desktop/src/main.rs:201-225`); tidak ada `session.json` dan tidak ada reopen closed tab.
+- **Perbaikan:**
+  - [ ] Simpan sesi (tab reguler saja; ephemeral dikecualikan demi janji privasinya) secara atomik saat perubahan berarti.
+  - [ ] Prompt restore setelah crash; menu "buka kembali tab tertutup" (`Ctrl+Shift+T`).
+  - [ ] Opt-in, default mati, dengan penjelasan privasi di pengaturan.
+- **Kriteria selesai:** Aplikasi dimatikan paksa lalu dibuka → tawaran restore mengembalikan tab & posisi scroll seperlunya; tab ephemeral tidak pernah muncul di sesi.
+
+### [ ] 16. Pilihan mesin pencari + kejujuran klaim privasi README
+
+- **Bukti:** `core/src/omnibox.rs:112` — query non-URL selalu ke Google; README mengklaim "100% lokal tanpa telemetri" padahal cek update (`api.github.com`), pencarian, dan torrent/DHT memang berkomunikasi keluar.
+- **Perbaikan:**
+  - [ ] Pengaturan mesin pencari: Google / Bing / DuckDuckGo / tanpa pencarian, default jelas.
+  - [ ] Perbarui seksi Privasi README: daftar komunikasi keluar yang hanya terjadi atas aksi user vs yang inheren (torrent seeding).
+- **Kriteria selesai:** User bisa mematikan pencarian keluar sepenuhnya; teks README sesuai perilaku aktual.
+
+### [ ] 17. Daftar filter adblock: cakupan & kesegaran
+
+- **Bukti:** `core/assets/adblock_filters.txt` hanya 269 baris / ±6 KB, statis, tanpa mekanisme update.
+- **Perbaikan:**
+  - [ ] Pilih strategi: (a) snapshot EasyList/EasyPrivacy ter-pin yang lebih besar + `THIRD_PARTY_NOTICES` yang benar, atau (b) update manual dari sumber tepercaya dengan verifikasi hash yang ditampilkan ke user.
+  - [ ] Labeli level proteksi secara jujur di UI sesuai cakupan daftarnya.
+- **Kriteria selesai:** Daftar terpasang terverifikasi asal+hash-nya; tidak ada klaim berlebihan di UI.
+
+### [ ] 18. Pecah monolit `app_window` & kurangi panic surface
+
+- **Bukti:** `desktop/src/app_window.rs` 10.110 baris, `drawer.rs` 4.495, `dialog.rs` 3.288; 212 `.unwrap()` di kode produksi (194 `.lock().unwrap()`), termasuk fallback dalam `open_tab` yang berujung `.unwrap()` (`app_window.rs:1529-1536`) dan `expect` inisialisasi Direct2D (`main.rs:184`).
+- **Perbaikan:**
+  - [ ] Ekstrak per concern: tab, layout, event loop, modal/dialog, drawer snapshot (banyak layout logic sudah murni & teruji — lanjutkan pola itu).
+  - [ ] Helper lock yang recover dari poison (`unwrap_or_else(|e| e.into_inner())`) menggantikan `.lock().unwrap()` mekanis; audit unwrap sisanya per jalur.
+  - [ ] Tambah test integrasi untuk alur kritis (buka/tutup tab, lock, import-ekspor) sebisa mungkin tanpa UI nyata.
+- **Kriteria selesai:** Tidak ada `.lock().unwrap()` tersisa di jalur produksi; file `app_window.rs` turun signifikan tanpa perubahan perilaku (test suite hijau).
+
+### [ ] 19. Rapikan UX kecil yang senyap/salah
+
+- **Bukti:** Error ekspor, hapus sandi, dan reset daftar never-save ditelan `let _` (`app_window.rs:6336-6347, 8451`); teks modal terpotong pada 2.048 karakter (`app_window.rs:1493-1497`); profil tidak ditemukan saat external launch diam-diam membuat profil "Default" (`app_window.rs:1514-1536`).
+- **Perbaikan:**
+  - [ ] Semua aksi destruktif/ekspor menampilkan hasil (sukses/gagal) di UI.
+  - [ ] Buffer baca teks dinamis mengikuti panjang aktual kontrol.
+  - [ ] External launch ke profil tak dikenal membuka profil yang dipilih user (atau ephemeral) — bukan membuat profil baru diam-diam.
+- **Kriteria selesai:** Tidak ada `let _ =` pada operasi yang memengaruhi data user tanpa jalur pelaporan error.
+
+---
+
+## Log progres
+
+Isi setiap kali item selesai (commit harus sudah berada di `main`):
+
+| Tanggal | Item | Commit | Catatan / bukti uji |
+|---|---|---|---|
+| _belum ada_ | — | — | — |
+
+## Catatan pengerjaan
+
+- Kerjakan sesuai fase; item 4 (helper atomik) adalah prasyarat item 2 dan 3.
+- Setiap item selesai: centang `[x]`, isi Log progres dengan hash commit dan ringkasan uji yang dijalankan.
+- Jangan menutup item hanya dengan "sudah di branch lain" — yang dihitung adalah yang ada di `main`.
+- Perubahan perilaku yang terlihat pengguna wajib ikut memperbarui README (ID & EN) dan CHANGELOG.
