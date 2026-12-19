@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
     let r: Result<Value, String> = match op {
         "prefs_get" => {
             let prefs = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -126,7 +126,7 @@ pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Opt
                 "effectiveMuted": eff_muted,
             }))
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(r)
+    Ok(Some(r))
 }

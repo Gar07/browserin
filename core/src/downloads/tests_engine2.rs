@@ -1,4 +1,5 @@
 use super::*;
+use std::net::TcpListener;
 
     #[test]
     fn segmented_worker_recovers_from_premature_eof_near_end() {

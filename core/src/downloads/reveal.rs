@@ -1,13 +1,13 @@
 use super::*;
 
 #[cfg(windows)]
-fn normalize_windows_explorer_path(path: &Path) -> String {
+pub(super) fn normalize_windows_explorer_path(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('/', "\\");
     raw.strip_prefix("\\\\?\\").unwrap_or(&raw).replace('"', "")
 }
 
 #[cfg(windows)]
-fn build_windows_explorer_raw_arg(path: &Path) -> Result<String, String> {
+pub(super) fn build_windows_explorer_raw_arg(path: &Path) -> Result<String, String> {
     if path.exists() {
         let clean = normalize_windows_explorer_path(path);
         return Ok(format!("/select,\"{clean}\""));

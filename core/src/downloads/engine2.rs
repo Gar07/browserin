@@ -75,7 +75,7 @@ impl DownloadManager {
         if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
-    fn persist_snapshot(
+    pub(super) fn persist_snapshot(
         store_path: &Path,
         entries: &Arc<Mutex<Vec<DownloadEntry>>>,
     ) -> Result<(), String> {
@@ -89,7 +89,7 @@ impl DownloadManager {
             .map_err(|e| format!("Gagal menyimpan riwayat unduhan: {e}"))
     }
 
-    fn finish_entry_completed(
+    pub(super) fn finish_entry_completed(
         entries: &Arc<Mutex<Vec<DownloadEntry>>>,
         store_path: &Path,
         dl_id: &str,
@@ -117,7 +117,7 @@ impl DownloadManager {
         if let Err(e) = Self::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
-    fn finish_entry_cancelled(
+    pub(super) fn finish_entry_cancelled(
         entries: &Arc<Mutex<Vec<DownloadEntry>>>,
         store_path: &Path,
         dl_id: &str,
@@ -135,7 +135,7 @@ impl DownloadManager {
         if let Err(e) = Self::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
-    fn finish_entry_error(
+    pub(super) fn finish_entry_error(
         entries: &Arc<Mutex<Vec<DownloadEntry>>>,
         store_path: &Path,
         dl_id: &str,

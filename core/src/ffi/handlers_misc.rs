@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_misc(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+pub(super) fn handle_misc(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
     let r: Result<Value, String> = match op {
         "workspace_create" => {
             let name = payload["name"].as_str().unwrap_or_default();
@@ -88,7 +88,7 @@ pub(super) fn handle_misc(core: &CoreContext, op: &str, payload: &Value) -> Opti
             let cleared = core.torrents.clear_finished();
             Ok(json!({ "cleared": cleared }))
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(r)
+    Ok(Some(r))
 }

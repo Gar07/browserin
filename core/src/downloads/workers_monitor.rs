@@ -20,7 +20,7 @@ pub(super) fn monitor_segment_progress(
         if !controls
             .lock()
             .unwrap()
-            .get(&dl_id)
+            .get(dl_id)
             .is_some_and(|c| Arc::ptr_eq(c, &ctrl))
         {
             break;

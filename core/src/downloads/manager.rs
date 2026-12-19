@@ -38,7 +38,7 @@ impl DownloadManager {
         }
     }
 
-    fn persist_entries(&self) -> Result<(), String> {
+    pub(super) fn persist_entries(&self) -> Result<(), String> {
         let _persist_guard = lock_download_persist();
         let list: Vec<DownloadEntry> = {
             let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());

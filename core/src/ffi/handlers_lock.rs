@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_lock(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+pub(super) fn handle_lock(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
     let r: Result<Value, String> = match op {
         "lock_get_status" => {
             let now_secs = now_ms() / 1000;
@@ -66,7 +66,7 @@ pub(super) fn handle_lock(core: &CoreContext, op: &str, payload: &Value) -> Opti
         "workspaces_list" => Ok(json!({
             "workspaces": load_workspaces(&core.workspaces_path),
         })),
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(r)
+    Ok(Some(r))
 }

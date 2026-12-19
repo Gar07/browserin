@@ -132,12 +132,12 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
     if let Some(res) = dispatch_stateless(op, &payload) {
         return res;
     }
-    if let Some(r) = handlers_history::handle_history(core, op, &payload) { return r; }
-    if let Some(r) = handlers_profile::handle_profile(core, op, &payload) { return r; }
-    if let Some(r) = handlers_prefs::handle_prefs(core, op, &payload) { return r; }
-    if let Some(r) = handlers_adblock::handle_adblock(core, op, &payload) { return r; }
-    if let Some(r) = handlers_lock::handle_lock(core, op, &payload) { return r; }
-    if let Some(r) = handlers_misc::handle_misc(core, op, &payload) { return r; }
+    if let Some(v) = handlers_history::handle_history(core, op, &payload)? { return Ok(v); }
+    if let Some(v) = handlers_profile::handle_profile(core, op, &payload)? { return Ok(v); }
+    if let Some(v) = handlers_prefs::handle_prefs(core, op, &payload)? { return Ok(v); }
+    if let Some(v) = handlers_adblock::handle_adblock(core, op, &payload)? { return Ok(v); }
+    if let Some(v) = handlers_lock::handle_lock(core, op, &payload)? { return Ok(v); }
+    if let Some(v) = handlers_misc::handle_misc(core, op, &payload)? { return Ok(v); }
     Err(format!("Operasi core tidak dikenal: {op}"))
 }
 

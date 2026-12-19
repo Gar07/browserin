@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_adblock(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+pub(super) fn handle_adblock(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
     let r: Result<Value, String> = match op {
         "app_get_mode" => {
             let mode = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
@@ -96,7 +96,7 @@ pub(super) fn handle_adblock(core: &CoreContext, op: &str, payload: &Value) -> O
             let res = core.adblock.should_block_request(&ab, tab_id, req_url, src_url, rtype);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(r)
+    Ok(Some(r))
 }

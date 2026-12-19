@@ -1,4 +1,6 @@
 use super::*;
+use std::net::TcpListener;
+use super::reveal::build_windows_explorer_raw_arg;
 
     #[test]
     fn sanitizes_illegal_windows_folder_characters() {

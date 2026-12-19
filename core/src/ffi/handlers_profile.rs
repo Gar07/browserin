@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(super) fn handle_profile(core: &CoreContext, op: &str, payload: &Value) -> Option<Result<Value, String>> {
+pub(super) fn handle_profile(core: &CoreContext, op: &str, payload: &Value) -> Result<Option<Value>, String> {
     let r: Result<Value, String> = match op {
         "profile_summaries" => {
             let open_tabs: Vec<TabEntry> =
@@ -215,7 +215,7 @@ pub(super) fn handle_profile(core: &CoreContext, op: &str, payload: &Value) -> O
             )?;
             Ok(serde_json::to_value(rec).map_err(|e| e.to_string())?)
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(r)
+    Ok(Some(r))
 }
