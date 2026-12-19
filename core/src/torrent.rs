@@ -272,3 +272,4 @@ mod poll;
 #[cfg(test)]
 mod tests;
 pub use manager::TorrentManager;
+pub use poll::next_state_when_finished;
