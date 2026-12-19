@@ -69,7 +69,7 @@ pub enum IconKind {
 
 mod paths;
 mod render_parse;
-use render_parse::parse_svg_ops;
+use render_parse::{draw_svg_path, parse_svg_ops, SvgOp};
 use paths::{shapes_for, SvgShape};
 
 pub fn draw_icon(
