@@ -424,7 +424,7 @@ impl BrowserWindow {
                                 let _ = pending.args.SetHandled(true);
                                 let _ = pending.def.Complete();
                             }
-                            if let Err(e) = self.core.downloads.start_segmented_download(
+                            let _dl_id = self.core.downloads.start_segmented_download(
                                 SegmentedDownloadRequest {
                                     dl_id: Some(dl_id.clone()),
                                     tab_id: pending.tab_id,
@@ -444,11 +444,7 @@ impl BrowserWindow {
                                     probe_before_start: false,
                                 },
                                 self.download_notifier(),
-                            ) {
-                                eprintln!("ERROR memulai unduhan segmented: {e}");
-                                self.action_notice =
-                                    Some(format!("Gagal memulai unduhan: {e}"));
-                            }
+                            );
                         } else {
                             let _ = std::fs::create_dir_all(&pending.target_dir);
                             let target =
@@ -948,7 +944,7 @@ impl BrowserWindow {
                     user_agent,
                     proxy_url,
                 } => {
-                    if let Err(e) = self.core.downloads.start_segmented_download(
+                    let _dl_id = self.core.downloads.start_segmented_download(
                         SegmentedDownloadRequest {
                             dl_id: None,
                             tab_id,
@@ -968,10 +964,7 @@ impl BrowserWindow {
                             probe_before_start: true,
                         },
                         self.download_notifier(),
-                    ) {
-                        eprintln!("ERROR memulai unduhan: {e}");
-                        self.action_notice = Some(format!("Gagal memulai unduhan: {e}"));
-                    }
+                    );
                     self.downloads = self.core.downloads.list();
                     self.sync_drawer(false);
                     self.repaint();

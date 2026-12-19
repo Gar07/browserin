@@ -2134,7 +2134,7 @@ impl BrowserWindow {
             });
         let old_id = entry.id.clone();
         self.core.downloads.remove_entry(&old_id);
-        if let Err(e) = self.core.downloads.start_segmented_download(
+        let _dl_id = self.core.downloads.start_segmented_download(
             SegmentedDownloadRequest {
                 dl_id: reuse_id.then_some(old_id),
                 tab_id: entry.tab_id,
@@ -2154,10 +2154,7 @@ impl BrowserWindow {
                 probe_before_start: true,
             },
             self.download_notifier(),
-        ) {
-            eprintln!("ERROR memulai ulang unduhan: {e}");
-            self.action_notice = Some(format!("Gagal memulai ulang unduhan: {e}"));
-        }
+        );
     }
 
     fn profile_proxy_url_string(&self, profile_id: &str, is_ephemeral: bool) -> Option<String> {
