@@ -16,7 +16,7 @@ impl BrowserWindow {
         let bm_active = self.drawer == Some(DrawerTab::Bookmarks);
         let bm_hovered = hover.is_some_and(|(hx, hy)| bm_r.contains(hx, hy));
         if bm_active {
-            fill_rounded(rt, LogicalRect::new(bm_r.x, bm_r.y, bm_r.w, bm_r.h + 8.0), 12.0, pal.toolbar_bg);
+            fill_tab_shape(f, rt, bm_r, 12.0, 6.0, pal.toolbar_bg);
         } else if bm_hovered {
             fill_rounded(
                 rt,
@@ -67,17 +67,11 @@ impl BrowserWindow {
 
             let tab_radius = ((tr.h - 5.0) * 0.5).clamp(6.0, 12.0);
             if is_active {
-                fill_rounded(rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), tab_radius, pal.toolbar_bg);
+                fill_tab_shape(f, rt, tr, tab_radius, 6.0, pal.toolbar_bg);
                 // Audit item 14: visible keyboard-focus ring on the active
                 // tab while the shell window itself holds focus.
                 if unsafe { GetFocus() == self.hwnd } {
-                    draw_rounded(
-                        rt,
-                        LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 10.0),
-                        tab_radius,
-                        1.5,
-                        pal.accent,
-                    );
+                    draw_tab_shape(f, rt, LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 2.0), tab_radius + 1.0, 7.0, 1.5, pal.accent);
                 }
             } else if hovered {
                 fill_rounded(
