@@ -1,0 +1,15 @@
+name: Feature proposal
+description: Describe a problem and a proposed improvement.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: User problem and proposed behavior
+      description: Describe which users and platforms are affected.
+    validations:
+      required: true
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Impact on performance, accessibility, or profile data
