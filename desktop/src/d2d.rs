@@ -278,7 +278,7 @@ pub(crate) fn draw_rounded(
 }
 
 
-fn tab_shape_path(f: &D2dFactorySet, r: LogicalRect, r_top: f32, r_bottom: f32) -> Option<ID2D1PathGeometry> {
+fn tab_shape_path(f: &D2dFactorySet, r: LogicalRect, r_top: f32, r_bottom: f32, flare: f32) -> Option<ID2D1PathGeometry> {
     let tp = r_top.min(r.h * 0.5).min(r.w * 0.5);
     let rb = r_bottom.min(r.h * 0.5).min(r.w * 0.5);
     unsafe {
@@ -296,11 +296,11 @@ fn tab_shape_path(f: &D2dFactorySet, r: LogicalRect, r_top: f32, r_bottom: f32) 
         sink.AddLine(pt(r.x + r.w - tp, r.y));
         let a1 = arc(r.x + r.w, r.y + tp, tp);
         sink.AddArc(&a1);
-        sink.AddLine(pt(r.x + r.w, r.y + r.h - rb));
-        let a2 = arc(r.x + r.w - rb, r.y + r.h, rb);
+        sink.AddLine(pt(r.x + r.w + flare, r.y + r.h - rb));
+        let a2 = arc(r.x + r.w + flare - rb, r.y + r.h, rb);
         sink.AddArc(&a2);
-        sink.AddLine(pt(r.x + rb, r.y + r.h));
-        let a3 = arc(r.x, r.y + r.h - rb, rb);
+        sink.AddLine(pt(r.x - flare + rb, r.y + r.h));
+        let a3 = arc(r.x - flare, r.y + r.h - rb, rb);
         sink.AddArc(&a3);
         sink.AddLine(pt(r.x, r.y + tp));
         let a4 = arc(r.x + tp, r.y, tp);
@@ -312,17 +312,17 @@ fn tab_shape_path(f: &D2dFactorySet, r: LogicalRect, r_top: f32, r_bottom: f32) 
     }
 }
 
-pub(crate) fn fill_tab_shape(f: &D2dFactorySet, rt: &ID2D1HwndRenderTarget, r: LogicalRect, r_top: f32, r_bottom: f32, color: D2D1_COLOR_F) {
+pub(crate) fn fill_tab_shape(f: &D2dFactorySet, rt: &ID2D1HwndRenderTarget, r: LogicalRect, r_top: f32, r_bottom: f32, flare: f32, color: D2D1_COLOR_F) {
     unsafe {
-        if let (Ok(brush), Some(path)) = (rt.CreateSolidColorBrush(&color, None), tab_shape_path(f, r, r_top, r_bottom)) {
+        if let (Ok(brush), Some(path)) = (rt.CreateSolidColorBrush(&color, None), tab_shape_path(f, r, r_top, r_bottom, flare)) {
             rt.FillGeometry(&path, &brush, None);
         }
     }
 }
 
-pub(crate) fn draw_tab_shape(f: &D2dFactorySet, rt: &ID2D1HwndRenderTarget, r: LogicalRect, r_top: f32, r_bottom: f32, stroke: f32, color: D2D1_COLOR_F) {
+pub(crate) fn draw_tab_shape(f: &D2dFactorySet, rt: &ID2D1HwndRenderTarget, r: LogicalRect, r_top: f32, r_bottom: f32, flare: f32, stroke: f32, color: D2D1_COLOR_F) {
     unsafe {
-        if let (Ok(brush), Some(path)) = (rt.CreateSolidColorBrush(&color, None), tab_shape_path(f, r, r_top, r_bottom)) {
+        if let (Ok(brush), Some(path)) = (rt.CreateSolidColorBrush(&color, None), tab_shape_path(f, r, r_top, r_bottom, flare)) {
             rt.DrawGeometry(&path, &brush, stroke, None);
         }
     }
