@@ -1,3 +1,4 @@
+use super::edit::get_edit_text;
 use super::*;
 
 pub(super) unsafe extern "system" fn drawer_edit_subclass_proc(

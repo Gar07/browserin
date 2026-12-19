@@ -1,3 +1,4 @@
+use super::wndproc::popup_wnd_proc;
 use super::*;
 
 static REG_POPUP: OnceLock<()> = OnceLock::new();

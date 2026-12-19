@@ -1,3 +1,5 @@
+use super::edit::get_edit_text;
+use super::wndproc::{drawer_edit_subclass_proc, drawer_wnd_proc};
 use super::*;
 
 impl FloatingDrawer {
