@@ -1,12 +1,12 @@
 use super::*;
 
-pub struct DnsModalResult {
+pub(crate) struct DnsModalResult {
     pub mode: DnsMode,
     pub template: String,
 }
 
 #[derive(Clone, Debug)]
-pub struct ProxyModalResult {
+pub(crate) struct ProxyModalResult {
     pub mode: ProxyMode,
     pub address: String,
 }

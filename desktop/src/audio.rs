@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Pure helper expanding `roots` across `(pid, parent_pid)` edges to catch `msedgewebview2.exe`
 /// audio utility processes spawned under each isolated profile browser process.
-pub fn expand_process_tree_pids(edges: &[(u32, u32)], roots: &[u32]) -> HashSet<u32> {
+pub(crate) fn expand_process_tree_pids(edges: &[(u32, u32)], roots: &[u32]) -> HashSet<u32> {
     let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
     for &(pid, ppid) in edges {
         if pid != 0 && ppid != 0 && pid != ppid {
@@ -60,7 +60,7 @@ fn collect_windows_process_edges() -> Vec<(u32, u32)> {
 /// Applies universal volume (`0..=100`) and mute state via Windows WASAPI to all active audio
 /// sessions belonging to Browserin or any of its WebView2 child process trees.
 #[cfg(windows)]
-pub fn apply_universal_audio(webview_root_pids: &[u32], volume_pct: u8, muted: bool) {
+pub(crate) fn apply_universal_audio(webview_root_pids: &[u32], volume_pct: u8, muted: bool) {
     use windows::core::Interface;
     use windows::Win32::Media::Audio::{
         eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
@@ -118,7 +118,7 @@ pub fn apply_universal_audio(webview_root_pids: &[u32], volume_pct: u8, muted: b
 }
 
 #[cfg(not(windows))]
-pub fn apply_universal_audio(_webview_root_pids: &[u32], _volume_pct: u8, _muted: bool) {}
+pub(crate) fn apply_universal_audio(_webview_root_pids: &[u32], _volume_pct: u8, _muted: bool) {}
 
 #[cfg(test)]
 mod tests {

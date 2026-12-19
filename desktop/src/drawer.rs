@@ -29,7 +29,7 @@ use crate::icons::{draw_icon, IconKind};
 use crate::theme::{contrast_fg, parse_hex_color, ThemePalette};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DrawerTab {
+pub(crate) enum DrawerTab {
     Bookmarks,
     History,
     Profiles,
@@ -41,14 +41,14 @@ pub enum DrawerTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum BookmarkScopeFilter {
+pub(crate) enum BookmarkScopeFilter {
     #[default]
     ActiveProfile,
     All,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum DownloadFilter {
+pub(crate) enum DownloadFilter {
     #[default]
     All,
     Active,
@@ -56,7 +56,7 @@ pub enum DownloadFilter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum MonitorSubTab {
+pub(crate) enum MonitorSubTab {
     #[default]
     Info,
     Settings,
@@ -65,7 +65,7 @@ pub enum MonitorSubTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum AiSubTab {
+pub(crate) enum AiSubTab {
     #[default]
     Chat,
     Image,
@@ -74,7 +74,7 @@ pub enum AiSubTab {
 /// One message in the AI sidebar chat transcript. `user == false`
 /// entries are the (streaming) assistant reply, updated in place.
 #[derive(Clone, Debug)]
-pub struct AiChatEntry {
+pub(crate) struct AiChatEntry {
     pub user: bool,
     pub text: String,
 }
@@ -82,7 +82,7 @@ pub struct AiChatEntry {
 /// One AI image generation result shown in the sidebar. `file_path`
 /// points at the decoded image saved under the downloads folder.
 #[derive(Clone, Debug)]
-pub struct AiImageEntry {
+pub(crate) struct AiImageEntry {
     pub prompt: String,
     pub status: String,
     pub file_path: Option<String>,
@@ -91,14 +91,14 @@ pub struct AiImageEntry {
 /// Height (dip) of the AI prompt box in the sidebar header. The
 /// native EDIT child is inset by 7 dip top/bottom, leaving room
 /// for about five lines of prompt text.
-pub const AI_PROMPT_BOX_H: f32 = 84.0;
+pub(crate) const AI_PROMPT_BOX_H: f32 = 84.0;
 
 /// Decoded AI result thumbnails keyed by saved file path. `None`
 /// caches a decode failure so paint does not retry the file I/O
 /// on every frame.
-pub type AiImageBitmapCache = HashMap<String, Option<ID2D1Bitmap>>;
+pub(crate) type AiImageBitmapCache = HashMap<String, Option<ID2D1Bitmap>>;
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DropdownKind {
+pub(crate) enum DropdownKind {
     AppMode,
     Theme,
     Density,
@@ -136,7 +136,7 @@ pub enum DropdownKind {
 }
 
 #[derive(Clone, Debug)]
-pub enum DrawerAction {
+pub(crate) enum DrawerAction {
     Close,
     SelectMonitorTab(MonitorSubTab),
     BookmarkClearQuery,
@@ -222,20 +222,20 @@ pub enum DrawerAction {
 }
 
 #[derive(Clone)]
-pub struct DrawerTooltip {
+pub(crate) struct DrawerTooltip {
     pub rect: LogicalRect,
     pub key: &'static str,
     pub text: String,
 }
 
 #[derive(Clone)]
-pub struct DrawerHit {
+pub(crate) struct DrawerHit {
     pub rect: LogicalRect,
     pub action: DrawerAction,
 }
 
 #[derive(Clone)]
-pub struct DrawerSnapshot {
+pub(crate) struct DrawerSnapshot {
     pub active: DrawerTab,
     pub monitor_subtab: MonitorSubTab,
     pub is_ephemeral: bool,
@@ -294,7 +294,7 @@ pub struct DrawerSnapshot {
 }
 
 #[derive(Clone)]
-pub struct DrawerPaintOutput {
+pub(crate) struct DrawerPaintOutput {
     pub hits: Vec<DrawerHit>,
     pub tooltips: Vec<DrawerTooltip>,
     pub max_scroll: f32,
@@ -303,7 +303,7 @@ pub struct DrawerPaintOutput {
 }
 
 #[derive(Clone)]
-pub struct ToolboxSplitGeometry {
+pub(crate) struct ToolboxSplitGeometry {
     pub top_clip: LogicalRect,
     pub split_y: Option<f32>,
     pub bot_header: Option<LogicalRect>,

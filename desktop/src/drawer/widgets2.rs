@@ -134,7 +134,7 @@ pub(super) fn draw_subtab_strip<T: Copy + PartialEq, const N: usize>(
     }
 }
 
-pub fn has_pinned_subbar(tab: DrawerTab) -> bool {
+pub(crate) fn has_pinned_subbar(tab: DrawerTab) -> bool {
     matches!(
         tab,
         DrawerTab::Bookmarks

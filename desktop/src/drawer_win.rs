@@ -48,7 +48,7 @@ use crate::webview_host::{post_event, AppEvent};
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 static REG_DRAWER: OnceLock<()> = OnceLock::new();
 
-pub struct FloatingDrawer {
+pub(crate) struct FloatingDrawer {
     inner: Rc<DrawerInner>,
 }
 

@@ -15,7 +15,7 @@ use windows_numerics::Vector2;
 use crate::d2d::{D2dFactorySet, LogicalRect};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum IconKind {
+pub(crate) enum IconKind {
     Plus,
     Xmark,
     ArrowLeft,
@@ -74,7 +74,7 @@ use render_parse::draw_svg_path;
 use render_parse::{parse_svg_ops, SvgOp};
 use paths::{shapes_for, SvgShape};
 
-pub fn draw_icon(
+pub(crate) fn draw_icon(
     f: &D2dFactorySet,
     rt: &ID2D1HwndRenderTarget,
     kind: IconKind,

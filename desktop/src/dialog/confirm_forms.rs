@@ -2,7 +2,7 @@ use super::*;
 use super::confirm::*;
 use super::modal::*;
 
-pub fn show_download_url_modal(
+pub(crate) fn show_download_url_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -45,7 +45,7 @@ pub fn show_download_url_modal(
     })
 }
 
-pub fn show_torrent_prompt_modal(
+pub(crate) fn show_torrent_prompt_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -82,7 +82,7 @@ pub fn show_torrent_prompt_modal(
 }
 
 /// Quick modal for adding a domain to the Ad Blocker whitelist (silent single input).
-pub fn show_adblock_whitelist_modal(
+pub(crate) fn show_adblock_whitelist_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -118,7 +118,7 @@ pub fn show_adblock_whitelist_modal(
 }
 
 /// Quick modal for entering a custom universal audio volume percentage (`0` - `100`).
-pub fn show_custom_sound_volume_modal(
+pub(crate) fn show_custom_sound_volume_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -155,7 +155,7 @@ pub fn show_custom_sound_volume_modal(
 }
 
 /// Quick modal for configuring the global Torrent SOCKS5 proxy (empty saves as Direct).
-pub fn show_torrent_proxy_modal(
+pub(crate) fn show_torrent_proxy_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -191,7 +191,7 @@ pub fn show_torrent_proxy_modal(
     .map(|r| r.name)
 }
 
-pub fn show_setup_browser_lock_modal(
+pub(crate) fn show_setup_browser_lock_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -226,7 +226,7 @@ pub fn show_setup_browser_lock_modal(
     .map(|r| (r.name, r.default_url))
 }
 
-pub fn show_disable_browser_lock_modal(
+pub(crate) fn show_disable_browser_lock_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -264,7 +264,7 @@ pub fn show_disable_browser_lock_modal(
 /// Two-field masked passphrase dialog for encrypted profile export
 /// (audit item 5). The caller validates length/match and re-shows with an
 /// error message, mirroring the browser-lock setup flow.
-pub fn show_export_profile_passphrase_modal(
+pub(crate) fn show_export_profile_passphrase_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -301,7 +301,7 @@ pub fn show_export_profile_passphrase_modal(
 
 /// Single-field masked passphrase dialog for importing an encrypted
 /// profile archive (audit item 5).
-pub fn show_import_profile_passphrase_modal(
+pub(crate) fn show_import_profile_passphrase_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -340,7 +340,7 @@ pub fn show_import_profile_passphrase_modal(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn show_profile_form_modal(
+pub(crate) fn show_profile_form_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,

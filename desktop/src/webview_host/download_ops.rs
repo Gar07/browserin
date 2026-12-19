@@ -2,7 +2,7 @@ use super::*;
 use super::helpers::{cookie_header_from_list, read_webview_user_agent};
 
 #[derive(Clone)]
-pub struct DownloadDispatchPrefs {
+pub(crate) struct DownloadDispatchPrefs {
     pub target_dir: PathBuf,
     pub segmented_enabled: bool,
     pub threads: u8,
@@ -10,7 +10,7 @@ pub struct DownloadDispatchPrefs {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_fetch_torrent_with_cookies(
+pub(crate) fn spawn_fetch_torrent_with_cookies(
     core_opt: Option<&ICoreWebView2>,
     parent_hwnd: HWND,
     tx: Sender<AppEvent>,
@@ -111,7 +111,7 @@ pub fn spawn_fetch_torrent_with_cookies(
     }
 }
 
-pub struct PendingWebViewDownload {
+pub(crate) struct PendingWebViewDownload {
     pub args: ICoreWebView2DownloadStartingEventArgs,
     pub def: ICoreWebView2Deferral,
     pub op: ICoreWebView2DownloadOperation,
@@ -216,7 +216,7 @@ fn emit_webview_download_state(
     }
 }
 
-pub fn attach_webview_download_op(
+pub(crate) fn attach_webview_download_op(
     parent_hwnd: HWND,
     tx: Sender<AppEvent>,
     env_cache: &Rc<EnvCache>,

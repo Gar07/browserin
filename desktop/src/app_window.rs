@@ -257,13 +257,13 @@ struct FullscreenSavedWindow {
 
 static REG_MAIN: OnceLock<()> = OnceLock::new();
 
-pub struct WindowBundle {
+pub(crate) struct WindowBundle {
     pub hwnd: HWND,
     pub edit_colors: std::cell::Cell<(windows::Win32::Foundation::COLORREF, windows::Win32::Foundation::COLORREF, HBRUSH)>,
     pub state: Rc<RefCell<BrowserWindow>>,
 }
 
-pub struct BrowserWindow {
+pub(crate) struct BrowserWindow {
     hwnd: HWND,
     core: Arc<CoreContext>,
     webview2_version: String,

@@ -2,7 +2,7 @@ use super::*;
 use super::modal::*;
 use super::credential_state::*;
 
-pub struct CredentialModalResult {
+pub(crate) struct CredentialModalResult {
     pub origin: String,
     pub username: String,
     pub password: String,
@@ -37,7 +37,7 @@ pub(super) struct CredModalState {
 static REG_CRED_MODAL: OnceLock<()> = OnceLock::new();
 
 /// Focused 3-input dialog (`URL Situs`, `Username`, `Kata Sandi`) for manual vault entry (`<= 3` inputs).
-pub fn show_credential_modal(
+pub(crate) fn show_credential_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -62,7 +62,7 @@ pub fn show_credential_modal(
 }
 
 /// Focused 3-input dialog (`Sandi Lama`, `Sandi Baru`, `Konfirmasi`) for changing Browser Password.
-pub fn show_change_browser_lock_modal(
+pub(crate) fn show_change_browser_lock_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -83,7 +83,7 @@ pub fn show_change_browser_lock_modal(
 }
 
 /// Focused 3-input dialog (`Width`, `Height`, `DPR`) for Custom Mobile Device viewport.
-pub fn show_mobile_custom_device_modal(
+pub(crate) fn show_mobile_custom_device_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -106,7 +106,7 @@ pub fn show_mobile_custom_device_modal(
 }
 
 /// Focused 3-input dialog (`Latitude`, `Longitude`, `Accuracy`) for Custom GPS Coordinates.
-pub fn show_mobile_custom_coords_modal(
+pub(crate) fn show_mobile_custom_coords_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,

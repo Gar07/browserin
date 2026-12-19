@@ -1,13 +1,13 @@
 use super::*;
 use super::modal::*;
 
-pub struct ProfileFormResult {
+pub(crate) struct ProfileFormResult {
     pub name: String,
     pub color: String,
     pub default_url: String,
 }
 
-pub fn estimate_confirm_modal_size(msg: &str) -> (f32, f32) {
+pub(crate) fn estimate_confirm_modal_size(msg: &str) -> (f32, f32) {
     if !msg.contains('\n') && msg.chars().count() < 110 {
         return (420.0, 152.0);
     }
@@ -50,7 +50,7 @@ pub(super) fn compute_confirm_message_layout(w_dip: f32, h_dip: f32, text_h: f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TorrentConfirmChoice {
+pub(crate) enum TorrentConfirmChoice {
     StartTorrent,
     SaveTorrentFile,
     Cancel,
@@ -81,7 +81,7 @@ pub(super) fn confirm_modal_button_rects(
     }
 }
 
-pub fn show_confirm_modal(
+pub(crate) fn show_confirm_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -92,7 +92,7 @@ pub fn show_confirm_modal(
     show_confirm_modal_impl(owner, factories, palette, title, message, confirm_label, false)
 }
 
-pub fn show_warning_confirm_modal(
+pub(crate) fn show_warning_confirm_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -103,7 +103,7 @@ pub fn show_warning_confirm_modal(
     show_confirm_modal_impl(owner, factories, palette, title, message, confirm_label, true)
 }
 
-pub fn show_torrent_confirm_modal(
+pub(crate) fn show_torrent_confirm_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,

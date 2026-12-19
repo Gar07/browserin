@@ -33,13 +33,13 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, SHCreateMemS
 use windows::Win32::UI::WindowsAndMessaging::WM_CHAR;
 
 #[derive(Clone, Copy)]
-pub enum TextAlign {
+pub(crate) enum TextAlign {
     Left,
     Center,
     Right,
 }
 
-pub struct D2dFactorySet {
+pub(crate) struct D2dFactorySet {
     pub d2d: ID2D1Factory,
     pub dwrite: IDWriteFactory,
     pub wic: IWICImagingFactory,
@@ -152,7 +152,7 @@ impl D2dFactorySet {
     }
 }
 
-pub fn decode_png_bitmap(
+pub(crate) fn decode_png_bitmap(
     factories: &D2dFactorySet,
     rt: &ID2D1HwndRenderTarget,
     bytes: &[u8],
@@ -207,7 +207,7 @@ pub fn decode_png_bitmap(
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct LogicalRect {
+pub(crate) struct LogicalRect {
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -233,7 +233,7 @@ impl LogicalRect {
     }
 }
 
-pub fn fill_rect(rt: &ID2D1HwndRenderTarget, r: LogicalRect, color: D2D1_COLOR_F) {
+pub(crate) fn fill_rect(rt: &ID2D1HwndRenderTarget, r: LogicalRect, color: D2D1_COLOR_F) {
     unsafe {
         if let Ok(brush) = rt.CreateSolidColorBrush(&color, None) {
             rt.FillRectangle(&r.to_d2d(), &brush);
@@ -241,7 +241,7 @@ pub fn fill_rect(rt: &ID2D1HwndRenderTarget, r: LogicalRect, color: D2D1_COLOR_F
     }
 }
 
-pub fn fill_rounded(rt: &ID2D1HwndRenderTarget, r: LogicalRect, radius: f32, color: D2D1_COLOR_F) {
+pub(crate) fn fill_rounded(rt: &ID2D1HwndRenderTarget, r: LogicalRect, radius: f32, color: D2D1_COLOR_F) {
     unsafe {
         if let Ok(brush) = rt.CreateSolidColorBrush(&color, None) {
             let rr = D2D1_ROUNDED_RECT {
@@ -254,7 +254,7 @@ pub fn fill_rounded(rt: &ID2D1HwndRenderTarget, r: LogicalRect, radius: f32, col
     }
 }
 
-pub fn draw_rounded(
+pub(crate) fn draw_rounded(
     rt: &ID2D1HwndRenderTarget,
     r: LogicalRect,
     radius: f32,
@@ -273,7 +273,7 @@ pub fn draw_rounded(
     }
 }
 
-pub fn draw_line(
+pub(crate) fn draw_line(
     rt: &ID2D1HwndRenderTarget,
     x1: f32,
     y1: f32,
@@ -295,7 +295,7 @@ pub fn draw_line(
     }
 }
 
-pub fn draw_text(
+pub(crate) fn draw_text(
     rt: &ID2D1HwndRenderTarget,
     fmt: &IDWriteTextFormat,
     text: &str,
@@ -327,7 +327,7 @@ pub fn draw_text(
     }
 }
 
-pub fn draw_bitmap_rect(rt: &ID2D1HwndRenderTarget, bmp: &ID2D1Bitmap, r: LogicalRect) {
+pub(crate) fn draw_bitmap_rect(rt: &ID2D1HwndRenderTarget, bmp: &ID2D1Bitmap, r: LogicalRect) {
     let rect = r.to_d2d();
     unsafe {
         rt.DrawBitmap(
@@ -340,7 +340,7 @@ pub fn draw_bitmap_rect(rt: &ID2D1HwndRenderTarget, bmp: &ID2D1Bitmap, r: Logica
     }
 }
 
-pub fn measure_text_width(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text: &str) -> f32 {
+pub(crate) fn measure_text_width(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text: &str) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
@@ -356,7 +356,7 @@ pub fn measure_text_width(dwrite: &IDWriteFactory, fmt: &IDWriteTextFormat, text
     text.len() as f32 * 7.0
 }
 
-pub fn measure_wrapped_text_height(
+pub(crate) fn measure_wrapped_text_height(
     dwrite: &IDWriteFactory,
     fmt: &IDWriteTextFormat,
     text: &str,
@@ -378,15 +378,15 @@ pub fn measure_wrapped_text_height(
 }
 
 /// Ensures `ManuallyDrop` wrappers aren't needed externally by giving clean DPI scaling helpers.
-pub fn dip_to_px(dip: f32, dpi: u32) -> i32 {
+pub(crate) fn dip_to_px(dip: f32, dpi: u32) -> i32 {
     ((dip * dpi as f32) / 96.0).round() as i32
 }
 
-pub fn px_to_dip(px: i32, dpi: u32) -> f32 {
+pub(crate) fn px_to_dip(px: i32, dpi: u32) -> f32 {
     (px as f32 * 96.0) / dpi.max(96) as f32
 }
 
-pub fn arrow_cursor() -> windows::Win32::UI::WindowsAndMessaging::HCURSOR {
+pub(crate) fn arrow_cursor() -> windows::Win32::UI::WindowsAndMessaging::HCURSOR {
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::LoadCursorW(
             None,
@@ -396,7 +396,7 @@ pub fn arrow_cursor() -> windows::Win32::UI::WindowsAndMessaging::HCURSOR {
     }
 }
 
-pub fn set_pointer_cursor(hand: bool) {
+pub(crate) fn set_pointer_cursor(hand: bool) {
     unsafe {
         let id = if hand {
             windows::Win32::UI::WindowsAndMessaging::IDC_HAND
@@ -427,7 +427,7 @@ unsafe extern "system" fn silent_edit_subclass_proc(
 }
 
 /// Suppresses the default Windows `MessageBeep` (`ding`) on Enter/Esc/Tab inside single-line `EDIT` boxes.
-pub unsafe fn attach_silent_edit_subclass(ed: HWND) {
+pub(crate) unsafe fn attach_silent_edit_subclass(ed: HWND) {
     if !ed.is_invalid() {
         let _ = SetWindowSubclass(ed, Some(silent_edit_subclass_proc), 99, 0);
     }

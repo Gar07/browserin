@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn compute_subtab_rects<const N: usize>(
+pub(crate) fn compute_subtab_rects<const N: usize>(
     area_x: f32,
     area_w: f32,
     y: f32,
@@ -24,12 +24,12 @@ pub fn compute_subtab_rects<const N: usize>(
     out
 }
 
-pub fn compute_monitor_tab_rects(area_x: f32, area_w: f32, y: f32, h: f32) -> [LogicalRect; 4] {
+pub(crate) fn compute_monitor_tab_rects(area_x: f32, area_w: f32, y: f32, h: f32) -> [LogicalRect; 4] {
     compute_subtab_rects(area_x, area_w, y, h, [0.68_f32, 1.14, 1.09, 1.09])
 }
 
 
-pub fn compute_toolbox_split_geometry(
+pub(crate) fn compute_toolbox_split_geometry(
     area_x: f32,
     area_w: f32,
     scroll_top: f32,
@@ -64,7 +64,7 @@ pub fn compute_toolbox_split_geometry(
     }
 }
 
-pub fn compute_toolbox_grid_rects(
+pub(crate) fn compute_toolbox_grid_rects(
     x: f32,
     card_w: f32,
     start_y: f32,
@@ -88,7 +88,7 @@ pub fn compute_toolbox_grid_rects(
         .collect()
 }
 
-pub fn compute_subtab_rects_dyn(
+pub(crate) fn compute_subtab_rects_dyn(
     area_x: f32,
     area_w: f32,
     y: f32,
@@ -114,13 +114,13 @@ pub fn compute_subtab_rects_dyn(
     out
 }
 
-pub fn clamp_drawer_scroll(scroll_y: f32, content_height: f32, viewport_height: f32) -> f32 {
+pub(crate) fn clamp_drawer_scroll(scroll_y: f32, content_height: f32, viewport_height: f32) -> f32 {
     let max_scroll = (content_height - viewport_height).max(0.0);
     scroll_y.clamp(0.0, max_scroll)
 }
 
 /// Menghitung posisi tombol aksi kartu Browser Default serta memastikan label <= 3 kata.
-pub fn compute_default_browser_action_layout(
+pub(crate) fn compute_default_browser_action_layout(
     x: f32,
     y: f32,
     card_w: f32,
@@ -143,7 +143,7 @@ pub fn compute_default_browser_action_layout(
 }
 
 /// Computes compact horizontal rects for the Info tab updater anchor links without a pipe separator.
-pub fn compute_info_update_link_rects(
+pub(crate) fn compute_info_update_link_rects(
     card_x: f32,
     lnk_y: f32,
     chk_text_w: f32,
@@ -162,7 +162,7 @@ pub fn compute_info_update_link_rects(
 }
 
 /// Menghitung posisi tombol link header `Clear All Cache` pada sidebar Kelola Profil agar tidak tumpang tindih.
-pub fn compute_profiles_header_layout(
+pub(crate) fn compute_profiles_header_layout(
     area_x: f32,
     area_w: f32,
     area_y: f32,
@@ -180,7 +180,7 @@ pub fn compute_profiles_header_layout(
 }
 
 /// Menghitung posisi tombol link header `Ekspor` pada sidebar Bookmark kiri.
-pub fn compute_bookmarks_header_layout(
+pub(crate) fn compute_bookmarks_header_layout(
     area_x: f32,
     area_w: f32,
     area_y: f32,

@@ -1,7 +1,7 @@
 use super::*;
 use super::wire::wire_events;
 
-pub fn create_tab_webview(
+pub(crate) fn create_tab_webview(
     parent_hwnd: HWND,
     tx: Sender<AppEvent>,
     env_cache: Rc<EnvCache>,

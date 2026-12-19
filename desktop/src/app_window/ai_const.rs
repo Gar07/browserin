@@ -2,8 +2,8 @@
 /// Loaded via the `null.perchance.org` redirector so each generator is
 /// the top-level frame (its DOM/JS API is then reachable from the shell
 /// in the text generator's case).
-pub const AI_TEXT_GENERATOR_URL: &str = "https://null.perchance.org/browserin-text-generator";
-pub const AI_IMAGE_GENERATOR_URL: &str = "https://null.perchance.org/browserin-img-generator";
+pub(crate) const AI_TEXT_GENERATOR_URL: &str = "https://null.perchance.org/browserin-text-generator";
+pub(crate) const AI_IMAGE_GENERATOR_URL: &str = "https://null.perchance.org/browserin-img-generator";
 
 /// Canonical generator hosts (`<publicId>.perchance.org`): the
 /// Perchance shell only fully enables a generator as the top

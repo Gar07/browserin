@@ -9,7 +9,7 @@ use windows::Win32::System::Registry::{
 };
 
 #[derive(Clone, Copy)]
-pub struct ThemePalette {
+pub(crate) struct ThemePalette {
     pub is_dark: bool,
     pub frame_bg: D2D1_COLOR_F,
     pub toolbar_bg: D2D1_COLOR_F,
@@ -30,7 +30,7 @@ pub struct ThemePalette {
     pub warn: D2D1_COLOR_F,
 }
 
-pub const fn d2d_rgb(r: u8, g: u8, b: u8) -> D2D1_COLOR_F {
+pub(crate) const fn d2d_rgb(r: u8, g: u8, b: u8) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: r as f32 / 255.0,
         g: g as f32 / 255.0,
@@ -39,7 +39,7 @@ pub const fn d2d_rgb(r: u8, g: u8, b: u8) -> D2D1_COLOR_F {
     }
 }
 
-pub const fn d2d_rgba(r: u8, g: u8, b: u8, a: u8) -> D2D1_COLOR_F {
+pub(crate) const fn d2d_rgba(r: u8, g: u8, b: u8, a: u8) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: r as f32 / 255.0,
         g: g as f32 / 255.0,
@@ -48,11 +48,11 @@ pub const fn d2d_rgba(r: u8, g: u8, b: u8, a: u8) -> D2D1_COLOR_F {
     }
 }
 
-pub const fn colorref(r: u8, g: u8, b: u8) -> COLORREF {
+pub(crate) const fn colorref(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
-pub fn parse_hex_color(hex: &str, fallback: D2D1_COLOR_F) -> D2D1_COLOR_F {
+pub(crate) fn parse_hex_color(hex: &str, fallback: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let s = hex.trim().trim_start_matches('#');
     if s.len() != 6 {
         return fallback;
@@ -69,7 +69,7 @@ pub fn parse_hex_color(hex: &str, fallback: D2D1_COLOR_F) -> D2D1_COLOR_F {
     d2d_rgb(r, g, b)
 }
 
-pub fn is_system_dark() -> bool {
+pub(crate) fn is_system_dark() -> bool {
     let mut hkey = HKEY::default();
     let sub = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     unsafe {
@@ -96,7 +96,7 @@ pub fn is_system_dark() -> bool {
     true
 }
 
-pub fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
+pub(crate) fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
     // Audit item 14: explicit maximum-contrast palette (pure black/white,
     // thick visible borders, saturated focus accent) independent of the OS
     // light/dark preference. OS forced-colors detection is not wired up;
@@ -182,7 +182,7 @@ pub fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
 }
 
 /// Returns crisp dark (`#111827`) or white (`#FFFFFF`) foreground text for an accent fill color.
-pub fn contrast_fg(bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
+pub(crate) fn contrast_fg(bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
     if lum > 0.45 {
         d2d_rgb(17, 24, 39)
@@ -191,7 +191,7 @@ pub fn contrast_fg(bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
     }
 }
 
-pub fn shell_metrics(density: UiDensity) -> (f32, f32) {
+pub(crate) fn shell_metrics(density: UiDensity) -> (f32, f32) {
     match density {
         UiDensity::Compact => (34.0, 36.0),
         UiDensity::Comfortable => (38.0, 40.0),

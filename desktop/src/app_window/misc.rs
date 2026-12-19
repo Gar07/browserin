@@ -252,7 +252,7 @@ pub(super) fn measure_font_line_height_px(hwnd: HWND, font: HFONT, fallback_px: 
     }
 }
 
-pub fn compute_centered_edit_box(omni_y_px: i32, omni_h_px: i32, text_h_px: i32) -> (i32, i32) {
+pub(crate) fn compute_centered_edit_box(omni_y_px: i32, omni_h_px: i32, text_h_px: i32) -> (i32, i32) {
     let max_h = (omni_h_px - 4).max(16);
     let ed_h = text_h_px.clamp(16, max_h);
     let ed_y = omni_y_px + ((omni_h_px - ed_h) / 2);
@@ -398,7 +398,7 @@ pub(super) fn local_utc_offset_secs() -> i64 {
 }
 
 
-pub fn compute_tab_width(avail_width_dip: f32, count: usize) -> f32 {
+pub(crate) fn compute_tab_width(avail_width_dip: f32, count: usize) -> f32 {
     if count == 0 {
         return 190.0;
     }

@@ -1,13 +1,13 @@
 use super::*;
 
-pub struct BookmarkTargetOption {
+pub(crate) struct BookmarkTargetOption {
     pub profile_id: Option<String>,
     pub label: String,
     pub badge_color: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BookmarkModalOutcome {
+pub(crate) enum BookmarkModalOutcome {
     Save {
         title: String,
         folder: String,

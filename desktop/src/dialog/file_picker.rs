@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn pick_folder(owner: HWND, initial_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn pick_folder(owner: HWND, initial_dir: Option<&Path>) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
         let opts = dialog.GetOptions().ok()?;
@@ -52,7 +52,7 @@ fn pick_open_file(owner: HWND, filter_str: &str, title_str: &str) -> Option<Path
     }
 }
 
-pub fn pick_open_zip(owner: HWND) -> Option<PathBuf> {
+pub(crate) fn pick_open_zip(owner: HWND) -> Option<PathBuf> {
     pick_open_file(
         owner,
         "Browserin Profile (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
@@ -60,7 +60,7 @@ pub fn pick_open_zip(owner: HWND) -> Option<PathBuf> {
     )
 }
 
-pub fn pick_open_html(owner: HWND) -> Option<PathBuf> {
+pub(crate) fn pick_open_html(owner: HWND) -> Option<PathBuf> {
     pick_open_file(
         owner,
         "Bookmark HTML (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0",
@@ -68,7 +68,7 @@ pub fn pick_open_html(owner: HWND) -> Option<PathBuf> {
     )
 }
 
-pub fn pick_open_torrent(owner: HWND) -> Option<PathBuf> {
+pub(crate) fn pick_open_torrent(owner: HWND) -> Option<PathBuf> {
     pick_open_file(
         owner,
         "Berkas Torrent (*.torrent)\0*.torrent\0All Files (*.*)\0*.*\0\0",
@@ -109,7 +109,7 @@ fn pick_save_file(
     }
 }
 
-pub fn pick_save_zip(owner: HWND, default_name: &str) -> Option<PathBuf> {
+pub(crate) fn pick_save_zip(owner: HWND, default_name: &str) -> Option<PathBuf> {
     pick_save_file(
         owner,
         default_name,
@@ -119,7 +119,7 @@ pub fn pick_save_zip(owner: HWND, default_name: &str) -> Option<PathBuf> {
     )
 }
 
-pub fn pick_save_html(owner: HWND, default_name: &str) -> Option<PathBuf> {
+pub(crate) fn pick_save_html(owner: HWND, default_name: &str) -> Option<PathBuf> {
     pick_save_file(
         owner,
         default_name,

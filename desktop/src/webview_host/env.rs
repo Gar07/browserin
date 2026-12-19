@@ -1,6 +1,6 @@
 use super::*;
 
-pub struct EnvCache {
+pub(crate) struct EnvCache {
     pub(super) envs: RefCell<HashMap<String, ICoreWebView2Environment>>,
     pub(super) live_dirs: RefCell<HashSet<String>>,
     pub(super) closing_envs: RefCell<HashMap<String, (ICoreWebView2Environment, i64)>>,

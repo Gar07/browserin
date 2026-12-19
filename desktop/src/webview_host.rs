@@ -107,10 +107,10 @@ pub use download_ops::{
 pub use env::EnvCache;
 pub use helpers::{check_webview2_runtime, map_accelerator_key, read_process_memory_mb};
 
-pub const WM_APP_EVENT: u32 = WM_APP + 42;
+pub(crate) const WM_APP_EVENT: u32 = WM_APP + 42;
 
 #[derive(Debug)]
-pub enum AppEvent {
+pub(crate) enum AppEvent {
     WebViewCreated {
         tab_id: String,
         pid: u32,
@@ -351,11 +351,11 @@ pub enum AppEvent {
     },
 }
 
-pub fn mobile_ctrl_key(tab_id: &str) -> String {
+pub(crate) fn mobile_ctrl_key(tab_id: &str) -> String {
     format!("{tab_id}::mobile")
 }
 
-pub fn split_ctrl_key(raw: &str) -> (&str, PaneRole) {
+pub(crate) fn split_ctrl_key(raw: &str) -> (&str, PaneRole) {
     if let Some(base) = raw.strip_suffix("::mobile") {
         (base, PaneRole::Mobile)
     } else {
@@ -363,7 +363,7 @@ pub fn split_ctrl_key(raw: &str) -> (&str, PaneRole) {
     }
 }
 
-pub fn post_event(hwnd: HWND, tx: &Sender<AppEvent>, ev: AppEvent) {
+pub(crate) fn post_event(hwnd: HWND, tx: &Sender<AppEvent>, ev: AppEvent) {
     let _ = tx.send(ev);
     unsafe {
         let _ = PostMessageW(Some(hwnd), WM_APP_EVENT, WPARAM(0), LPARAM(0));
@@ -372,7 +372,7 @@ pub fn post_event(hwnd: HWND, tx: &Sender<AppEvent>, ev: AppEvent) {
 
 
 #[derive(Clone)]
-pub struct TabWebView {
+pub(crate) struct TabWebView {
     pub controller: ICoreWebView2Controller,
     pub core: ICoreWebView2,
     dev_hooks_installed: Rc<Cell<bool>>,
@@ -386,11 +386,11 @@ pub struct TabWebView {
 /// They live in the same controllers map as tab controllers but are
 /// never in `tabs`, never laid out by `layout_children`, and are kept
 /// invisible with 1x1 bounds.
-pub const AI_TEXT_CTRL_ID: &str = "ai-hidden-text";
-pub const AI_IMAGE_CTRL_ID: &str = "ai-hidden-image";
+pub(crate) const AI_TEXT_CTRL_ID: &str = "ai-hidden-text";
+pub(crate) const AI_IMAGE_CTRL_ID: &str = "ai-hidden-image";
 
 #[derive(Clone)]
-pub struct TabSpawnParams {
+pub(crate) struct TabSpawnParams {
     pub tab_id: String,
     pub profile_id: String,
     pub profile_name: String,

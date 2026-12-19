@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::webview_host::{post_event, AppEvent};
 
-pub fn check_github_release_async(current_version: String, hwnd: HWND, tx: Sender<AppEvent>) {
+pub(crate) fn check_github_release_async(current_version: String, hwnd: HWND, tx: Sender<AppEvent>) {
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
         let hwnd = HWND(hwnd_raw as *mut _);
@@ -42,7 +42,7 @@ pub fn check_github_release_async(current_version: String, hwnd: HWND, tx: Sende
     });
 }
 
-pub fn download_update_async(
+pub(crate) fn download_update_async(
     url: String,
     file_name: String,
     checksums_url: Option<String>,
@@ -119,7 +119,7 @@ fn verify_downloaded_update(
     }
 }
 
-pub fn launch_downloaded_update(path: &Path) {
+pub(crate) fn launch_downloaded_update(path: &Path) {
     let target = if path
         .extension()
         .and_then(|s| s.to_str())

@@ -38,7 +38,7 @@ const ROW_H: f32 = 36.0;
 const PAD: f32 = 4.0;
 
 #[derive(Clone)]
-pub struct MenuRow {
+pub(crate) struct MenuRow {
     pub id: String,
     pub label: String,
     pub badge_color: Option<String>,
@@ -46,7 +46,7 @@ pub struct MenuRow {
 }
 
 #[derive(Clone)]
-pub enum PopupContent {
+pub(crate) enum PopupContent {
     Suggestions {
         items: Vec<Suggestion>,
         selected: i32,
@@ -128,7 +128,7 @@ struct PopupInner {
     visible: RefCell<bool>,
 }
 
-pub struct FloatingPopup {
+pub(crate) struct FloatingPopup {
     inner: Rc<PopupInner>,
 }
 

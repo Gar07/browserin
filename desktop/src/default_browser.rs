@@ -18,7 +18,7 @@ const PROG_ID: &str = "BrowserinHTML";
 const APP_NAME: &str = "Browserin";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DefaultBrowserStatus {
+pub(crate) enum DefaultBrowserStatus {
     NotRegistered,
     RegisteredNotDefault,
     Default,
@@ -261,29 +261,29 @@ fn query_status_with_layout(layout: &RegistryLayout) -> DefaultBrowserStatus {
     }
 }
 
-pub fn notify_shell_associations_changed() {
+pub(crate) fn notify_shell_associations_changed() {
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 }
 
-pub fn register_default_browser(exe_path: &Path) -> Result<(), String> {
+pub(crate) fn register_default_browser(exe_path: &Path) -> Result<(), String> {
     register_with_layout(&RegistryLayout::production(), exe_path)?;
     notify_shell_associations_changed();
     Ok(())
 }
 
-pub fn unregister_default_browser() -> Result<(), String> {
+pub(crate) fn unregister_default_browser() -> Result<(), String> {
     unregister_with_layout(&RegistryLayout::production())?;
     notify_shell_associations_changed();
     Ok(())
 }
 
-pub fn query_default_browser_status() -> DefaultBrowserStatus {
+pub(crate) fn query_default_browser_status() -> DefaultBrowserStatus {
     query_status_with_layout(&RegistryLayout::production())
 }
 
-pub fn open_windows_default_apps_settings() -> Result<(), String> {
+pub(crate) fn open_windows_default_apps_settings() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Gagal membaca lokasi aplikasi: {e}"))?;
     register_default_browser(&exe)?;
     let ret = unsafe {

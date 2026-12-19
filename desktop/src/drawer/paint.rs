@@ -20,7 +20,7 @@ mod profiles;
 mod workspaces;
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint_drawer(
+pub(crate) fn paint_drawer(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,

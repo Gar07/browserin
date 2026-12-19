@@ -39,7 +39,7 @@ pub(super) fn cookie_header_from_list(list_opt: Option<ICoreWebView2CookieList>)
     }
 }
 
-pub fn check_webview2_runtime() -> Result<String, String> {
+pub(crate) fn check_webview2_runtime() -> Result<String, String> {
     let mut raw = PWSTR::null();
     let hr = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut raw) };
     if hr.is_err() || raw.is_null() {
@@ -56,7 +56,7 @@ pub fn check_webview2_runtime() -> Result<String, String> {
     Ok(ver)
 }
 
-pub fn read_process_memory_mb(pid: u32) -> Option<u64> {
+pub(crate) fn read_process_memory_mb(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
     }
@@ -76,7 +76,7 @@ pub fn read_process_memory_mb(pid: u32) -> Option<u64> {
     }
 }
 
-pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
+pub(crate) fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
     // Audit item 14 keyboard audit additions: Alt+Arrow navigation and
     // Ctrl+PageUp/PageDown tab switching (work from page focus too).
     if alt && !ctrl {

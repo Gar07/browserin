@@ -272,7 +272,7 @@ unsafe extern "system" fn chip_modal_wnd_proc(
 }
 
 /// Displays a focused per-profile DNS configuration dialog (`<= 2` inputs per `modal-usage.md`).
-pub fn show_profile_dns_modal(
+pub(crate) fn show_profile_dns_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
@@ -316,7 +316,7 @@ pub fn show_profile_dns_modal(
 }
 
 /// Displays a focused per-profile Proxy configuration dialog (`Direct`, `HTTP`, `SOCKS5`).
-pub fn show_profile_proxy_modal(
+pub(crate) fn show_profile_proxy_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,

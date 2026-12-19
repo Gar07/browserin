@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn create_browser_window(
+pub(crate) fn create_browser_window(
     core: Arc<CoreContext>,
     webview2_version: String,
     factories: Rc<D2dFactorySet>,

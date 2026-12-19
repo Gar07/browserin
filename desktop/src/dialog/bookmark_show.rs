@@ -3,7 +3,7 @@ use super::bookmark::*;
 use super::modal::*;
 
 #[allow(clippy::too_many_arguments)]
-pub fn show_bookmark_modal(
+pub(crate) fn show_bookmark_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,
