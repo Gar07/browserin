@@ -21,7 +21,7 @@ impl PasswordVaultManager {
         *kg = None;
     }
 
-    fn get_or_load_key(&self) -> Result<VaultKeyGuard, String> {
+    pub(super) fn get_or_load_key(&self) -> Result<VaultKeyGuard, String> {
         let mut kg = self.vault_key.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref k) = *kg {
             return Ok(k.clone());
@@ -31,7 +31,7 @@ impl PasswordVaultManager {
         Ok(loaded)
     }
 
-    fn file_for(&self, profile_id: &str) -> PathBuf {
+    pub(super) fn file_for(&self, profile_id: &str) -> PathBuf {
         let safe: String = profile_id
             .chars()
             .map(|c| {
@@ -45,7 +45,7 @@ impl PasswordVaultManager {
         self.dir.join(format!("{safe}.vault"))
     }
 
-    fn record_load_error(&self, profile_id: &str, error: String) {
+    pub(super) fn record_load_error(&self, profile_id: &str, error: String) {
         self.load_errors
             .lock()
             .unwrap()
@@ -73,7 +73,7 @@ impl PasswordVaultManager {
         Ok(())
     }
 
-    fn with_vault<T>(
+    pub(super) fn with_vault<T>(
         &self,
         profile_id: &str,
         f: impl FnOnce(&mut ProfilePasswordVault, &Path, Option<&VaultKeyGuard>) -> T,
@@ -100,7 +100,7 @@ impl PasswordVaultManager {
         f(vault, &path, key_opt.as_ref())
     }
 
-    fn with_vault_mut<T>(
+    pub(super) fn with_vault_mut<T>(
         &self,
         profile_id: &str,
         f: impl FnOnce(&mut ProfilePasswordVault, &Path, Option<&VaultKeyGuard>) -> Result<T, String>,

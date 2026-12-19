@@ -19,7 +19,7 @@ impl AdblockManager {
         }
     }
 
-    fn engine(&self) -> &Engine {
+    pub(super) fn engine(&self) -> &Engine {
         self.engine
             .get_or_init(|| build_engine_from_bundled(self.cache_path.as_ref()))
     }
@@ -65,7 +65,7 @@ impl AdblockManager {
         }
     }
 
-    fn consume_or_match_link_intent(&self, tab_id: &str, target_url: &str, now_ms: u64) -> bool {
+    pub(super) fn consume_or_match_link_intent(&self, tab_id: &str, target_url: &str, now_ms: u64) -> bool {
         if tab_id.is_empty() {
             return false;
         }
@@ -127,7 +127,7 @@ impl AdblockManager {
         }
     }
 
-    fn record_block_hit(&self, tab_id: &str, page_host: &str) {
+    pub(super) fn record_block_hit(&self, tab_id: &str, page_host: &str) {
         if !tab_id.is_empty() {
             let mut map = self.tab_stats.lock().unwrap_or_else(|e| e.into_inner());
             let entry = map
