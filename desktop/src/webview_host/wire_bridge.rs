@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wire_web_message(
     parent_hwnd: HWND,
     core: &ICoreWebView2,
