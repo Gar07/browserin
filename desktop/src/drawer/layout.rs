@@ -28,7 +28,6 @@ pub fn compute_monitor_tab_rects(area_x: f32, area_w: f32, y: f32, h: f32) -> [L
     compute_subtab_rects(area_x, area_w, y, h, [0.68_f32, 1.14, 1.09, 1.09])
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 
 pub fn compute_toolbox_split_geometry(
     area_x: f32,

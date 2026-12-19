@@ -1,7 +1,7 @@
 use super::*;
 use super::widgets2::*;
 
-pub(super) fnformat_bytes(bytes: u64) -> String {
+pub(super) fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -14,7 +14,7 @@ pub(super) fnformat_bytes(bytes: u64) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_anchor_link(
+pub(super) fn draw_anchor_link(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -49,7 +49,7 @@ pub(super) struct DownloadRowActionRects {
     pub(super) folder_link: LogicalRect,
 }
 
-pub(super) fncompute_download_item_action_rects(
+pub(super) fn compute_download_item_action_rects(
     row_x: f32,
     row_y: f32,
     row_w: f32,
@@ -68,7 +68,7 @@ pub(super) fncompute_download_item_action_rects(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_empty_state_card(
+pub(super) fn draw_empty_state_card(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -106,7 +106,7 @@ pub(super) fndraw_empty_state_card(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_search_box(
+pub(super) fn draw_search_box(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -147,7 +147,7 @@ pub(super) fndraw_search_box(
     }
 }
 
-pub(super) fndraw_subtle_remove_btn(
+pub(super) fn draw_subtle_remove_btn(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -170,7 +170,7 @@ pub(super) fndraw_subtle_remove_btn(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_small_pill(
+pub(super) fn draw_small_pill(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     r: LogicalRect,
@@ -187,7 +187,7 @@ pub(super) fndraw_small_pill(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_dropdown(
+pub(super) fn draw_dropdown(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -234,17 +234,17 @@ pub(super) fndraw_dropdown(
     );
 }
 
-struct SettingGroupRow<'a> {
-    label: &'a str,
-    tooltip_key: &'static str,
-    tooltip: String,
-    value: String,
-    badge_color: Option<&'a str>,
-    dropdown: DropdownKind,
+pub(super) struct SettingGroupRow<'a> {
+    pub(super) label: &'a str,
+    pub(super) tooltip_key: &'static str,
+    pub(super) tooltip: String,
+    pub(super) value: String,
+    pub(super) badge_color: Option<&'a str>,
+    pub(super) dropdown: DropdownKind,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_setting_group_card(
+pub(super) fn draw_setting_group_card(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,

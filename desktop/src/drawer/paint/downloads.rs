@@ -11,11 +11,13 @@ pub(super) fn paint_body_downloads(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
+    body_hover: Option<(f32, f32)>,
     data: &DrawerSnapshot,
     x: f32,
     card_w: f32,
     scroll_top: f32,
     clip_bottom: f32,
+    hits: &mut Vec<DrawerHit>,
     y: f32,
     mut unscroll_h: f32,
 ) -> f32 {
@@ -96,11 +98,11 @@ pub(super) fn paint_body_downloads(
             let row_r = LogicalRect::new(x + 8.0, ry, card_w - 16.0, row_h);
         match row {
             UnifiedDownloadRow::Http(dl) => {
-                downloads_http::paint_row_http(rt, f, pal, body_hover, x, card_w, scroll_top, clip_bottom, &mut hits, dl, idx, row_r, sep_col, open_link_w, dir_link_w);
+                downloads_http::paint_row_http(rt, f, pal, body_hover, x, card_w, scroll_top, clip_bottom, &mut hits, dl, idx, row_r, sep_col, open_link_w, dir_link_w, ry);
                 ry += row_h;
             }
             UnifiedDownloadRow::Torrent(tor) => {
-                downloads_torrent::paint_row_torrent(rt, f, pal, body_hover, x, card_w, scroll_top, clip_bottom, &mut hits, tor, idx, row_r, sep_col, open_link_w, dir_link_w);
+                downloads_torrent::paint_row_torrent(rt, f, pal, body_hover, x, card_w, scroll_top, clip_bottom, &mut hits, tor, idx, row_r, sep_col, open_link_w, dir_link_w, ry);
                 ry += row_h;
             }
         }

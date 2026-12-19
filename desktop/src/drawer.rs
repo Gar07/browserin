@@ -97,6 +97,7 @@ pub const AI_PROMPT_BOX_H: f32 = 84.0;
 /// caches a decode failure so paint does not retry the file I/O
 /// on every frame.
 pub type AiImageBitmapCache = HashMap<String, Option<ID2D1Bitmap>>;
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropdownKind {
     AppMode,
     Theme,

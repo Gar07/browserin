@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fncompact_folder_label(full_path: &str) -> String {
+pub(super) fn compact_folder_label(full_path: &str) -> String {
     let trimmed = full_path.trim();
     if trimmed.is_empty() {
         return "Bawaan OS".to_string();
@@ -14,7 +14,7 @@ pub(super) fncompact_folder_label(full_path: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fndraw_btn(
+pub(super) fn draw_btn(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -46,7 +46,7 @@ pub(super) fndraw_btn(
     draw_text(rt, &f.ui_11, label, r, fg, TextAlign::Center);
 }
 
-pub(super) fndraw_disabled_btn(
+pub(super) fn draw_disabled_btn(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -63,7 +63,7 @@ pub(super) fndraw_disabled_btn(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fndraw_subtab_strip<T: Copy + PartialEq, const N: usize>(
+pub(super) fn draw_subtab_strip<T: Copy + PartialEq, const N: usize>(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
     pal: ThemePalette,
@@ -150,7 +150,7 @@ pub fn has_pinned_subbar(tab: DrawerTab) -> bool {
 
 /// Greedy word-wrap for sidebar text blocks (AI chat transcript):
 /// splits on whitespace, hard-splits words wider than `max_w`.
-pub(super) fnwrap_text_for_drawer(
+pub(super) fn wrap_text_for_drawer(
     dwrite: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     text: &str,

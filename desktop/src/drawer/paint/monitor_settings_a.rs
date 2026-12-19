@@ -48,13 +48,6 @@ pub(super) fn paint_monitor_settings_a(
     let pw_val = if data.prefs.save_passwords { "Aktif" } else { "Mati" };
     let search_val = data.prefs.search_engine.label();
     let session_val = if data.prefs.session_restore_enabled { "Aktif" } else { "Mati" };
-    let ab_en_val = if data.prefs.adblock.enabled { "Aktif" } else { "Mati" };
-    let ab_lvl_val = match data.prefs.adblock.level {
-        roletab_core::adblock::AdblockLevel::Aggressive => "Agresif",
-        roletab_core::adblock::AdblockLevel::Standard => "Standar",
-    };
-    let ab_cos_val = if data.prefs.adblock.cosmetic_enabled { "Aktif" } else { "Mati" };
-    let ab_info = roletab_core::adblock::bundled_filter_info();
 
     let dl_loc_val = if data.has_custom_downloads_dir {
         compact_folder_label(&data.downloads_dir_display)

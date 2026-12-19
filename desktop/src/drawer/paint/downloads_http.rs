@@ -21,6 +21,7 @@ pub(super) fn paint_row_http(
     sep_col: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
     open_link_w: f32,
     dir_link_w: f32,
+    ry: f32,
 ) {
     let show_bar = matches!(
         dl.status,

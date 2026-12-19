@@ -20,6 +20,13 @@ pub(super) fn paint_monitor_settings_b1(
     mut y: f32,
     mut unscroll_h: f32,
 ) -> (f32, f32) {
+    let ab_en_val = if data.prefs.adblock.enabled { "Aktif" } else { "Mati" };
+    let ab_lvl_val = match data.prefs.adblock.level {
+        roletab_core::adblock::AdblockLevel::Aggressive => "Agresif",
+        roletab_core::adblock::AdblockLevel::Standard => "Standar",
+    };
+    let ab_cos_val = if data.prefs.adblock.cosmetic_enabled { "Aktif" } else { "Mati" };
+    let ab_info = roletab_core::adblock::bundled_filter_info();
     // 2b. Ad Blocker & Whitelist Domain
     let h_ab = draw_setting_group_card(
         rt,

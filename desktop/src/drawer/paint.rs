@@ -243,7 +243,7 @@ pub fn paint_drawer(
             y = r_y; unscroll_h = r_unscroll_h;
         }
         DrawerTab::Downloads => {
-            unscroll_h = downloads::paint_body_downloads(rt, f, pal, data, x, card_w, scroll_top, clip_bottom, y, unscroll_h);
+            unscroll_h = downloads::paint_body_downloads(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, y, unscroll_h);
         }
         DrawerTab::Workspaces => {
             let (r_y, r_unscroll_h) = workspaces::paint_body_workspaces(rt, f, pal, area, body_hover, data, x, card_w, scroll_top, &mut hits, y, unscroll_h);
