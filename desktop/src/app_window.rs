@@ -29,7 +29,9 @@ use roletab_core::mobile_sim::{
     compute_stage_layout, ColorSchemeMode, DevicePresetId, GeoPresetId, GeoRandomRadius,
     MobileOrientation, MobileSimConfig, MobileStageLayout, StageRect, UaPlatformMode, ZoomMode,
 };
-use roletab_core::omnibox::{build_suggestions_with_bookmarks, normalize_address_input, Suggestion};
+use roletab_core::omnibox::{
+    build_suggestions_with_bookmarks, normalize_address_input_with_engine, SearchEngine, Suggestion,
+};
 use roletab_core::passwords::{normalize_password_origin, should_prompt_password_save};
 use roletab_core::profile::{
     build_profile_proxy_url, clear_closed_profile_disk_data, clear_profile_cache_dirs,
@@ -46,6 +48,10 @@ use roletab_core::profile_transfer::{
 use roletab_core::responsive::{
     compute_split_layout, DesktopTargetPreset, MobilePreset, PaneRole, ResponsiveSplitConfig,
     SplitLayout, SplitRect, UrlSyncGuard,
+};
+use roletab_core::session::{
+    build_saved_session, clear_session_files, load_session, save_session, session_path_for,
+    SavedSession, SessionTabInput,
 };
 use roletab_core::state::{
     compute_dedup_memory_mb, compute_idle_sleep_candidates, compute_next_zoom,
@@ -84,12 +90,13 @@ use windows::Win32::UI::Controls::{EM_SETSEL, MARGINS};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_SHIFT,
+    VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW,
     IsIconic, IsZoomed, KillTimer, LoadImageW, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
     PostQuitMessage, RegisterClassExW, SendMessageW,
     SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
@@ -152,6 +159,7 @@ const TIMER_HISTORY_FLUSH: usize = 102;
 const TIMER_SLEEP_TICK: usize = 103;
 const TIMER_PASSWORD_REVEAL: usize = 104;
 const TIMER_CLIPBOARD_CLEAR: usize = 105;
+const TIMER_SESSION_SAVE: usize = 106;
 /// How long a revealed vault password stays visible before auto-hiding.
 const PASSWORD_REVEAL_SECS: u64 = 15;
 /// How long a copied vault password stays on the clipboard before the
@@ -1119,6 +1127,14 @@ pub struct BrowserWindow {
     monitor_dns_profile_id: Option<String>,
     revealed_password_id: Option<String>,
     clipboard_secret: Option<String>,
+    /// Recently closed regular tabs for Ctrl+Shift+T (audit item 15).
+    /// Ephemeral tabs are never pushed here.
+    closed_tabs: Vec<ClosedTab>,
+    /// Session snapshot loaded at startup, waiting for the restore prompt
+    /// (audit item 15); taken when the prompt is queued.
+    pending_session_restore: Option<SavedSession>,
+    /// Last drawer-action result shown in the drawer (audit item 19).
+    action_notice: Option<String>,
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
@@ -1208,6 +1224,16 @@ enum PendingModal {
     },
     MobileCustomDevice(String),
     MobileCustomCoords(String),
+    RestoreSession { session: SavedSession },
+}
+
+/// A regular tab captured at close time for Ctrl+Shift+T reopen (item 15).
+#[derive(Debug, Clone)]
+struct ClosedTab {
+    profile_id: String,
+    url: String,
+    title: String,
+    is_pinned: bool,
 }
 
 fn unix_now_secs() -> u64 {
@@ -1430,6 +1456,9 @@ pub fn create_browser_window(
         monitor_dns_profile_id: None,
         revealed_password_id: None,
         clipboard_secret: None,
+        closed_tabs: Vec::new(),
+        pending_session_restore: None,
+        action_notice: None,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
@@ -1477,8 +1506,40 @@ pub fn create_browser_window(
         let notifier = bw.download_notifier();
         bw.core.torrents.set_notify(notifier);
         bw.enforce_cache_limit_now(true);
+        // Audit item 15: with session restore opted in and no explicit CLI
+        // URL, load the previous session first and offer to restore it
+        // instead of opening the default blank tab right away. The prompt
+        // is queued now (unlocked) or right after unlock (locked).
+        let session_candidate = if init_url.is_none()
+            && bw
+                .core
+                .preferences
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .session_restore_enabled
+        {
+            match load_session(&session_path_for(&bw.core.profiles_store_path)) {
+                Ok(Some(s)) if !s.tabs.is_empty() => Some(s),
+                Ok(_) => None,
+                Err(e) => {
+                    eprintln!("ERROR memuat sesi tersimpan: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let has_session_candidate = session_candidate.is_some();
+        if let Some(s) = session_candidate {
+            bw.pending_session_restore = Some(s);
+        }
         if bw.core.lock.is_locked() {
             bw.pending_startup_tab = Some((init_profile_key, init_ephemeral, init_url));
+        } else if has_session_candidate {
+            // Defer the default tab: the restore prompt decides whether it
+            // opens (decline) or the restored tabs replace it (accept).
+            bw.pending_startup_tab = Some((init_profile_key, init_ephemeral, init_url));
+            bw.queue_session_restore_modal();
         } else {
             bw.open_tab(init_profile_key, init_ephemeral, init_url.as_deref());
         }
@@ -1512,15 +1573,20 @@ fn create_ui_font(dpi: u32, pt: f32) -> HFONT {
 }
 
 fn get_edit_text(ed: HWND) -> String {
-    let mut buf = [0_u16; 2048];
-    let len = unsafe { GetWindowTextW(ed, &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..len])
+    // Audit item 19: size the buffer from the control's actual text length
+    // instead of truncating at a fixed 2048 UTF-16 units.
+    unsafe {
+        let len = GetWindowTextLengthW(ed).max(0) as usize;
+        let mut buf = vec![0_u16; len + 1];
+        let copied = GetWindowTextW(ed, &mut buf).max(0) as usize;
+        String::from_utf16_lossy(&buf[..copied.min(len)])
+    }
 }
 
 impl BrowserWindow {
     pub fn open_tab(&mut self, profile_key: String, is_ephemeral: bool, target_url: Option<&str>) {
         let tab_id = format!("tab-{}", uuid::Uuid::new_v4().simple());
-        let (prof_id, display_name, color, data_dir, proxy_url, default_url) = if is_ephemeral {
+        let (prof_id, display_name, color, data_dir, proxy_url, default_url, effective_ephemeral) = if is_ephemeral {
             // The ephemeral *controller* runs in WebView2 in-private mode, so
             // session data (cookies, storage, cache) lives in memory and is
             // never written to disk. `data_dir` remains only as the
@@ -1534,44 +1600,101 @@ impl BrowserWindow {
                 dir.display().to_string(),
                 None,
                 None,
+                true,
             )
         } else {
-            let rec = match find_profile_record(
+            // Audit item 19: an unknown profile key must NEVER silently
+            // create a new profile (or panic). Fall back to the existing
+            // default/first profile; only a genuine first run (empty
+            // store) bootstraps "Default", and if even that fails the tab
+            // opens ephemeral instead of unwrapping a panic.
+            let rec_opt = match find_profile_record(
                 &self.core.profiles_dir,
                 &self.core.profiles_store_path,
                 &self.core.profile_names_path,
                 &profile_key,
             ) {
-                Some(r) => r,
-                None => create_profile_record(
-                    &self.core.profiles_dir,
-                    &self.core.profiles_store_path,
-                    &self.core.profile_names_path,
-                    &profile_key,
-                    None,
-                    None,
-                )
-                .unwrap_or_else(|_| create_profile_record(
-                    &self.core.profiles_dir,
-                    &self.core.profiles_store_path,
-                    &self.core.profile_names_path,
-                    "Default",
-                    None,
-                    None,
-                ).unwrap()),
+                Some(r) => Some(r),
+                None => {
+                    let def_pref = self
+                        .core
+                        .preferences
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .default_profile
+                        .clone();
+                    let list = sync_profiles_store(
+                        &self.core.profiles_dir,
+                        &self.core.profiles_store_path,
+                        &self.core.profile_names_path,
+                        def_pref.as_deref(),
+                    );
+                    if let Some(r) = list.iter().find(|r| r.is_default).or(list.first()).cloned() {
+                        eprintln!(
+                            "Profil untuk kunci '{profile_key}' tidak ditemukan; memakai profil existing '{}'.",
+                            r.name
+                        );
+                        Some(r)
+                    } else {
+                        match create_profile_record(
+                            &self.core.profiles_dir,
+                            &self.core.profiles_store_path,
+                            &self.core.profile_names_path,
+                            "Default",
+                            None,
+                            None,
+                        ) {
+                            Ok(r) => Some(r),
+                            Err(e) => {
+                                eprintln!("Gagal membuat profil bootstrap Default: {e}");
+                                None
+                            }
+                        }
+                    }
+                }
             };
-            let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
-            let _ = std::fs::create_dir_all(&dir);
-            let proxy = build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
-                .ok()
-                .flatten()
-                .map(|u| u.to_string());
-            touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
-            (rec.id, rec.name, rec.color, dir.display().to_string(), proxy, rec.default_url)
+            match rec_opt {
+                Some(rec) => {
+                    let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let proxy = build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
+                        .ok()
+                        .flatten()
+                        .map(|u| u.to_string());
+                    touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
+                    (
+                        rec.id,
+                        rec.name,
+                        rec.color,
+                        dir.display().to_string(),
+                        proxy,
+                        rec.default_url,
+                        false,
+                    )
+                }
+                None => {
+                    let dir = self.core.ephemeral_dir.join(&tab_id);
+                    (
+                        format!("ephemeral-{tab_id}"),
+                        "Ephemeral".to_string(),
+                        EPHEMERAL_BADGE_COLOR.to_string(),
+                        dir.display().to_string(),
+                        None,
+                        None,
+                        true,
+                    )
+                }
+            }
         };
 
+        let search_engine = self
+            .core
+            .preferences
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .search_engine;
         let url = target_url
-            .and_then(|u| normalize_address_input(u).ok())
+            .and_then(|u| normalize_address_input_with_engine(u, search_engine).ok())
             .map(|u| u.to_string())
             .or(default_url)
             .unwrap_or_else(|| "about:blank".to_string());
@@ -1588,7 +1711,7 @@ impl BrowserWindow {
             profile_id: prof_id.clone(),
             profile_key: display_name.clone(),
             profile_color: color.clone(),
-            is_ephemeral,
+            is_ephemeral: effective_ephemeral,
             is_sleeping: false,
             is_pinned: false,
             is_playing_audio: false,
@@ -1618,14 +1741,14 @@ impl BrowserWindow {
             last_mobile_sim_sig: None,
             adblock_blocked: 0,
         });
-        if !is_ephemeral && self.monitor_dns_profile_id.is_none() {
+        if !effective_ephemeral && self.monitor_dns_profile_id.is_none() {
             self.monitor_dns_profile_id = Some(prof_id.clone());
         }
         self.activate_tab_by_id(&tab_id);
-        if !is_ephemeral && (self.pending_dns_profiles.contains(&prof_id) || self.pending_proxy_profiles.contains(&prof_id)) {
+        if !effective_ephemeral && (self.pending_dns_profiles.contains(&prof_id) || self.pending_proxy_profiles.contains(&prof_id)) {
             self.flush_pending_dns_and_spawn(&prof_id, &tab_id);
         } else {
-            if !is_ephemeral && !self.env_cache.is_live(&data_dir) {
+            if !effective_ephemeral && !self.env_cache.is_live(&data_dir) {
                 self.write_profile_dns_to_disk(&prof_id);
             }
             self.spawn_webview_for(&tab_id);
@@ -1633,6 +1756,7 @@ impl BrowserWindow {
         if target_url.is_none() {
             self.focus_url_bar_select_all();
         }
+        self.mark_session_dirty();
     }
 
     fn open_external_launch_target(&mut self, url: &str) {
@@ -2388,6 +2512,20 @@ impl BrowserWindow {
         }
         let is_eph = self.tabs[idx].entry.is_ephemeral;
         let data_dir = self.tabs[idx].data_dir.clone();
+        // Audit item 15: remember regular tabs for Ctrl+Shift+T reopen.
+        // Ephemeral tabs are deliberately never recorded.
+        if !is_eph && !self.tabs[idx].entry.url.trim().is_empty() {
+            let e = &self.tabs[idx].entry;
+            self.closed_tabs.push(ClosedTab {
+                profile_id: e.profile_id.clone(),
+                url: e.url.clone(),
+                title: e.title.clone(),
+                is_pinned: e.is_pinned,
+            });
+            if self.closed_tabs.len() > 20 {
+                self.closed_tabs.remove(0);
+            }
+        }
         {
             let mut ctrls = self.controllers.borrow_mut();
             if let Some(ctrl) = ctrls.remove(tab_id) {
@@ -2429,6 +2567,7 @@ impl BrowserWindow {
         } else {
             self.repaint();
         }
+        self.mark_session_dirty();
     }
 
     fn sleep_tab(&mut self, tab_id: &str) {
@@ -2453,8 +2592,23 @@ impl BrowserWindow {
     }
 
     fn navigate_active(&mut self, raw: &str) {
-        let Ok(url) = normalize_address_input(raw) else {
-            return;
+        let search_engine = self
+            .core
+            .preferences
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .search_engine;
+        let url = match normalize_address_input_with_engine(raw, search_engine) {
+            Ok(u) => u,
+            Err(e) => {
+                // Audit item 19: surface why navigation did not happen
+                // (e.g. search disabled) instead of silently doing nothing.
+                self.action_notice = Some(e);
+                if self.drawer.is_some() {
+                    self.sync_drawer(false);
+                }
+                return;
+            }
         };
         let url_str = url.to_string();
         let Some(id) = self.active_tab_id.clone() else {
@@ -2497,6 +2651,8 @@ impl BrowserWindow {
                 self.spawn_mobile_webview_for(&id);
             }
         }
+        self.action_notice = None;
+        self.mark_session_dirty();
         self.repaint();
     }
 
@@ -2705,6 +2861,145 @@ impl BrowserWindow {
         }
     }
 
+    // ---- Session restore (audit item 15) ----
+
+    fn session_path(&self) -> PathBuf {
+        session_path_for(&self.core.profiles_store_path)
+    }
+
+    fn session_restore_enabled(&self) -> bool {
+        self.core
+            .preferences
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_restore_enabled
+    }
+
+    /// Schedules a debounced session save (no-op while restore is off).
+    fn mark_session_dirty(&self) {
+        if self.session_restore_enabled() {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_SESSION_SAVE, 1_000, None);
+            }
+        }
+    }
+
+    fn save_session_now(&self, clean_shutdown: bool) {
+        let path = self.session_path();
+        if !self.session_restore_enabled() {
+            clear_session_files(&path);
+            return;
+        }
+        let inputs: Vec<SessionTabInput> = self
+            .tabs
+            .iter()
+            .map(|t| SessionTabInput {
+                profile_id: t.entry.profile_id.clone(),
+                url: t.entry.url.clone(),
+                title: t.entry.title.clone(),
+                is_pinned: t.entry.is_pinned,
+                is_ephemeral: t.entry.is_ephemeral,
+            })
+            .collect();
+        let active_idx = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().position(|t| t.entry.id == id));
+        let session = build_saved_session(&inputs, active_idx, clean_shutdown, unix_now_secs());
+        if session.tabs.is_empty() {
+            clear_session_files(&path);
+            return;
+        }
+        if let Err(e) = save_session(&path, &session) {
+            eprintln!("ERROR menyimpan sesi: {e}");
+        }
+    }
+
+    /// Moves a loaded startup session into the pending-modal slot and wakes
+    /// the message loop so the prompt executes promptly.
+    fn queue_session_restore_modal(&mut self) {
+        if let Some(session) = self.pending_session_restore.take() {
+            self.pending_modal = Some(PendingModal::RestoreSession { session });
+            let tx = self.tx.clone();
+            post_event(self.hwnd, &tx, AppEvent::DownloadListChanged);
+        }
+    }
+
+    /// Closes every tab without recording closed-tab history or opening a
+    /// replacement tab (used when restored tabs replace the startup tab).
+    fn close_all_tabs_silent(&mut self) {
+        let old_tabs: Vec<LocalTab> = std::mem::take(&mut self.tabs);
+        for t in &old_tabs {
+            {
+                let mut ctrls = self.controllers.borrow_mut();
+                if let Some(ctrl) = ctrls.remove(&t.entry.id) {
+                    ctrl.close();
+                }
+                if let Some(mctrl) = ctrls.remove(&mobile_ctrl_key(&t.entry.id)) {
+                    mctrl.close();
+                }
+            }
+            self.core.adblock.remove_tab_stats(&t.entry.id);
+            if t.entry.is_ephemeral {
+                let data_dir = t.data_dir.clone();
+                std::thread::spawn(move || {
+                    let _ = delete_dir_with_retry(
+                        &PathBuf::from(data_dir),
+                        5,
+                        std::time::Duration::from_millis(80),
+                    );
+                });
+            }
+        }
+        self.active_tab_id = None;
+    }
+
+    fn restore_session_tabs(&mut self, session: &SavedSession) {
+        self.pending_startup_tab = None;
+        self.close_all_tabs_silent();
+        for t in &session.tabs {
+            self.open_tab(t.profile_id.clone(), false, Some(&t.url));
+            if let Some(last) = self.tabs.last_mut() {
+                last.entry.is_pinned = t.is_pinned;
+                if !t.title.is_empty() {
+                    last.entry.title = t.title.clone();
+                }
+            }
+        }
+        if let Some(idx) = session.active_index {
+            if idx < self.tabs.len() {
+                let id = self.tabs[idx].entry.id.clone();
+                self.activate_tab_by_id(&id);
+            }
+        }
+        self.mark_session_dirty();
+    }
+
+    /// Reopens the most recently closed regular tab (Ctrl+Shift+T).
+    fn reopen_closed_tab(&mut self) {
+        let Some(closed) = self.closed_tabs.pop() else {
+            self.action_notice =
+                Some("Tidak ada tab tertutup yang dapat dibuka kembali.".to_string());
+            if self.drawer.is_some() {
+                self.sync_drawer(false);
+            }
+            return;
+        };
+        self.open_tab(closed.profile_id.clone(), false, Some(&closed.url));
+        if let Some(last) = self.tabs.last_mut() {
+            last.entry.is_pinned = closed.is_pinned;
+            if !closed.title.is_empty() {
+                last.entry.title = closed.title.clone();
+            }
+        }
+        let label = if closed.title.trim().is_empty() {
+            closed.url.clone()
+        } else {
+            closed.title.clone()
+        };
+        self.action_notice = Some(format!("Tab dibuka kembali: {label}"));
+    }
+
     fn lock_browser_now(&mut self) {
         if !self.core.lock.lock() {
             return;
@@ -2747,6 +3042,10 @@ impl BrowserWindow {
                 let queued_ext: Vec<String> = std::mem::take(&mut self.pending_external_urls);
                 for u in queued_ext {
                     self.open_external_launch_target(&u);
+                }
+                // Audit item 15: offer session restore right after unlock.
+                if self.pending_session_restore.is_some() {
+                    self.queue_session_restore_modal();
                 }
                 self.sync_url_edit();
                 self.layout_children();
@@ -3161,6 +3460,7 @@ impl BrowserWindow {
             bookmark_query: self.bookmark_query.clone(),
             bookmark_filter: self.bookmark_filter,
             bookmark_notice: self.bookmark_notice.clone(),
+            action_notice: self.action_notice.clone(),
             local_tz_offset_secs: local_utc_offset_secs(),
             now_ms: unix_now_ms(),
             profiles: summaries,
@@ -3417,6 +3717,17 @@ impl BrowserWindow {
 
             if is_active {
                 fill_rounded(&rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), 8.0, pal.toolbar_bg);
+                // Audit item 14: visible keyboard-focus ring on the active
+                // tab while the shell window itself holds focus.
+                if unsafe { GetFocus() == self.hwnd } {
+                    draw_rounded(
+                        &rt,
+                        LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 10.0),
+                        8.0,
+                        2.0,
+                        pal.accent,
+                    );
+                }
             } else if hovered {
                 fill_rounded(
                     &rt,
@@ -3619,11 +3930,18 @@ impl BrowserWindow {
             warning_title: None,
         });
 
-        // Omnibox background & focus border
+        // Omnibox background & focus border (audit item 14: thicker accent
+        // outline while the address bar has keyboard focus).
         fill_rounded(&rt, self.omnibox_rect, 8.0, pal.omnibox_bg);
         let edit_focused = unsafe { GetFocus() == self.url_edit };
         let omni_border = if edit_focused { pal.accent } else { pal.border };
-        draw_rounded(&rt, self.omnibox_rect, 8.0, 1.0, omni_border);
+        draw_rounded(
+            &rt,
+            self.omnibox_rect,
+            8.0,
+            if edit_focused { 2.0 } else { 1.0 },
+            omni_border,
+        );
 
         let (proto_ico, proto_col) = match self.active_tab() {
             Some(t) if t.entry.has_cert_warning => (IconKind::Warning, pal.danger),
@@ -4775,6 +5093,7 @@ impl BrowserWindow {
                 opt("theme:system", "Sistem", prefs.theme == ThemeMode::System),
                 opt("theme:dark", "Gelap", prefs.theme == ThemeMode::Dark),
                 opt("theme:light", "Terang", prefs.theme == ThemeMode::Light),
+                opt("theme:contrast", "Kontras Tinggi", prefs.theme == ThemeMode::HighContrast),
             ],
             DropdownKind::Density => vec![
                 opt("dens:comfortable", "Nyaman", prefs.ui_density == UiDensity::Comfortable),
@@ -4993,6 +5312,22 @@ impl BrowserWindow {
                     opt("ppx:socks5", "SOCKS5", cur == ProxyMode::Socks5),
                 ]
             }
+            DropdownKind::SearchEngine => SearchEngine::all()
+                .into_iter()
+                .map(|e| {
+                    let id = match e {
+                        SearchEngine::Google => "search:google",
+                        SearchEngine::Bing => "search:bing",
+                        SearchEngine::DuckDuckGo => "search:duckduckgo",
+                        SearchEngine::None => "search:none",
+                    };
+                    opt(id, e.label(), prefs.search_engine == e)
+                })
+                .collect(),
+            DropdownKind::SessionRestore => vec![
+                opt("sess:on", "Aktif", prefs.session_restore_enabled),
+                opt("sess:off", "Mati", !prefs.session_restore_enabled),
+            ],
             DropdownKind::DualViewDesktopPreset => {
                 let cur = self
                     .active_tab()
@@ -5227,6 +5562,7 @@ impl BrowserWindow {
                     "theme:system" => Some(ThemeMode::System),
                     "theme:dark" => Some(ThemeMode::Dark),
                     "theme:light" => Some(ThemeMode::Light),
+                    "theme:contrast" => Some(ThemeMode::HighContrast),
                     _ => None,
                 };
                 if let Some(theme) = next {
@@ -5295,6 +5631,49 @@ impl BrowserWindow {
                     let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.save_passwords = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
+                }
+                self.sync_drawer(false);
+            }
+            DropdownKind::SearchEngine => {
+                let next = match id {
+                    "search:google" => Some(SearchEngine::Google),
+                    "search:bing" => Some(SearchEngine::Bing),
+                    "search:duckduckgo" => Some(SearchEngine::DuckDuckGo),
+                    "search:none" => Some(SearchEngine::None),
+                    _ => None,
+                };
+                if let Some(engine) = next {
+                    {
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
+                        p.search_engine = engine;
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
+                    }
+                    self.action_notice = Some(format!(
+                        "Mesin pencari: {}.",
+                        engine.label()
+                    ));
+                    self.sync_drawer(false);
+                }
+            }
+            DropdownKind::SessionRestore => {
+                let on = id == "sess:on";
+                {
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
+                    p.session_restore_enabled = on;
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
+                }
+                if on {
+                    self.save_session_now(false);
+                    self.action_notice =
+                        Some("Pulihkan sesi aktif: tab reguler akan disimpan dan ditawarkan saat dibuka berikutnya.".into());
+                } else {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_SESSION_SAVE);
+                    }
+                    self.pending_session_restore = None;
+                    clear_session_files(&self.session_path());
+                    self.action_notice =
+                        Some("Pulihkan sesi mati: berkas sesi dihapus.".into());
                 }
                 self.sync_drawer(false);
             }
@@ -6229,8 +6608,9 @@ impl BrowserWindow {
                     if entry.engine == DownloadEngineKind::WebView {
                         self.env_cache.pause_webview_download(&id);
                         self.core.downloads.mark_webview_status(&id, DownloadStatus::Paused, None);
-                    } else {
-                        let _ = self.core.downloads.pause_segmented(&id);
+                    } else if !self.core.downloads.pause_segmented(&id) {
+                        self.action_notice =
+                            Some("Gagal menjeda unduhan: tugas tidak ditemukan.".into());
                     }
                     self.downloads = self.core.downloads.list();
                     self.sync_drawer(false);
@@ -6298,7 +6678,9 @@ impl BrowserWindow {
                 self.repaint();
             }
             DrawerAction::TorrentResume(id) => {
-                let _ = self.core.torrents.resume_task(&id);
+                if let Err(e) = self.core.torrents.resume_task(&id) {
+                    self.action_notice = Some(format!("Gagal melanjutkan torrent: {e}"));
+                }
                 self.torrents = self.core.torrents.snapshot_tasks();
                 self.sync_drawer(false);
                 self.repaint();
@@ -6334,10 +6716,16 @@ impl BrowserWindow {
                 let name = self.drawer_win.read_edit_text();
                 let entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
                 let specs = specs_from_open_tabs(&entries);
-                if create_workspace_preset(&self.core.workspaces_path, &name, specs, None).is_ok() {
-                    self.drawer_win.clear_edit();
-                    self.sync_drawer(false);
+                match create_workspace_preset(&self.core.workspaces_path, &name, specs, None) {
+                    Ok(_) => {
+                        self.drawer_win.clear_edit();
+                        self.action_notice = Some("Workspace dibuat.".into());
+                    }
+                    Err(e) => {
+                        self.action_notice = Some(format!("Gagal membuat workspace: {e}"));
+                    }
                 }
+                self.sync_drawer(false);
             }
             DrawerAction::WorkspaceLaunch(ws_id) => {
                 if let Some(ws) = load_workspaces(&self.core.workspaces_path).into_iter().find(|w| w.id == ws_id) {
@@ -6348,7 +6736,11 @@ impl BrowserWindow {
                 }
             }
             DrawerAction::WorkspaceDelete(ws_id) => {
-                let _ = delete_workspace_preset(&self.core.workspaces_path, &ws_id);
+                if let Err(e) = delete_workspace_preset(&self.core.workspaces_path, &ws_id) {
+                    self.action_notice = Some(format!("Gagal menghapus workspace: {e}"));
+                } else {
+                    self.action_notice = Some("Workspace dihapus.".into());
+                }
                 self.sync_drawer(false);
             }
             DrawerAction::TabSleep(tid) => {
@@ -6356,7 +6748,9 @@ impl BrowserWindow {
                 self.sync_drawer(false);
             }
             DrawerAction::ProfileSetDnsPreset(pid, mode) => {
-                let _ = self.apply_profile_dns_update(&pid, mode, None);
+                if let Err(e) = self.apply_profile_dns_update(&pid, mode, None) {
+                    self.action_notice = Some(format!("Gagal menerapkan DNS profil: {e}"));
+                }
                 self.sync_drawer(false);
                 self.repaint();
             }
@@ -6367,7 +6761,9 @@ impl BrowserWindow {
                 });
             }
             DrawerAction::ProfileSetProxyDirect(pid) => {
-                let _ = self.apply_profile_proxy_update(&pid, ProxyMode::Direct, None);
+                if let Err(e) = self.apply_profile_proxy_update(&pid, ProxyMode::Direct, None) {
+                    self.action_notice = Some(format!("Gagal menerapkan proxy profil: {e}"));
+                }
                 self.sync_drawer(false);
                 self.repaint();
             }
@@ -6451,15 +6847,26 @@ impl BrowserWindow {
                 match self.core.passwords.reset_vault(&pid) {
                     Ok(()) => {
                         self.hide_revealed_password();
+                        self.action_notice = Some("Brankas sandi direset.".into());
                     }
                     Err(e) => {
                         eprintln!("ERROR reset brankas sandi: {e}");
+                        self.action_notice = Some(format!("Gagal mereset brankas sandi: {e}"));
                     }
                 }
                 self.sync_drawer(false);
             }
             DrawerAction::PasswordResetNever(pid) => {
-                let _ = self.core.passwords.clear_never_origins(&pid);
+                match self.core.passwords.clear_never_origins(&pid) {
+                    Ok(()) => {
+                        self.action_notice =
+                            Some("Daftar origin tidak-pernah-simpan dibersihkan.".into());
+                    }
+                    Err(e) => {
+                        self.action_notice =
+                            Some(format!("Gagal membersihkan daftar never-save: {e}"));
+                    }
+                }
                 self.sync_drawer(false);
             }
             DrawerAction::ToggleSoundMuted => {
@@ -6740,6 +7147,9 @@ impl BrowserWindow {
                 }
             }
             "new_ephemeral_tab" => self.open_tab("ephemeral".into(), true, None),
+            "reopen_closed_tab" => self.reopen_closed_tab(),
+            "nav_back" => self.handle_action(HitAction::NavBack),
+            "nav_forward" => self.handle_action(HitAction::NavFwd),
             "focus_address_bar" => {
                 if self.is_fullscreen() {
                     self.exit_fullscreen(true);
@@ -8810,7 +9220,20 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                     }
                     BookmarkModalOutcome::Delete => {
                         if let Some(eid) = edit_id.as_deref() {
-                            let _ = core.bookmarks.remove_bookmark(eid);
+                            let mut bw = bundle.state.borrow_mut();
+                            match core.bookmarks.remove_bookmark(eid) {
+                                Ok(true) => {
+                                    bw.bookmark_notice = Some("Bookmark dihapus.".into());
+                                }
+                                Ok(false) => {
+                                    bw.bookmark_notice =
+                                        Some("Bookmark tidak ditemukan (sudah terhapus).".into());
+                                }
+                                Err(e) => {
+                                    bw.bookmark_notice =
+                                        Some(format!("Gagal menghapus bookmark: {e}"));
+                                }
+                            }
                         }
                     }
                 }
@@ -9514,6 +9937,35 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::RestoreSession { session } => {
+            // Audit item 15: opt-in restore prompt at startup.
+            let count = session.tabs.len();
+            let msg = if session.clean_shutdown {
+                format!("Pulihkan {count} tab dari sesi sebelumnya?")
+            } else {
+                format!(
+                    "Browserin tampaknya ditutup paksa pada sesi sebelumnya. Pulihkan {count} tab?"
+                )
+            };
+            let restore = show_warning_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Pulihkan Sesi Sebelumnya?",
+                &msg,
+                "Pulihkan",
+            );
+            let mut bw = bundle.state.borrow_mut();
+            if restore {
+                bw.restore_session_tabs(&session);
+            } else if bw.tabs.is_empty() {
+                if let Some((pk, eph, u)) = bw.pending_startup_tab.take() {
+                    bw.open_tab(pk, eph, u.as_deref());
+                }
+            }
+            bw.layout_children();
+            bw.repaint();
+        }
         PendingModal::ConfirmDeletePassword {
             profile_id,
             entry_id,
@@ -9531,10 +9983,17 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 &msg,
                 "Hapus",
             ) {
-                if let Err(e) = core.passwords.delete_entry(&profile_id, &entry_id) {
+                let delete_result = core.passwords.delete_entry(&profile_id, &entry_id);
+                // Audit item 19: report delete failures in the UI, not only stderr.
+                if let Err(e) = &delete_result {
                     eprintln!("ERROR menghapus kredensial: {e}");
                 }
                 let mut bw = bundle.state.borrow_mut();
+                if let Err(e) = delete_result {
+                    bw.action_notice = Some(format!("Gagal menghapus kata sandi: {e}"));
+                } else {
+                    bw.action_notice = Some("Kata sandi tersimpan dihapus.".into());
+                }
                 bw.hide_revealed_password();
                 bw.sync_drawer(false);
                 bw.repaint();
@@ -9946,6 +10405,11 @@ unsafe extern "system" fn main_wnd_proc(
                         clear_clipboard_if_matches(bw.hwnd, &expected);
                     }
                 }
+            } else if tid == TIMER_SESSION_SAVE {
+                let _ = KillTimer(Some(hwnd), TIMER_SESSION_SAVE);
+                if let Ok(bw) = bundle.state.try_borrow() {
+                    bw.save_session_now(false);
+                }
             }
             LRESULT(0)
         }
@@ -10101,7 +10565,8 @@ unsafe extern "system" fn main_wnd_proc(
             let vk = wparam.0 as u32;
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-            if let Some(act) = crate::webview_host::map_accelerator_key(vk, ctrl, shift) {
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+            if let Some(act) = crate::webview_host::map_accelerator_key(vk, ctrl, shift, alt) {
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
                     bw.handle_shortcut(act);
                 }
@@ -10124,6 +10589,8 @@ unsafe extern "system" fn main_wnd_proc(
             let _ = KillTimer(Some(hwnd), TIMER_SLEEP_TICK);
             {
                 let bw = bundle.state.borrow();
+                // Audit item 15: graceful exit rewrites the session clean.
+                bw.save_session_now(true);
                 bw.core.history.flush_dirty();
                 bw.core.passwords.clear_memory_cache();
                 bw.core

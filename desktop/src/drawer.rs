@@ -125,6 +125,8 @@ pub enum DropdownKind {
     ProfileProxy(String),
     DualViewDesktopPreset,
     DualViewMobilePreset,
+    SearchEngine,
+    SessionRestore,
 }
 
 #[derive(Clone, Debug)]
@@ -240,6 +242,9 @@ pub struct DrawerSnapshot {
     pub bookmark_query: String,
     pub bookmark_filter: BookmarkScopeFilter,
     pub bookmark_notice: Option<String>,
+    /// Generic result line for the last drawer action (audit item 19):
+    /// destructive/export outcomes are shown here instead of being swallowed.
+    pub action_notice: Option<String>,
     pub local_tz_offset_secs: i64,
     pub now_ms: u64,
     pub profiles: Vec<ProfileSummary>,
@@ -1433,6 +1438,26 @@ pub fn paint_drawer(
 
     let mut y = content_start_y - scroll_y.max(0.0);
     let mut unscroll_h = pad * 2.0;
+
+    // Audit item 19: result of the last drawer action, shown for every tab
+    // so failures are never silently swallowed.
+    if let Some(note) = data.action_notice.as_deref() {
+        let nr = LogicalRect::new(x, y, card_w, 28.0);
+        if nr.y + nr.h >= scroll_top && nr.y <= clip_bottom {
+            fill_rounded(rt, nr, 6.0, pal.surface_bg);
+            draw_rounded(rt, nr, 6.0, 1.0, pal.border);
+            draw_text(
+                rt,
+                &f.ui_11,
+                note,
+                LogicalRect::new(nr.x + 10.0, nr.y, (nr.w - 20.0).max(20.0), nr.h),
+                pal.text_main,
+                TextAlign::Left,
+            );
+        }
+        y += 36.0;
+        unscroll_h += 36.0;
+    }
 
     match data.active {
         DrawerTab::Bookmarks => {
@@ -2857,6 +2882,7 @@ pub fn paint_drawer(
                         ThemeMode::System => "Sistem",
                         ThemeMode::Dark => "Gelap",
                         ThemeMode::Light => "Terang",
+                        ThemeMode::HighContrast => "Kontras Tinggi",
                     };
                     let dens_val = match data.prefs.ui_density {
                         UiDensity::Comfortable => "Nyaman",
@@ -2874,12 +2900,15 @@ pub fn paint_drawer(
                         format!("{} Hari", data.prefs.history_retention_days)
                     };
                     let pw_val = if data.prefs.save_passwords { "Aktif" } else { "Mati" };
+                    let search_val = data.prefs.search_engine.label();
+                    let session_val = if data.prefs.session_restore_enabled { "Aktif" } else { "Mati" };
                     let ab_en_val = if data.prefs.adblock.enabled { "Aktif" } else { "Mati" };
                     let ab_lvl_val = match data.prefs.adblock.level {
                         roletab_core::adblock::AdblockLevel::Aggressive => "Agresif",
                         roletab_core::adblock::AdblockLevel::Standard => "Standar",
                     };
                     let ab_cos_val = if data.prefs.adblock.cosmetic_enabled { "Aktif" } else { "Mati" };
+                    let ab_info = roletab_core::adblock::bundled_filter_info();
 
                     let dl_loc_val = if data.has_custom_downloads_dir {
                         compact_folder_label(&data.downloads_dir_display)
@@ -3052,6 +3081,22 @@ pub fn paint_drawer(
                                 badge_color: None,
                                 dropdown: DropdownKind::CacheLimitMb,
                             },
+                            SettingGroupRow {
+                                label: "Mesin Pencari",
+                                tooltip_key: "set_search_engine",
+                                tooltip: "Mesin untuk kata kunci di Address Bar. Tanpa Pencarian: Address Bar hanya membuka URL, tidak ada pencarian keluar.".into(),
+                                value: search_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::SearchEngine,
+                            },
+                            SettingGroupRow {
+                                label: "Pulihkan Sesi",
+                                tooltip_key: "set_session_restore",
+                                tooltip: "Simpan tab reguler (tanpa tab Ephemeral) dan tawarkan pemulihan saat aplikasi dibuka berikutnya. Mati secara default.".into(),
+                                value: session_val.into(),
+                                badge_color: None,
+                                dropdown: DropdownKind::SessionRestore,
+                            },
                         ],
                         scroll_top,
                         clip_bottom,
@@ -3071,7 +3116,11 @@ pub fn paint_drawer(
                         y,
                         card_w,
                         "Ad Blocker",
-                        None,
+                        Some(&format!(
+                            "{} aturan • SHA-256 {} • snapshot lokal kurasi, bukan daftar EasyList lengkap",
+                            ab_info.rule_count,
+                            if ab_info.hash_matches { "terverifikasi" } else { "GAGAL VERIFIKASI" }
+                        )),
                         vec![
                             SettingGroupRow {
                                 label: "Ad Blocker Global",

@@ -187,7 +187,17 @@ fn main() {
         }
     };
 
-    let factories = Rc::new(D2dFactorySet::new().expect("Direct2D initialization failed"));
+    // Audit item 18: never panic on Direct2D init failure — tell the user.
+    let factories = match D2dFactorySet::new() {
+        Ok(f) => Rc::new(f),
+        Err(e) => {
+            let body = HSTRING::from(format!("Inisialisasi Direct2D gagal sehingga Browserin tidak dapat berjalan.\n\n{e}"));
+            unsafe {
+                let _ = MessageBoxW(None, &body, w!("Browserin - Direct2D"), MB_OK | MB_ICONERROR);
+            }
+            return;
+        }
+    };
 
     let (profiles_dir, eph_dir, dl_dir, prefs_path, store_path, names_path) = app_dirs();
     let core = Arc::new(CoreContext::new(

@@ -74,7 +74,7 @@ use windows::Win32::System::Com::{IStream, STATSTG, STATFLAG_NONAME};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
@@ -457,7 +457,16 @@ pub fn read_process_memory_mb(pid: u32) -> Option<u64> {
     }
 }
 
-pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static str> {
+pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<&'static str> {
+    // Audit item 14 keyboard audit additions: Alt+Arrow navigation and
+    // Ctrl+PageUp/PageDown tab switching (work from page focus too).
+    if alt && !ctrl {
+        return match vk {
+            0x25 => Some("nav_back"),    // Alt+Left
+            0x27 => Some("nav_forward"), // Alt+Right
+            _ => None,
+        };
+    }
     if vk == 0x74 && !ctrl && !shift {
         return Some("reload_tab");
     }
@@ -472,6 +481,7 @@ pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static 
     }
     match (vk, shift) {
         (0x54, false) => Some("new_tab"),
+        (0x54, true) => Some("reopen_closed_tab"),
         (0x57, false) => Some("close_tab"),
         (0x4E, false) => Some("new_window"),
         (0x4E, true) => Some("new_ephemeral_tab"),
@@ -485,6 +495,8 @@ pub fn map_accelerator_key(vk: u32, ctrl: bool, shift: bool) -> Option<&'static 
         (0x4D, true) => Some("toggle_mobile_sim"),
         (0x09, false) => Some("next_tab"),
         (0x09, true) => Some("prev_tab"),
+        (0x21, _) => Some("prev_tab"), // Ctrl+PageUp
+        (0x22, _) => Some("next_tab"), // Ctrl+PageDown
         (0xBB, _) | (0x6B, _) => Some("zoom_in"),
         (0xBD, _) | (0x6D, _) => Some("zoom_out"),
         (0x30, false) | (0x60, false) => Some("zoom_reset"),
@@ -1826,7 +1838,8 @@ fn wire_events(
         args.VirtualKey(&mut vk)?;
         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-        if let Some(action) = map_accelerator_key(vk, ctrl, shift) {
+        let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+        if let Some(action) = map_accelerator_key(vk, ctrl, shift, alt) {
             let _ = args.SetHandled(true);
             post_event(
                 parent_hwnd,
@@ -3038,14 +3051,21 @@ mod tests {
 
     #[test]
     fn maps_f11_and_core_browser_accelerators() {
-        assert_eq!(map_accelerator_key(0x7A, false, false), Some("toggle_fullscreen"));
-        assert_eq!(map_accelerator_key(0x7A, true, false), None);
-        assert_eq!(map_accelerator_key(0x74, false, false), Some("reload_tab"));
-        assert_eq!(map_accelerator_key(0x7B, false, false), Some("toggle_devtools"));
-        assert_eq!(map_accelerator_key(0x4C, true, true), Some("lock_browser"));
-        assert_eq!(map_accelerator_key(0x4D, true, true), Some("toggle_mobile_sim"));
-        assert_eq!(map_accelerator_key(0x44, true, false), Some("toggle_bookmark_modal"));
-        assert_eq!(map_accelerator_key(0x42, true, true), Some("toggle_bookmarks_drawer"));
+        assert_eq!(map_accelerator_key(0x7A, false, false, false), Some("toggle_fullscreen"));
+        assert_eq!(map_accelerator_key(0x7A, true, false, false), None);
+        assert_eq!(map_accelerator_key(0x74, false, false, false), Some("reload_tab"));
+        assert_eq!(map_accelerator_key(0x7B, false, false, false), Some("toggle_devtools"));
+        assert_eq!(map_accelerator_key(0x4C, true, true, false), Some("lock_browser"));
+        assert_eq!(map_accelerator_key(0x4D, true, true, false), Some("toggle_mobile_sim"));
+        assert_eq!(map_accelerator_key(0x44, true, false, false), Some("toggle_bookmark_modal"));
+        assert_eq!(map_accelerator_key(0x42, true, true, false), Some("toggle_bookmarks_drawer"));
+        // Audit item 14/15 additions.
+        assert_eq!(map_accelerator_key(0x54, true, true, false), Some("reopen_closed_tab"));
+        assert_eq!(map_accelerator_key(0x54, true, false, false), Some("new_tab"));
+        assert_eq!(map_accelerator_key(0x25, false, false, true), Some("nav_back"));
+        assert_eq!(map_accelerator_key(0x27, false, false, true), Some("nav_forward"));
+        assert_eq!(map_accelerator_key(0x22, true, false, false), Some("next_tab"));
+        assert_eq!(map_accelerator_key(0x21, true, false, false), Some("prev_tab"));
     }
 
     #[test]
