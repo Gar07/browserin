@@ -5,6 +5,22 @@
 
 use super::*;
 
+pub(super) struct HitZone {
+    pub(super) rect: LogicalRect,
+    pub(super) action: HitAction,
+    pub(super) in_caption_bar: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct TooltipZone {
+    pub(super) rect: LogicalRect,
+    pub(super) key: &'static str,
+    pub(super) text: String,
+    pub(super) warning_title: Option<&'static str>,
+}
+
+#[derive(Clone)]
+
 impl BrowserWindow {
     pub(super) fn paint(&mut self) {
         let mut rc = RECT::default();
