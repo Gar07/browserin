@@ -250,6 +250,10 @@ pub enum AppEvent {
         ready: bool,
         /// Generator AI plugin (`root.generateText`) is callable.
         plugin: bool,
+        /// `location.href` in the AI controller (diagnostics).
+        href: String,
+        /// `window.generatorPublicId` in the AI controller.
+        public_id: String,
     },
     /// Image generation state reported by the hidden AI image
     /// controller's poller script (generator `#statusEl` data-state).
@@ -261,6 +265,10 @@ pub enum AppEvent {
         plugin: bool,
         /// Finished data URLs, when the shell poll observed `done`.
         images: Vec<String>,
+        /// `location.href` in the AI controller (diagnostics).
+        href: String,
+        /// `window.generatorPublicId` in the AI controller.
+        public_id: String,
     },
     /// Finished image generation: data URLs from the image generator
     /// page (`window.imgGen.getImages()`), length-capped in the handler.
@@ -775,6 +783,15 @@ impl TabWebView {
         }
     }
 
+    /// Registers `src` to run at document creation on every future
+    /// navigation of this controller (before any page script).
+    pub fn install_document_script(&self, src: &str) {
+        let script = windows::core::HSTRING::from(src);
+        unsafe {
+            let _ = self.core.AddScriptToExecuteOnDocumentCreated(&script, None);
+        }
+    }
+
     /// Runs `src` and posts the parsed JSON result back as an
     /// `AiTextState`/`AiImageState` event (selected by the result's
     /// `kind` field). Used by the shell-side AI poller: driving the
@@ -805,6 +822,8 @@ impl TabWebView {
                             output: cap(inner["output"].as_str().unwrap_or(""), 100_000),
                             ready: inner["ready"].as_bool().unwrap_or(false),
                             plugin: inner["plugin"].as_bool().unwrap_or(false),
+                            href: cap(inner["href"].as_str().unwrap_or(""), 300),
+                            public_id: cap(inner["publicId"].as_str().unwrap_or(""), 64),
                         },
                     );
                 }
@@ -826,6 +845,8 @@ impl TabWebView {
                             ready: inner["ready"].as_bool().unwrap_or(false),
                             plugin: inner["plugin"].as_bool().unwrap_or(false),
                             images,
+                            href: cap(inner["href"].as_str().unwrap_or(""), 300),
+                            public_id: cap(inner["publicId"].as_str().unwrap_or(""), 64),
                         },
                     );
                 }
@@ -3183,6 +3204,8 @@ fn wire_events(
                             output: cap(val["output"].as_str().unwrap_or(""), 100_000),
                             ready: val["ready"].as_bool().unwrap_or(false),
                             plugin: val["plugin"].as_bool().unwrap_or(false),
+                            href: cap(val["href"].as_str().unwrap_or(""), 300),
+                            public_id: cap(val["publicId"].as_str().unwrap_or(""), 64),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_state") {
@@ -3195,6 +3218,8 @@ fn wire_events(
                             ready: val["ready"].as_bool().unwrap_or(false),
                             plugin: val["plugin"].as_bool().unwrap_or(false),
                             images: Vec::new(),
+                            href: cap(val["href"].as_str().unwrap_or(""), 300),
+                            public_id: cap(val["publicId"].as_str().unwrap_or(""), 64),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_done") {

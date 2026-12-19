@@ -11,11 +11,13 @@ impl BrowserWindow {
                     // navigation now that the controller exists.
                     if tab_id == AI_TEXT_CTRL_ID && self.ai_chat_busy {
                         if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                            ctrl.navigate(AI_TEXT_GENERATOR_URL);
+                            ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                            ctrl.navigate(AI_TEXT_HIDDEN_URL);
                         }
                     } else if tab_id == AI_IMAGE_CTRL_ID && self.ai_image_busy {
                         if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                            ctrl.navigate(AI_IMAGE_GENERATOR_URL);
+                            ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                            ctrl.navigate(AI_IMAGE_HIDDEN_URL);
                         }
                     }
                     let (base_id, pane) = split_ctrl_key(&tab_id);
@@ -320,11 +322,11 @@ impl BrowserWindow {
                 } => {
                     self.handle_ai_page_text(&tab_id, &title, &url, &text, has_selection);
                 }
-                AppEvent::AiTextState { status, output, ready, plugin } => {
-                    self.handle_ai_text_state(&status, &output, ready, plugin);
+                AppEvent::AiTextState { status, output, ready, plugin, href, public_id } => {
+                    self.handle_ai_text_state(&status, &output, ready, plugin, &href, &public_id);
                 }
-                AppEvent::AiImageState { status, ready, plugin, images } => {
-                    self.handle_ai_image_state(&status, ready, plugin, &images);
+                AppEvent::AiImageState { status, ready, plugin, images, href, public_id } => {
+                    self.handle_ai_image_state(&status, ready, plugin, &images, &href, &public_id);
                 }
                 AppEvent::AiImageDone { status, images } => {
                     self.handle_ai_image_done(&status, &images);
