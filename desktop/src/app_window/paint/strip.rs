@@ -16,12 +16,12 @@ impl BrowserWindow {
         let bm_active = self.drawer == Some(DrawerTab::Bookmarks);
         let bm_hovered = hover.is_some_and(|(hx, hy)| bm_r.contains(hx, hy));
         if bm_active {
-            fill_rounded(rt, LogicalRect::new(bm_r.x, bm_r.y, bm_r.w, bm_r.h + 8.0), 8.0, pal.toolbar_bg);
+            fill_rounded(rt, LogicalRect::new(bm_r.x, bm_r.y, bm_r.w, bm_r.h + 8.0), 12.0, pal.toolbar_bg);
         } else if bm_hovered {
             fill_rounded(
                 rt,
                 LogicalRect::new(bm_r.x + 1.0, bm_r.y + 1.0, bm_r.w - 2.0, (bm_r.h - 4.0).max(16.0)),
-                7.0,
+                8.0,
                 pal.tab_hover_bg,
             );
         }
@@ -47,7 +47,7 @@ impl BrowserWindow {
         });
 
         let sep_col = windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-            a: 0.35,
+            a: 0.25,
             ..pal.text_muted
         };
         let avail_tabs_w = strip.avail_tabs_w;
@@ -65,16 +65,17 @@ impl BrowserWindow {
             let is_active = self.active_tab_id.as_deref() == Some(t.entry.id.as_str());
             let hovered = hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
 
+            let tab_radius = ((tr.h - 5.0) * 0.5).clamp(6.0, 12.0);
             if is_active {
-                fill_rounded(rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), 8.0, pal.toolbar_bg);
+                fill_rounded(rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), tab_radius, pal.toolbar_bg);
                 // Audit item 14: visible keyboard-focus ring on the active
                 // tab while the shell window itself holds focus.
                 if unsafe { GetFocus() == self.hwnd } {
                     draw_rounded(
                         rt,
                         LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 10.0),
-                        8.0,
-                        2.0,
+                        tab_radius,
+                        1.5,
                         pal.accent,
                     );
                 }
@@ -82,7 +83,7 @@ impl BrowserWindow {
                 fill_rounded(
                     rt,
                     LogicalRect::new(tr.x + 1.0, tr.y + 1.0, (tr.w - 2.0).max(8.0), (tr.h - 5.0).max(16.0)),
-                    7.0,
+                    (tab_radius * 0.85).max(6.0),
                     pal.tab_hover_bg,
                 );
             } else if let Some(next_tab) = self.tabs.get(i + 1) {
@@ -91,7 +92,7 @@ impl BrowserWindow {
                 let next_hovered = hover.is_some_and(|(hx, hy)| next_tr.contains(hx, hy));
                 if !next_active && !next_hovered {
                     let div_x = tr.x + tr.w + 0.5;
-                    let div_h = 16.0_f32;
+                    let div_h = 14.0_f32;
                     let div_y = tr.y + (tr.h - div_h) * 0.5;
                     draw_line(rt, div_x, div_y, div_x, div_y + div_h, 1.0, sep_col);
                 }
@@ -122,7 +123,7 @@ impl BrowserWindow {
                 let bw = (measure_text_width(&f.dwrite, &f.ui_10_bold, &badge_txt) + 8.0)
                     .clamp(24.0, 54.0);
                 let br = LogicalRect::new(tr.x + 28.0, tr.y + (tr.h - 15.0) * 0.5, bw, 15.0);
-                fill_rounded(rt, br, 4.0, parse_hex_color(&t.entry.profile_color, pal.accent));
+                fill_rounded(rt, br, 7.5, parse_hex_color(&t.entry.profile_color, pal.accent));
                 draw_text(rt, &f.ui_10_bold, &badge_txt, br, d2d_rgb(255, 255, 255), TextAlign::Center);
                 br.x + br.w + 6.0
             };
@@ -159,7 +160,8 @@ impl BrowserWindow {
                     ..pal.text_main
                 }
             };
-            draw_text(rt, &f.ui_tab, title_str, LogicalRect::new(title_x, tr.y, title_w, tr.h), title_col, TextAlign::Left);
+            let title_fmt = if is_active { &f.ui_tab_bold } else { &f.ui_tab };
+            draw_text(rt, title_fmt, title_str, LogicalRect::new(title_x, tr.y, title_w, tr.h), title_col, TextAlign::Left);
 
             if show_close {
                 if hover.is_some_and(|(hx, hy)| close_r.contains(hx, hy)) {
@@ -180,7 +182,7 @@ impl BrowserWindow {
         let add_x = strip.add_x;
         let new_tab_r = LogicalRect::new(add_x, (tab_h - 26.0) * 0.5 + 2.0, 26.0, 26.0);
         if hover.is_some_and(|(hx, hy)| new_tab_r.contains(hx, hy)) {
-            fill_rounded(rt, new_tab_r, 6.0, pal.hover_overlay);
+            fill_rounded(rt, new_tab_r, 13.0, pal.hover_overlay);
         }
         draw_icon(f, rt, IconKind::Plus, new_tab_r, 12.0, pal.text_main);
         hits.push(HitZone { rect: new_tab_r, action: HitAction::NewTab, in_caption_bar: true });
@@ -198,7 +200,7 @@ impl BrowserWindow {
         let cls_r = LogicalRect::new(w_dip - 44.0, 0.0, 44.0, tab_h);
 
         if hover.is_some_and(|(hx, hy)| ovf_r.contains(hx, hy)) {
-            fill_rounded(rt, ovf_r, 6.0, pal.hover_overlay);
+            fill_rounded(rt, ovf_r, 14.0, pal.hover_overlay);
         }
         draw_icon(f, rt, IconKind::ChevronDown, ovf_r, 11.0, pal.text_main);
 
