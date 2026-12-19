@@ -61,7 +61,7 @@ fn require_core<'a>() -> Result<&'a CoreContext, String> {
 }
 
 fn default_startup_profile(core: &CoreContext) -> (String, bool) {
-    let def = core.preferences.lock().unwrap().default_profile.clone();
+    let def = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
     let records = sync_profiles_store(
         &core.profiles_dir,
         &core.profiles_store_path,
@@ -142,7 +142,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({ "items": build_suggestions_with_bookmarks(query, bookmarks, history) }))
         }
         "history_record_visit" => {
-            let save_enabled = core.preferences.lock().unwrap().save_history;
+            let save_enabled = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_history;
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let url = payload["url"].as_str().unwrap_or_default();
@@ -153,7 +153,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({}))
         }
         "history_update_title" => {
-            let save_enabled = core.preferences.lock().unwrap().save_history;
+            let save_enabled = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_history;
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let url = payload["url"].as_str().unwrap_or_default();
@@ -164,7 +164,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({}))
         }
         "history_update_favicon" => {
-            let save_enabled = core.preferences.lock().unwrap().save_history;
+            let save_enabled = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_history;
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
             let pid = payload["profileId"].as_str().unwrap_or_default();
             let url = payload["url"].as_str().unwrap_or_default();
@@ -214,7 +214,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
         "profile_summaries" => {
             let open_tabs: Vec<TabEntry> =
                 serde_json::from_value(payload["openTabs"].clone()).unwrap_or_default();
-            let def = core.preferences.lock().unwrap().default_profile.clone();
+            let def = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
             let list = build_profile_summaries(
                 &core.profiles_dir,
                 &core.profiles_store_path,
@@ -293,7 +293,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
                 &core.profile_names_path,
                 pid,
             )?;
-            let mut prefs = core.preferences.lock().unwrap();
+            let mut prefs = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             prefs.default_profile = pid.map(str::to_string);
             let _ = save_preferences(&core.prefs_path, &prefs);
             Ok(json!({ "profiles": records }))
@@ -359,7 +359,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             core.history.remove_profile(&pid);
             core.passwords.remove_profile(&pid);
             core.torrents.remove_profile_tasks(&pid);
-            let mut prefs = core.preferences.lock().unwrap();
+            let mut prefs = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             if prefs
                 .default_profile
                 .as_deref()
@@ -424,7 +424,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(serde_json::to_value(rec).map_err(|e| e.to_string())?)
         }
         "prefs_get" => {
-            let prefs = core.preferences.lock().unwrap().clone();
+            let prefs = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).clone();
             Ok(serde_json::to_value(prefs).map_err(|e| e.to_string())?)
         }
         "prefs_save" => {
@@ -433,13 +433,13 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             save_preferences(&core.prefs_path, &next)?;
             core.history
                 .set_retention_days(u64::from(next.history_retention_days), now_ms());
-            *core.preferences.lock().unwrap() = next.clone();
+            *core.preferences.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
             Ok(serde_json::to_value(next).map_err(|e| e.to_string())?)
         }
         "downloads_resolve_path" => {
             let prof_name = payload["profileName"].as_str().unwrap_or("Default");
             let file_name = payload["fileName"].as_str().unwrap_or("download.bin");
-            let grouped = core.preferences.lock().unwrap().group_downloads_by_profile;
+            let grouped = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).group_downloads_by_profile;
             let base_dir = core.effective_downloads_dir();
             let target_dir = resolve_download_target_dir(&base_dir, prof_name, grouped);
             let _ = std::fs::create_dir_all(&target_dir);
@@ -470,7 +470,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             let origin = payload["origin"].as_str().unwrap_or_default();
             let user = payload["username"].as_str().unwrap_or_default();
             let pass = payload["password"].as_str().unwrap_or_default();
-            let enabled = core.preferences.lock().unwrap().save_passwords;
+            let enabled = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_passwords;
             let norm = should_prompt_password_save(
                 &core.passwords,
                 enabled,
@@ -521,7 +521,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             Ok(json!({ "cleared": true }))
         }
         "sound_get_state" => {
-            let p = core.preferences.lock().unwrap();
+            let p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             let (vol, eff_muted) = p.effective_audio_state();
             Ok(json!({
                 "volume": vol,
@@ -530,7 +530,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             }))
         }
         "sound_set_volume" => {
-            let mut p = core.preferences.lock().unwrap();
+            let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(v) = payload["volume"].as_u64() {
                 p.set_sound_volume(v.min(100) as u8);
             }
@@ -547,7 +547,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             }))
         }
         "app_get_mode" => {
-            let mode = core.preferences.lock().unwrap().app_mode;
+            let mode = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
             Ok(json!({ "mode": mode }))
         }
         "app_set_mode" => {
@@ -557,13 +557,13 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
                 "developer" => AppMode::Developer,
                 _ => return Err("Mode aplikasi tidak valid (gunakan casual atau developer).".to_string()),
             };
-            let mut p = core.preferences.lock().unwrap();
+            let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             p.app_mode = next;
             save_preferences(&core.prefs_path, &p)?;
             Ok(json!({ "mode": next }))
         }
         "dev_tools_list" => {
-            let mode = core.preferences.lock().unwrap().app_mode;
+            let mode = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
             let q = payload["query"].as_str().unwrap_or_default();
             Ok(json!({
                 "mode": mode,
@@ -572,7 +572,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             }))
         }
         "adblock_set_enabled" => {
-            let mut p = core.preferences.lock().unwrap();
+            let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(en) = payload["enabled"].as_bool() {
                 p.adblock.enabled = en;
             }
@@ -596,7 +596,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
                 .or_else(|| payload["url"].as_str())
                 .unwrap_or_default();
             let action = payload["action"].as_str().unwrap_or("toggle");
-            let mut p = core.preferences.lock().unwrap();
+            let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             let (domain, whitelisted) = match action {
                 "add" => (add_whitelist(&mut p.adblock.whitelist, raw)?, true),
                 "remove" => {
@@ -614,13 +614,13 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             }))
         }
         "adblock_list_whitelist" => {
-            let ab = core.preferences.lock().unwrap().adblock.clone();
+            let ab = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
             Ok(serde_json::to_value(ab).map_err(|e| e.to_string())?)
         }
         "adblock_get_tab_stats" => {
             let tab_id = payload["tabId"].as_str().unwrap_or_default();
             let url = payload["url"].as_str().unwrap_or_default();
-            let ab = core.preferences.lock().unwrap().adblock.clone();
+            let ab = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
             let stats = core.adblock.tab_stats(tab_id, url, &ab);
             Ok(json!({
                 "tabId": stats.tab_id,
@@ -635,14 +635,14 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             let req_url = payload["requestUrl"].as_str().unwrap_or_default();
             let src_url = payload["sourceUrl"].as_str().unwrap_or_default();
             let rtype = payload["resourceType"].as_str().unwrap_or("other");
-            let ab = core.preferences.lock().unwrap().adblock.clone();
+            let ab = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
             let res = core.adblock.should_block_request(&ab, tab_id, req_url, src_url, rtype);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "lock_get_status" => {
             let now_secs = now_ms() / 1000;
             let st = core.lock.status(now_secs);
-            let mins = core.preferences.lock().unwrap().auto_lock_minutes;
+            let mins = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).auto_lock_minutes;
             Ok(json!({
                 "enabled": st.enabled,
                 "locked": st.locked,
@@ -690,7 +690,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
         }
         "lock_set_auto_minutes" => {
             let mins = payload["minutes"].as_u64().unwrap_or(0) as u32;
-            let mut p = core.preferences.lock().unwrap();
+            let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             p.auto_lock_minutes = match mins {
                 0 | 5 | 15 | 30 | 60 => mins,
                 _ => 0,
@@ -724,7 +724,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             let downloads: Vec<DownloadEntry> =
                 serde_json::from_value(payload["downloads"].clone()).unwrap_or_default();
             let now_secs = payload["nowSecs"].as_u64().unwrap_or(0);
-            let mins = core.preferences.lock().unwrap().sleep_idle_minutes;
+            let mins = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).sleep_idle_minutes;
             let threshold = if mins == 0 {
                 None
             } else {
@@ -739,7 +739,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
         "downloads_target_dir" => {
             let pname = payload["profileName"].as_str().unwrap_or("Default");
             let base = core.effective_downloads_dir();
-            let group = core.preferences.lock().unwrap().group_downloads_by_profile;
+            let group = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).group_downloads_by_profile;
             let resolved = crate::downloads::resolve_download_target_dir(&base, pname, group);
             Ok(json!({ "dir": resolved.display().to_string() }))
         }
@@ -762,7 +762,7 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
             let pcol = payload["profileColor"].as_str().unwrap_or("#64748b");
             let is_eph = payload["isEphemeral"].as_bool().unwrap_or(false);
             let base = core.effective_downloads_dir();
-            let group = core.preferences.lock().unwrap().group_downloads_by_profile;
+            let group = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).group_downloads_by_profile;
             let target = resolve_download_target_dir(&base, pname, group);
             let task = core
                 .torrents
@@ -805,7 +805,7 @@ fn dispatch_json(req_str: &str) -> Result<Value, String> {
                 PathBuf::from(p["profileNamesPath"].as_str().unwrap_or_default()),
             )
         });
-        let prefs = ctx.preferences.lock().unwrap().clone();
+        let prefs = ctx.preferences.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let profiles = sync_profiles_store(
             &ctx.profiles_dir,
             &ctx.profiles_store_path,

@@ -93,7 +93,7 @@ impl BookmarkManager {
 
     pub fn list(&self, filter_profile_id: Option<&str>, query: &str) -> Vec<BookmarkEntry> {
         let q = query.trim().to_ascii_lowercase();
-        let guard = self.items.lock().unwrap();
+        let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<BookmarkEntry> = guard
             .iter()
             .filter(|b| {
@@ -126,7 +126,7 @@ impl BookmarkManager {
     }
 
     pub fn folders(&self) -> Vec<String> {
-        let guard = self.items.lock().unwrap();
+        let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let mut set = BTreeSet::new();
         for b in guard.iter() {
             set.insert(normalize_folder_name(&b.folder));
@@ -143,12 +143,12 @@ impl BookmarkManager {
 
     pub fn find_by_url(&self, raw_url: &str) -> Option<BookmarkEntry> {
         let norm = normalize_bookmark_url(raw_url).ok()?;
-        let guard = self.items.lock().unwrap();
+        let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().find(|b| b.url == norm).cloned()
     }
 
     pub fn find_by_id(&self, id: &str) -> Option<BookmarkEntry> {
-        let guard = self.items.lock().unwrap();
+        let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().find(|b| b.id == id).cloned()
     }
 
@@ -186,7 +186,7 @@ impl BookmarkManager {
             .filter(|s| !s.is_empty());
         let clean_profile_only = profile_only && clean_pid.is_some();
 
-        let mut guard = self.items.lock().unwrap();
+        let mut guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let existing_idx = edit_id
             .and_then(|eid| guard.iter().position(|b| b.id == eid))
             .or_else(|| guard.iter().position(|b| b.url == url));
@@ -223,7 +223,7 @@ impl BookmarkManager {
     }
 
     pub fn remove_bookmark(&self, id: &str) -> Result<bool, String> {
-        let mut guard = self.items.lock().unwrap();
+        let mut guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let before = guard.len();
         guard.retain(|b| b.id != id);
         if guard.len() == before {
@@ -234,7 +234,7 @@ impl BookmarkManager {
     }
 
     pub fn clear_deleted_profile_bindings(&self, deleted_profile_id: &str) -> Result<usize, String> {
-        let mut guard = self.items.lock().unwrap();
+        let mut guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = 0_usize;
         for b in guard.iter_mut() {
             if b.target_profile_id.as_deref() == Some(deleted_profile_id) {
@@ -260,7 +260,7 @@ impl BookmarkManager {
         if q.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let guard = self.items.lock().unwrap();
+        let guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let mut scored: Vec<(i32, BookmarkEntry)> = guard
             .iter()
             .filter(|b| {
@@ -307,7 +307,7 @@ impl BookmarkManager {
 
     pub fn import_html(&self, html: &str, now_secs: u64) -> Result<usize, String> {
         let parsed = parse_bookmarks_html(html, now_secs);
-        let mut guard = self.items.lock().unwrap();
+        let mut guard = self.items.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen: HashSet<String> = guard.iter().map(|b| b.url.clone()).collect();
         let mut added = 0_usize;
         for entry in parsed {

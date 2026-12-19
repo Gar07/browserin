@@ -341,13 +341,13 @@ impl PasswordVaultManager {
 
     /// Evicts in-memory plaintext credentials and zeroizes the cached vault key (e.g. when locking browser).
     pub fn clear_memory_cache(&self) {
-        self.vaults.lock().unwrap().clear();
-        let mut kg = self.vault_key.lock().unwrap();
+        self.vaults.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut kg = self.vault_key.lock().unwrap_or_else(|e| e.into_inner());
         *kg = None;
     }
 
     fn get_or_load_key(&self) -> Result<VaultKeyGuard, String> {
-        let mut kg = self.vault_key.lock().unwrap();
+        let mut kg = self.vault_key.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref k) = *kg {
             return Ok(k.clone());
         }
@@ -381,7 +381,7 @@ impl PasswordVaultManager {
     /// profile vault is treated as unavailable (read methods return empty
     /// transiently, mutating methods fail) until `reset_vault` is called.
     pub fn vault_load_error(&self, profile_id: &str) -> Option<String> {
-        self.load_errors.lock().unwrap().get(profile_id).cloned()
+        self.load_errors.lock().unwrap_or_else(|e| e.into_inner()).get(profile_id).cloned()
     }
 
     /// Explicit manual reset after a corrupt vault was quarantined: moves
@@ -393,8 +393,8 @@ impl PasswordVaultManager {
             crate::persist::quarantine_corrupt(&path)
                 .map_err(|e| format!("Gagal mengkarantina brankas lama: {e}"))?;
         }
-        self.vaults.lock().unwrap().remove(profile_id);
-        self.load_errors.lock().unwrap().remove(profile_id);
+        self.vaults.lock().unwrap_or_else(|e| e.into_inner()).remove(profile_id);
+        self.load_errors.lock().unwrap_or_else(|e| e.into_inner()).remove(profile_id);
         Ok(())
     }
 
@@ -405,7 +405,7 @@ impl PasswordVaultManager {
     ) -> T {
         let path = self.file_for(profile_id);
         let key_opt = self.get_or_load_key().ok();
-        let mut guard = self.vaults.lock().unwrap();
+        let mut guard = self.vaults.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.contains_key(profile_id) {
             match load_vault(&path, key_opt.as_ref()) {
                 Ok(loaded) => {
@@ -435,7 +435,7 @@ impl PasswordVaultManager {
         }
         let path = self.file_for(profile_id);
         let key_opt = self.get_or_load_key().ok();
-        let mut guard = self.vaults.lock().unwrap();
+        let mut guard = self.vaults.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.contains_key(profile_id) {
             match load_vault(&path, key_opt.as_ref()) {
                 Ok(loaded) => {
@@ -598,8 +598,8 @@ impl PasswordVaultManager {
     }
 
     pub fn remove_profile(&self, profile_id: &str) {
-        self.vaults.lock().unwrap().remove(profile_id);
-        self.load_errors.lock().unwrap().remove(profile_id);
+        self.vaults.lock().unwrap_or_else(|e| e.into_inner()).remove(profile_id);
+        self.load_errors.lock().unwrap_or_else(|e| e.into_inner()).remove(profile_id);
         let p = self.file_for(profile_id);
         if p.exists() {
             let _ = std::fs::remove_file(&p);

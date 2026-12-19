@@ -1563,7 +1563,7 @@ fn create_controller_with_env(
             },
         );
 
-        let init_ab_prefs = params.core.preferences.lock().unwrap().adblock.clone();
+        let init_ab_prefs = params.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
         twv.sync_adblock_shield(&init_ab_prefs);
 
         let site_permissions = if params.is_ephemeral {
@@ -1912,7 +1912,7 @@ fn wire_events(
                 let _ = args.IsRedirected(&mut is_redir);
                 let (base_id, pane_role) = split_ctrl_key(&tid_start);
                 if pane_role == PaneRole::Desktop && !is_redir.as_bool() {
-                    let ab = core_nav.preferences.lock().unwrap().adblock.clone();
+                    let ab = core_nav.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
                     core_nav.adblock.set_tab_context(base_id, &uri, &ab);
                     post_event(
                         parent_hwnd,
@@ -1967,7 +1967,7 @@ fn wire_events(
                 .unwrap_or_else(|| top_url_ab.borrow().clone());
 
             let (base_id, _) = split_ctrl_key(&tid_ab);
-            let ab_prefs = core_ab.preferences.lock().unwrap().adblock.clone();
+            let ab_prefs = core_ab.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
             let rtype = map_webview_resource_type(ctx);
             let check = core_ab
                 .adblock
@@ -2136,7 +2136,7 @@ fn wire_events(
             if is_ok {
                 if url.starts_with("file:///") {
                     if let Some(mk) = roletab_core::media_viewer::classify_local_media_url(&url) {
-                        let theme_mode = core_done.preferences.lock().unwrap().theme.clone();
+                        let theme_mode = core_done.preferences.lock().unwrap_or_else(|e| e.into_inner()).theme.clone();
                         let is_dark = crate::theme::palette_for(&theme_mode, None).is_dark;
                         let viewer_js = match mk {
                             roletab_core::media_viewer::LocalMediaKind::Image => {
@@ -2157,7 +2157,7 @@ fn wire_events(
                         }
                     }
                 } else if url.starts_with("http://") || url.starts_with("https://") {
-                    let ab_prefs = core_done.preferences.lock().unwrap().adblock.clone();
+                    let ab_prefs = core_done.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
                     if ab_prefs.enabled {
                         let host = roletab_core::adblock::extract_http_host(&url).unwrap_or_default();
                         let local_bypass = roletab_core::adblock::is_local_bypass_host(&host);
@@ -2298,7 +2298,7 @@ fn wire_events(
                     return Ok(());
                 }
             };
-            let stored = site_perm_store.lock().unwrap().decision(&origin, kind_key);
+            let stored = site_perm_store.lock().unwrap_or_else(|e| e.into_inner()).decision(&origin, kind_key);
             match stored {
                 Some(roletab_core::site_permissions::SitePermissionState::Allow) => {
                     let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
@@ -2321,7 +2321,7 @@ fn wire_events(
                 MB_YESNOCANCEL | MB_ICONQUESTION,
             );
             if res == IDYES {
-                if let Err(e) = site_perm_store.lock().unwrap().record(
+                if let Err(e) = site_perm_store.lock().unwrap_or_else(|e| e.into_inner()).record(
                     &origin,
                     kind_key,
                     roletab_core::site_permissions::SitePermissionState::Allow,
@@ -2330,7 +2330,7 @@ fn wire_events(
                 }
                 let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
             } else if res == IDNO {
-                if let Err(e) = site_perm_store.lock().unwrap().record(
+                if let Err(e) = site_perm_store.lock().unwrap_or_else(|e| e.into_inner()).record(
                     &origin,
                     kind_key,
                     roletab_core::site_permissions::SitePermissionState::Block,
@@ -2641,7 +2641,7 @@ fn wire_events(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let ab_prefs = core_nw.preferences.lock().unwrap().adblock.clone();
+        let ab_prefs = core_nw.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
         if core_nw
             .adblock
             .should_block_popup(

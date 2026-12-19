@@ -228,7 +228,7 @@ fn main() {
         }
     }
 
-    let def = core.preferences.lock().unwrap().default_profile.clone();
+    let def = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
     let profiles = sync_profiles_store(
         &core.profiles_dir,
         &core.profiles_store_path,
@@ -243,7 +243,7 @@ fn main() {
         ("ephemeral".to_string(), true)
     };
 
-    let ext_target = core.preferences.lock().unwrap().external_link_target;
+    let ext_target = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).external_link_target;
     let start_url = extract_cli_launch_target(&args);
     let (launch_id, launch_eph) = if start_url.is_some() {
         resolve_external_link_profile(ext_target, (startup_id.clone(), startup_eph), None)

@@ -207,7 +207,7 @@ impl BrowserLockManager {
     /// applies backoff lockout, then stores it atomically. Returns the
     /// error message the caller should surface.
     fn register_failed_attempt(&self, now_secs: u64, wrong_message: &str) -> String {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.config.failed_attempts = g.config.failed_attempts.saturating_add(1);
         let wait = backoff_secs_for_failures(g.config.failed_attempts);
         if wait > 0 {
@@ -226,16 +226,16 @@ impl BrowserLockManager {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.inner.lock().unwrap().config.enabled
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).config.enabled
     }
 
     pub fn is_locked(&self) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.config.enabled && g.locked
     }
 
     pub fn status(&self, now_secs: u64) -> BrowserLockStatus {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let remaining = g.config.lockout_until_secs.saturating_sub(now_secs);
         BrowserLockStatus {
             enabled: g.config.enabled,
@@ -256,7 +256,7 @@ impl BrowserLockManager {
             return Err("Konfirmasi sandi tidak cocok.".to_string());
         }
         let phc = hash_browser_password(new_password)?;
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.config.enabled {
             return Err("Sandi browser sudah aktif. Gunakan fitur Ubah Sandi.".to_string());
         }
@@ -277,7 +277,7 @@ impl BrowserLockManager {
         // Snapshot under lock, hash WITHOUT holding the mutex (Argon2 is
         // intentionally expensive), then re-lock to mutate state.
         let (enabled, phc, lockout_until) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
                 g.config.enabled,
                 g.config.verifier_phc.clone(),
@@ -285,7 +285,7 @@ impl BrowserLockManager {
             )
         };
         if !enabled {
-            self.inner.lock().unwrap().locked = false;
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).locked = false;
             return Ok(());
         }
         if lockout_until > now_secs {
@@ -295,7 +295,7 @@ impl BrowserLockManager {
             ));
         }
         if verify_hash(password, &phc) {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !g.config.enabled {
                 g.locked = false;
                 return Ok(());
@@ -335,7 +335,7 @@ impl BrowserLockManager {
         }
         // Verify the old password without holding the mutex during hashing.
         let (enabled, phc, lockout_until) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
                 g.config.enabled,
                 g.config.verifier_phc.clone(),
@@ -355,7 +355,7 @@ impl BrowserLockManager {
             return Err(self.register_failed_attempt(now_secs, "Sandi lama salah."));
         }
         let new_phc = hash_browser_password(new_password)?;
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !g.config.enabled || g.config.verifier_phc != phc {
             return Err("Sandi browser berubah. Coba lagi.".to_string());
         }
@@ -378,7 +378,7 @@ impl BrowserLockManager {
     }
     pub fn disable_password(&self, old_password: &str, now_secs: u64) -> Result<(), String> {
         let (enabled, phc, lockout_until) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
                 g.config.enabled,
                 g.config.verifier_phc.clone(),
@@ -397,7 +397,7 @@ impl BrowserLockManager {
         if !verify_hash(old_password, &phc) {
             return Err(self.register_failed_attempt(now_secs, "Sandi browser salah."));
         }
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !g.config.enabled {
             g.locked = false;
             return Ok(());
@@ -412,7 +412,7 @@ impl BrowserLockManager {
         Ok(())
     }
     pub fn lock(&self) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.config.enabled {
             g.locked = true;
             true
@@ -422,7 +422,7 @@ impl BrowserLockManager {
     }
 
     pub fn touch_activity(&self, now_secs: u64) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !g.locked {
             g.last_activity_secs = now_secs;
         }
@@ -432,7 +432,7 @@ impl BrowserLockManager {
         if auto_lock_minutes == 0 {
             return false;
         }
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !g.config.enabled || g.locked {
             return false;
         }

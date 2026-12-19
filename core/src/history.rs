@@ -357,8 +357,8 @@ impl HistoryManager {
     pub fn set_retention_days(&self, days: u64, now_ms: u64) {
         self.retention_days.store(days, Ordering::Relaxed);
         if days > 0 {
-            let mut stores = self.stores.lock().unwrap();
-            let mut dirty = self.dirty.lock().unwrap();
+            let mut stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());
+            let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             for (pid, store) in stores.iter_mut() {
                 let before = store.entries.len();
                 store.prune_older_than_days(days, now_ms);
@@ -379,7 +379,7 @@ impl HistoryManager {
 
     fn with_store<T>(&self, profile_id: &str, now_ms: u64, f: impl FnOnce(&mut HistoryStore) -> T) -> T {
         let days = self.retention_days.load(Ordering::Relaxed);
-        let mut stores = self.stores.lock().unwrap();
+        let mut stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());
         let store = stores.entry(profile_id.to_string()).or_insert_with(|| {
             let mut s = HistoryStore {
                 entries: load_file(&self.file_for(profile_id)),
@@ -393,7 +393,7 @@ impl HistoryManager {
     }
 
     fn mark_dirty(&self, profile_id: &str) {
-        self.dirty.lock().unwrap().insert(profile_id.to_string());
+        self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(profile_id.to_string());
     }
 
     pub fn record_visit(&self, profile_id: &str, url: &str, title: &str, now_ms: u64) {
@@ -439,16 +439,16 @@ impl HistoryManager {
 
     /// Removes in-memory and on-disk history for a deleted profile.
     pub fn remove_profile(&self, profile_id: &str) {
-        self.stores.lock().unwrap().remove(profile_id);
-        self.dirty.lock().unwrap().remove(profile_id);
+        self.stores.lock().unwrap_or_else(|e| e.into_inner()).remove(profile_id);
+        self.dirty.lock().unwrap_or_else(|e| e.into_inner()).remove(profile_id);
         let _ = std::fs::remove_file(self.file_for(profile_id));
     }
 
     /// Writes every dirty store to disk atomically. Safe to call from a background thread.
     pub fn flush_dirty(&self) {
-        let ids: Vec<String> = self.dirty.lock().unwrap().drain().collect();
+        let ids: Vec<String> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
         for id in ids {
-            let snapshot = self.stores.lock().unwrap().get(&id).map(|s| s.entries.clone());
+            let snapshot = self.stores.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|s| s.entries.clone());
             if let Some(entries) = snapshot {
                 let _ = save_atomic(&self.file_for(&id), &entries);
             }

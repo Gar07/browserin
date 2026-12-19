@@ -1,6 +1,7 @@
 ! Browserin Bundled Offline Ad & Tracker Filter List
 ! Curated subset compatible with Adblock Plus / EasyList / EasyPrivacy syntax (MPL-2.0 / GPLv3 / CC BY-SA 3.0 compatible filter expressions).
 ! Focused on network ad servers, pop-unders, and third-party tracking scripts without interfering with auth/CDN/localhost dev flows.
+! Provenance & integrity (audit item 17): curated local snapshot maintained in this repo; expected SHA-256 pinned as BUNDLED_FILTER_SHA256 in core/src/adblock.rs and verified at runtime. Update procedure: replace this file from a trusted source, recompute the hash, and update the constant + snapshot date in the same commit.
 
 ! --- Major Ad Networks & Ad Servers ---
 ||doubleclick.net^

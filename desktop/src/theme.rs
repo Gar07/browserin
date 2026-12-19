@@ -97,10 +97,37 @@ pub fn is_system_dark() -> bool {
 }
 
 pub fn palette_for(mode: &ThemeMode, accent: Option<&str>) -> ThemePalette {
+    // Audit item 14: explicit maximum-contrast palette (pure black/white,
+    // thick visible borders, saturated focus accent) independent of the OS
+    // light/dark preference. OS forced-colors detection is not wired up;
+    // users select this palette explicitly in Settings.
+    if *mode == ThemeMode::HighContrast {
+        return ThemePalette {
+            is_dark: true,
+            frame_bg: d2d_rgb(0, 0, 0),
+            toolbar_bg: d2d_rgb(0, 0, 0),
+            tab_hover_bg: d2d_rgb(40, 40, 40),
+            omnibox_bg: d2d_rgb(0, 0, 0),
+            omnibox_bg_ref: colorref(0, 0, 0),
+            panel_bg: d2d_rgb(0, 0, 0),
+            surface_bg: d2d_rgb(0, 0, 0),
+            border: d2d_rgb(255, 255, 255),
+            text_main: d2d_rgb(255, 255, 255),
+            text_main_ref: colorref(255, 255, 255),
+            text_muted: d2d_rgb(230, 230, 230),
+            hover_overlay: d2d_rgba(255, 255, 255, 51),
+            selected_bg: d2d_rgba(255, 235, 59, 89),
+            accent: d2d_rgb(255, 235, 59),
+            danger: d2d_rgb(255, 82, 82),
+            ok: d2d_rgb(105, 255, 160),
+            warn: d2d_rgb(255, 213, 79),
+        };
+    }
     let dark = match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
         ThemeMode::System => is_system_dark(),
+        ThemeMode::HighContrast => true,
     };
 
     if dark {
@@ -174,6 +201,16 @@ pub fn shell_metrics(density: UiDensity) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_contrast_palette_is_pure_black_white_with_yellow_accent() {
+        let pal = palette_for(&ThemeMode::HighContrast, None);
+        assert!(pal.is_dark);
+        assert_eq!((pal.frame_bg.r, pal.frame_bg.g, pal.frame_bg.b), (0.0, 0.0, 0.0));
+        assert_eq!((pal.text_main.r, pal.text_main.g, pal.text_main.b), (1.0, 1.0, 1.0));
+        // Yellow focus accent (#FFEB3B).
+        assert!(pal.accent.r > 0.99 && pal.accent.g > 0.9 && pal.accent.b < 0.3);
+    }
 
     #[test]
     fn contrast_fg_picks_readable_text_for_light_and_dark_accents() {

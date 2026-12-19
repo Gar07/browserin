@@ -18,6 +18,7 @@ pub mod profile_transfer;
 pub mod responsive;
 pub mod runtime_check;
 pub mod security;
+pub mod session;
 pub mod site_permissions;
 pub mod state;
 pub mod torrent;

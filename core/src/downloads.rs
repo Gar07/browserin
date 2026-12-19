@@ -859,7 +859,7 @@ impl DownloadManager {
     fn persist_entries(&self) -> Result<(), String> {
         let _persist_guard = lock_download_persist();
         let list: Vec<DownloadEntry> = {
-            let guard = self.entries.lock().unwrap();
+            let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .iter()
                 .filter(|d| !d.is_ephemeral)
@@ -873,7 +873,7 @@ impl DownloadManager {
     }
 
     pub fn list(&self) -> Vec<DownloadEntry> {
-        self.entries.lock().unwrap().clone()
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn active_count(&self) -> usize {
@@ -889,7 +889,7 @@ impl DownloadManager {
         entry.engine = DownloadEngineKind::WebView;
         entry.segments = 1;
         entry.active_threads = if entry.status == DownloadStatus::InProgress { 1 } else { 0 };
-        self.entries.lock().unwrap().insert(0, entry);
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).insert(0, entry);
         if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
@@ -899,7 +899,7 @@ impl DownloadManager {
             .lock()
             .unwrap()
             .update(dl_id, received, unix_now_ms());
-        let mut guard = self.entries.lock().unwrap();
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
             item.received_bytes = received;
             if total.is_some() {
@@ -913,10 +913,10 @@ impl DownloadManager {
 
     pub fn mark_webview_status(&self, dl_id: &str, status: DownloadStatus, error: Option<String>) {
         if status != DownloadStatus::InProgress {
-            self.speed_tracker.lock().unwrap().remove(dl_id);
+            self.speed_tracker.lock().unwrap_or_else(|e| e.into_inner()).remove(dl_id);
         }
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.status = status.clone();
                 item.speed_bps = 0;
@@ -990,7 +990,7 @@ impl DownloadManager {
             started_at: now,
             finished_at: Some(now),
         };
-        self.entries.lock().unwrap().insert(0, entry.clone());
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).insert(0, entry.clone());
         if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         Ok(entry)
     }
@@ -1043,7 +1043,7 @@ impl DownloadManager {
         };
 
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             guard.retain(|d| d.id != dl_id);
             guard.insert(0, entry);
         }
@@ -1051,7 +1051,7 @@ impl DownloadManager {
         on_update();
 
         let ctrl = Arc::new(DownloadControl::new());
-        self.controls.lock().unwrap().insert(dl_id.clone(), ctrl.clone());
+        self.controls.lock().unwrap_or_else(|e| e.into_inner()).insert(dl_id.clone(), ctrl.clone());
 
         let entries = self.entries.clone();
         let controls = self.controls.clone();
@@ -1086,7 +1086,7 @@ impl DownloadManager {
                         }
                     }
                     Err(err) => {
-                        controls.lock().unwrap().remove(&dl_id_bg);
+                        controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&dl_id_bg);
                         if !ctrl.purge.load(Ordering::Relaxed) {
                             if ctrl.cancel.load(Ordering::Relaxed) {
                                 Self::finish_entry_cancelled(&entries, &store_path, &dl_id_bg);
@@ -1101,19 +1101,19 @@ impl DownloadManager {
             }
 
             if ctrl.purge.load(Ordering::Relaxed) {
-                controls.lock().unwrap().remove(&dl_id_bg);
+                controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&dl_id_bg);
                 return;
             }
             if ctrl.cancel.load(Ordering::Relaxed) {
-                controls.lock().unwrap().remove(&dl_id_bg);
+                controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&dl_id_bg);
                 Self::finish_entry_cancelled(&entries, &store_path, &dl_id_bg);
                 on_update();
                 return;
             }
             if ctrl.pause.load(Ordering::Relaxed) {
-                controls.lock().unwrap().remove(&dl_id_bg);
+                controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&dl_id_bg);
                 {
-                    let mut guard = entries.lock().unwrap();
+                    let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id_bg) {
                         item.status = DownloadStatus::Paused;
                         item.speed_bps = 0;
@@ -1157,7 +1157,7 @@ impl DownloadManager {
             let actual_seg_count = seg_states.len().clamp(1, 255) as u8;
 
             {
-                let mut guard = entries.lock().unwrap();
+                let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id_bg) {
                     item.url = effective_url.clone();
                     item.total_bytes = total_bytes;
@@ -1199,7 +1199,7 @@ impl DownloadManager {
     }
 
     pub fn pause_segmented(&self, dl_id: &str) -> bool {
-        if let Some(ctrl) = self.controls.lock().unwrap().get(dl_id).cloned() {
+        if let Some(ctrl) = self.controls.lock().unwrap_or_else(|e| e.into_inner()).get(dl_id).cloned() {
             ctrl.pause.store(true, Ordering::SeqCst);
             return true;
         }
@@ -1216,7 +1216,7 @@ impl DownloadManager {
         on_update: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let entry = {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) else {
                 return Err("Unduhan tidak ditemukan".into());
             };
@@ -1246,7 +1246,7 @@ impl DownloadManager {
         };
 
         let ctrl = Arc::new(DownloadControl::new());
-        self.controls.lock().unwrap().insert(dl_id.to_string(), ctrl.clone());
+        self.controls.lock().unwrap_or_else(|e| e.into_inner()).insert(dl_id.to_string(), ctrl.clone());
 
         let entries = self.entries.clone();
         let controls = self.controls.clone();
@@ -1265,7 +1265,7 @@ impl DownloadManager {
                     user_agent.as_deref(),
                     proxy_url.as_deref(),
                 ) else {
-                    controls.lock().unwrap().remove(&id_bg);
+                    controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id_bg);
                     if !ctrl.purge.load(Ordering::Relaxed) {
                         if ctrl.cancel.load(Ordering::Relaxed) {
                             Self::finish_entry_cancelled(&entries, &store_path, &id_bg);
@@ -1288,7 +1288,7 @@ impl DownloadManager {
                     .collect();
                 let seg_cnt = segs.len().clamp(1, 255) as u8;
                 {
-                    let mut guard = entries.lock().unwrap();
+                    let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(item) = guard.iter_mut().find(|d| d.id == id_bg) {
                         item.url = info.final_url.clone();
                         item.total_bytes = info.total_bytes;
@@ -1304,11 +1304,11 @@ impl DownloadManager {
             };
 
             if ctrl.purge.load(Ordering::Relaxed) {
-                controls.lock().unwrap().remove(&id_bg);
+                controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id_bg);
                 return;
             }
             if ctrl.cancel.load(Ordering::Relaxed) {
-                controls.lock().unwrap().remove(&id_bg);
+                controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id_bg);
                 Self::finish_entry_cancelled(&entries, &store_path, &id_bg);
                 on_update();
                 return;
@@ -1339,12 +1339,12 @@ impl DownloadManager {
     }
 
     pub fn cancel_segmented(&self, dl_id: &str) -> bool {
-        if let Some(ctrl) = self.controls.lock().unwrap().get(dl_id).cloned() {
+        if let Some(ctrl) = self.controls.lock().unwrap_or_else(|e| e.into_inner()).get(dl_id).cloned() {
             ctrl.cancel.store(true, Ordering::SeqCst);
             return true;
         }
         Self::finish_entry_cancelled(&self.entries, &self.store_path, dl_id);
-        self.speed_tracker.lock().unwrap().remove(dl_id);
+        self.speed_tracker.lock().unwrap_or_else(|e| e.into_inner()).remove(dl_id);
         false
     }
 
@@ -1364,12 +1364,12 @@ impl DownloadManager {
         dl_id: &str,
         delete_from_disk: bool,
     ) -> Result<(), String> {
-        if let Some(ctrl) = self.controls.lock().unwrap().get(dl_id).cloned() {
+        if let Some(ctrl) = self.controls.lock().unwrap_or_else(|e| e.into_inner()).get(dl_id).cloned() {
             ctrl.purge.store(true, Ordering::SeqCst);
             ctrl.cancel.store(true, Ordering::SeqCst);
         }
         let path_opt = {
-            let guard = self.entries.lock().unwrap();
+            let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             guard.iter().find(|d| d.id == dl_id).map(|d| d.path.clone())
         };
         if let Some(p_str) = path_opt {
@@ -1381,19 +1381,19 @@ impl DownloadManager {
             }
         }
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pos) = guard.iter().position(|d| d.id == dl_id) {
                 guard.remove(pos);
             }
         }
-        self.speed_tracker.lock().unwrap().remove(dl_id);
+        self.speed_tracker.lock().unwrap_or_else(|e| e.into_inner()).remove(dl_id);
         if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         Ok(())
     }
 
     pub fn clear_finished(&self) {
         let removed_paths: Vec<String> = {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let mut paths = Vec::new();
             guard.retain(|d| {
                 let keep = d.status == DownloadStatus::InProgress || d.status == DownloadStatus::Paused;
@@ -1418,7 +1418,7 @@ impl DownloadManager {
     ) -> Result<(), String> {
         let _persist_guard = lock_download_persist();
         let list: Vec<DownloadEntry> = {
-            let guard = entries.lock().unwrap();
+            let guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             guard.iter().filter(|d| !d.is_ephemeral).take(200).cloned().collect()
         };
         let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
@@ -1434,7 +1434,7 @@ impl DownloadManager {
         total_written: u64,
     ) {
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.status = DownloadStatus::Completed;
                 item.received_bytes = total_written;
@@ -1460,7 +1460,7 @@ impl DownloadManager {
         dl_id: &str,
     ) {
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.status = DownloadStatus::Cancelled;
                 item.speed_bps = 0;
@@ -1479,7 +1479,7 @@ impl DownloadManager {
         err: String,
     ) {
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.status = DownloadStatus::Failed;
                 item.speed_bps = 0;
@@ -1514,7 +1514,7 @@ fn run_segmented_workers(
 ) {
     let part_p = part_file_path(&dest);
     let meta_p = part_meta_path(&dest);
-    controls.lock().unwrap().insert(dl_id.clone(), ctrl.clone());
+    controls.lock().unwrap_or_else(|e| e.into_inner()).insert(dl_id.clone(), ctrl.clone());
 
     let file_res = OpenOptions::new()
         .create(true)
@@ -1530,7 +1530,7 @@ fn run_segmented_workers(
             Arc::new(Mutex::new(f))
         }
         Err(e) => {
-            controls.lock().unwrap().remove(&dl_id);
+            controls.lock().unwrap_or_else(|e| e.into_inner()).remove(&dl_id);
             DownloadManager::finish_entry_error(&entries, &store_path, &dl_id, format!("Gagal membuat file: {e}"));
             on_update();
             return;
@@ -1624,7 +1624,7 @@ fn run_segmented_workers(
                 let agent = match build_http_agent(px_c.as_deref(), None) {
                     Ok(a) => a,
                     Err(e) => {
-                        *err_c.lock().unwrap() = Some(e);
+                        *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                         abort_c.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -1648,7 +1648,7 @@ fn run_segmented_workers(
                     Ok(r) => Ok(r),
                     Err(RedirectGuardError::Ureq(e)) => Err(*e),
                     Err(RedirectGuardError::Message(m)) => {
-                        *err_c.lock().unwrap() = Some(m);
+                        *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(m);
                         abort_c.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -1658,7 +1658,7 @@ fn run_segmented_workers(
                     Ok(resp) => {
                         let status = resp.status();
                         if ranged_mode && status != 206 {
-                            *err_c.lock().unwrap() = Some(format!("Server mengabaikan Range (HTTP {status})"));
+                            *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Server mengabaikan Range (HTTP {status})"));
                             abort_c.store(true, Ordering::Relaxed);
                             return;
                         }
@@ -1693,7 +1693,7 @@ fn run_segmented_workers(
                                     .is_some_and(|got| got.trim() == exp.trim()),
                             };
                             if !cr_ok || !etag_ok || !lm_ok {
-                                *err_c.lock().unwrap() = Some(format!(
+                                *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
                                     "INTEGRITY: respons segmen tidak cocok (Content-Range={:?}, ETag={:?}, Last-Modified={:?})",
                                     resp.header("Content-Range"),
                                     resp.header("ETag"),
@@ -1716,7 +1716,7 @@ fn run_segmented_workers(
                             if let Some(tot) = cl {
                                 known_total = Some(tot);
                                 {
-                                    let mut guard = entries_hdr.lock().unwrap();
+                                    let mut guard = entries_hdr.lock().unwrap_or_else(|e| e.into_inner());
                                     if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id_hdr) {
                                         if item.total_bytes.is_none() {
                                             item.total_bytes = Some(tot);
@@ -1744,7 +1744,7 @@ fn run_segmented_workers(
                                             std::thread::sleep(Duration::from_millis(250 * u64::from(attempt)));
                                             break;
                                         }
-                                        *err_c.lock().unwrap() = Some("Koneksi ditutup sebelum segmen selesai".into());
+                                        *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some("Koneksi ditutup sebelum segmen selesai".into());
                                         abort_c.store(true, Ordering::Relaxed);
                                     }
                                     return;
@@ -1757,9 +1757,9 @@ fn run_segmented_workers(
                                         n
                                     };
                                     if max_take > 0 {
-                                        let mut guard = file_c.lock().unwrap();
+                                        let mut guard = file_c.lock().unwrap_or_else(|e| e.into_inner());
                                         if let Err(e) = guard.seek(SeekFrom::Start(pos)).and_then(|_| guard.write_all(&buf[..max_take])) {
-                                            *err_c.lock().unwrap() = Some(format!("Gagal menulis disk: {e}"));
+                                            *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Gagal menulis disk: {e}"));
                                             abort_c.store(true, Ordering::Relaxed);
                                             return;
                                         }
@@ -1786,7 +1786,7 @@ fn run_segmented_workers(
                                         std::thread::sleep(Duration::from_millis(250 * u64::from(attempt)));
                                         break;
                                     }
-                                    *err_c.lock().unwrap() = Some(format!("Putus koneksi: {e}"));
+                                    *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Putus koneksi: {e}"));
                                     abort_c.store(true, Ordering::Relaxed);
                                     return;
                                 }
@@ -1794,7 +1794,7 @@ fn run_segmented_workers(
                         }
                     }
                     Err(ureq::Error::Status(code, _)) => {
-                        *err_c.lock().unwrap() = Some(format!("HTTP {code}"));
+                        *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("HTTP {code}"));
                         abort_c.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -1805,7 +1805,7 @@ fn run_segmented_workers(
                             std::thread::sleep(Duration::from_millis(250 * u64::from(attempt)));
                             continue;
                         }
-                        *err_c.lock().unwrap() = Some(format!("Kesalahan jaringan: {e}"));
+                        *err_c.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Kesalahan jaringan: {e}"));
                         abort_c.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -1817,7 +1817,7 @@ fn run_segmented_workers(
     // Telemetry loop while worker threads run
     let init_threads = handles.len().min(255) as u8;
     {
-        let mut guard = entries.lock().unwrap();
+        let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
             item.active_threads = init_threads;
         }
@@ -1852,7 +1852,7 @@ fn run_segmented_workers(
             last_tick = Instant::now();
         }
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.received_bytes = total_done;
                 item.speed_bps = smoothed_bps;
@@ -1867,7 +1867,7 @@ fn run_segmented_workers(
     }
 
     let is_current = {
-        let mut cmap = controls.lock().unwrap();
+        let mut cmap = controls.lock().unwrap_or_else(|e| e.into_inner());
         let matches = cmap.get(&dl_id).is_some_and(|c| Arc::ptr_eq(c, &ctrl));
         if matches {
             cmap.remove(&dl_id);
@@ -1896,7 +1896,7 @@ fn run_segmented_workers(
     if ctrl.cancel.load(Ordering::Relaxed) {
         write_meta(&final_dones);
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.received_bytes = total_done;
             }
@@ -1909,7 +1909,7 @@ fn run_segmented_workers(
     if ctrl.pause.load(Ordering::Relaxed) {
         write_meta(&final_dones);
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.status = DownloadStatus::Paused;
                 item.received_bytes = total_done;
@@ -1922,7 +1922,7 @@ fn run_segmented_workers(
         return;
     }
 
-    if let Some(err) = err_slot.lock().unwrap().clone() {
+    if let Some(err) = err_slot.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         if allow_integrity_fallback
             && ranged_mode
             && err.starts_with("INTEGRITY:")
@@ -1942,7 +1942,7 @@ fn run_segmented_workers(
                 .open(&part_p);
             let _ = fs::remove_file(&meta_p);
             {
-                let mut guard = entries.lock().unwrap();
+                let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                     item.segments = 1;
                     item.supports_range = false;
@@ -1977,7 +1977,7 @@ fn run_segmented_workers(
         }
         write_meta(&final_dones);
         {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
                 item.received_bytes = total_done;
             }
@@ -2380,7 +2380,7 @@ mod tests {
         let sig_c = sig.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let (m, cv) = &*sig_c;
-            *m.lock().unwrap() += 1;
+            *m.lock().unwrap_or_else(|e| e.into_inner()) += 1;
             cv.notify_all();
         });
 

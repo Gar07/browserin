@@ -15,6 +15,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -24,6 +25,24 @@ pub fn unix_now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Locks `mutex`, recovering from poison instead of panicking (audit item 18).
+/// Production code should use this (or the equivalent
+/// `unwrap_or_else(|e| e.into_inner())`) rather than `.lock().unwrap()`, so a
+/// panicked holder cannot cascade failures into every later lock acquisition.
+pub fn lock_recover<'a, T>(mutex: &'a Mutex<T>) -> MutexGuard<'a, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `RwLock` read variant of [`lock_recover`].
+pub fn read_recover<'a, T>(lock: &'a RwLock<T>) -> RwLockReadGuard<'a, T> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `RwLock` write variant of [`lock_recover`].
+pub fn write_recover<'a, T>(lock: &'a RwLock<T>) -> RwLockWriteGuard<'a, T> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Path of the last-good backup copy (`<path>.bak`).
@@ -183,6 +202,22 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lock_recover_survives_poisoned_mutex() {
+        let m = std::sync::Mutex::new(1_u32);
+        // Poison the mutex by panicking in a holder thread.
+        let m2 = std::sync::Arc::new(m);
+        let cloned = m2.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned.lock().unwrap();
+            panic!("intentional poison for test");
+        })
+        .join();
+        let mut guard = lock_recover(&m2);
+        *guard = 2;
+        assert_eq!(*guard, 2);
     }
 
     #[test]

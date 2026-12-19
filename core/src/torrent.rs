@@ -336,22 +336,22 @@ impl TorrentManager {
     }
 
     pub fn set_notify(&self, cb: Arc<dyn Fn() + Send + Sync>) {
-        *self.notify.lock().unwrap() = Some(cb);
+        *self.notify.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
 
     pub fn is_runtime_started(&self) -> bool {
-        self.worker.lock().unwrap().is_some()
+        self.worker.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     pub fn apply_preferences(&self, prefs: TorrentPreferences) {
         let restart_session = {
-            let mut guard = self.prefs.lock().unwrap();
+            let mut guard = self.prefs.lock().unwrap_or_else(|e| e.into_inner());
             let changed = guard.socks5_proxy != prefs.socks5_proxy
                 || guard.enable_dht != prefs.enable_dht;
             *guard = prefs.clone();
             changed
         };
-        if let Some(w) = self.worker.lock().unwrap().as_ref() {
+        if let Some(w) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = w.tx.send(WorkerCmd::UpdatePrefs {
                 prefs,
                 restart_session,
@@ -360,11 +360,11 @@ impl TorrentManager {
     }
 
     pub fn snapshot_tasks(&self) -> Vec<TorrentTaskEntry> {
-        self.entries.lock().unwrap().clone()
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn has_active_tasks(&self) -> bool {
-        self.entries.lock().unwrap().iter().any(|t| {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| {
             matches!(
                 t.state,
                 TorrentState::Initializing | TorrentState::Downloading | TorrentState::Seeding
@@ -378,7 +378,7 @@ impl TorrentManager {
 
     #[allow(clippy::type_complexity)]
     fn emit_notify_arc(notify: &Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>) {
-        if let Some(cb) = notify.lock().unwrap().as_ref().cloned() {
+        if let Some(cb) = notify.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
             cb();
         }
     }
@@ -440,7 +440,7 @@ impl TorrentManager {
     }
 
     fn ensure_worker_tx(&self) -> Result<Sender<WorkerCmd>, String> {
-        let mut guard = self.worker.lock().unwrap();
+        let mut guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(w) = guard.as_ref() {
             return Ok(w.tx.clone());
         }
@@ -475,7 +475,7 @@ impl TorrentManager {
     }
 
     fn check_enabled(&self) -> Result<(), String> {
-        if !self.prefs.lock().unwrap().enabled {
+        if !self.prefs.lock().unwrap_or_else(|e| e.into_inner()).enabled {
             return Err("Engine torrent sedang dinonaktifkan di Pengaturan".to_string());
         }
         Ok(())
@@ -546,7 +546,7 @@ impl TorrentManager {
             meta_file_name: None,
         };
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(0, entry.clone());
         }
         if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
@@ -611,7 +611,7 @@ impl TorrentManager {
             meta_file_name,
         };
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(0, entry.clone());
         }
         if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
@@ -627,7 +627,7 @@ impl TorrentManager {
 
     pub fn pause_task(&self, id: &str) -> bool {
         let updated = {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = guard.iter_mut().find(|d| d.id == id) else {
                 return false;
             };
@@ -645,7 +645,7 @@ impl TorrentManager {
             true
         };
         if updated {
-            if let Some(w) = self.worker.lock().unwrap().as_ref() {
+            if let Some(w) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 let _ = w.tx.send(WorkerCmd::Pause {
                     task_id: id.to_string(),
                 });
@@ -659,7 +659,7 @@ impl TorrentManager {
     pub fn resume_task(&self, id: &str) -> Result<(), String> {
         self.check_enabled()?;
         let (source_uri, meta_file, save_dir) = {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let Some(item) = guard.iter_mut().find(|d| d.id == id) else {
                 return Err("Torrent tidak ditemukan".to_string());
             };
@@ -686,7 +686,7 @@ impl TorrentManager {
 
     pub fn remove_task(&self, id: &str, delete_files: bool) -> bool {
         let removed = {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let Some(pos) = guard.iter().position(|d| d.id == id) else {
                 return false;
             };
@@ -708,7 +708,7 @@ impl TorrentManager {
                 .unwrap()
                 .iter()
                 .any(|t| t.info_hash.eq_ignore_ascii_case(&removed.info_hash));
-        let sent_to_worker = if let Some(w) = self.worker.lock().unwrap().as_ref() {
+        let sent_to_worker = if let Some(w) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             w.tx.send(WorkerCmd::Remove {
                 task_id: id.to_string(),
                 delete_files: delete_files && !shared_by_other,
@@ -761,7 +761,7 @@ impl TorrentManager {
 
     /// Gracefully pauses and persists tasks up to `timeout` if the lazy runtime was started.
     pub fn shutdown_graceful(&self, timeout: Duration) {
-        let worker_opt = self.worker.lock().unwrap().take();
+        let worker_opt = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut worker) = worker_opt {
             let (done_tx, done_rx) = mpsc::channel();
             let _ = worker.tx.send(WorkerCmd::Shutdown(done_tx));
@@ -771,7 +771,7 @@ impl TorrentManager {
             }
         }
         {
-            let mut guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             for item in guard.iter_mut() {
                 if matches!(
                     item.state,
@@ -807,7 +807,7 @@ fn run_worker_thread(
     {
         Ok(r) => r,
         Err(e) => {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             for item in guard.iter_mut() {
                 if item.state == TorrentState::Initializing {
                     item.state = TorrentState::Error;
@@ -819,7 +819,7 @@ fn run_worker_thread(
         }
     };
 
-    let init_prefs = prefs.lock().unwrap().clone();
+    let init_prefs = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let _ = fs::create_dir_all(&default_dir);
     let mut session = match rt.block_on(create_librqbit_session(
         &default_dir,
@@ -828,7 +828,7 @@ fn run_worker_thread(
     )) {
         Ok(s) => s,
         Err(e) => {
-            let mut guard = entries.lock().unwrap();
+            let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
             for item in guard.iter_mut() {
                 if item.state == TorrentState::Initializing {
                     item.state = TorrentState::Error;
@@ -981,7 +981,7 @@ fn handle_worker_cmd(
             uri,
             save_dir,
         } => {
-            let cur_prefs = prefs.lock().unwrap().clone();
+            let cur_prefs = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
             spawn_add_to_session(
                 worker_tx,
                 rt,
@@ -1000,7 +1000,7 @@ fn handle_worker_cmd(
             bytes,
             save_dir,
         } => {
-            let cur_prefs = prefs.lock().unwrap().clone();
+            let cur_prefs = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
             spawn_add_to_session(
                 worker_tx,
                 rt,
@@ -1033,7 +1033,7 @@ fn handle_worker_cmd(
                     mark_task_error(entries, store_path, &task_id, format!("Gagal resume: {e}"));
                 }
             } else {
-                let cur_prefs = prefs.lock().unwrap().clone();
+                let cur_prefs = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let add = if let Some(b) = bytes {
                     AddTorrent::from_bytes(b)
                 } else {
@@ -1126,7 +1126,7 @@ fn handle_worker_cmd(
                 None => {
                     if let Ok(h) = result {
                         let hash_hex = h.info_hash().as_string();
-                        let shared_by_other = entries.lock().unwrap().iter().any(|t| {
+                        let shared_by_other = entries.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| {
                             !hash_hex.is_empty() && t.info_hash.eq_ignore_ascii_case(&hash_hex)
                         });
                         if !shared_by_other && h.with_metadata(|_| ()).is_ok() {
@@ -1340,7 +1340,7 @@ fn mark_task_error(
     err: String,
 ) {
     {
-        let mut guard = entries.lock().unwrap();
+        let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(item) = guard.iter_mut().find(|t| t.id == task_id) {
             item.state = TorrentState::Error;
             item.download_bps = 0;
@@ -1362,13 +1362,13 @@ fn poll_handles(
     store_path: &Path,
     last_persist: &mut std::time::Instant,
 ) -> bool {
-    let auto_stop_seed = prefs.lock().unwrap().auto_stop_seed;
+    let auto_stop_seed = prefs.lock().unwrap_or_else(|e| e.into_inner()).auto_stop_seed;
     let mut changed = false;
     let mut to_pause = Vec::new();
     let mut dirty_persist = false;
 
     {
-        let mut guard = entries.lock().unwrap();
+        let mut guard = entries.lock().unwrap_or_else(|e| e.into_inner());
         for item in guard.iter_mut() {
             let Some(h) = handles.get(&item.id) else {
                 continue;

@@ -1283,7 +1283,7 @@ pub fn create_browser_window(
         RegisterClassExW(&wc);
     });
 
-    let prefs = core.preferences.lock().unwrap().clone();
+    let prefs = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let palette = palette_for(&prefs.theme, prefs.accent_color.as_deref());
     let (tx, rx) = mpsc::channel();
 
@@ -1641,7 +1641,7 @@ impl BrowserWindow {
             return;
         }
         let (target, def_pref) = {
-            let p = self.core.preferences.lock().unwrap();
+            let p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             (p.external_link_target, p.default_profile.clone())
         };
         let list = sync_profiles_store(
@@ -1837,7 +1837,7 @@ impl BrowserWindow {
         let download_prefs_provider = self.make_download_prefs_provider();
         let core_ref = self.core.clone();
         let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
-            let def = core_ref.preferences.lock().unwrap().default_profile.clone();
+            let def = core_ref.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
             sync_profiles_store(
                 &core_ref.profiles_dir,
                 &core_ref.profiles_store_path,
@@ -1889,7 +1889,7 @@ impl BrowserWindow {
         let core_dl = self.core.clone();
         Arc::new(move |profile_name: &str| {
             let base = core_dl.effective_downloads_dir();
-            let prefs = core_dl.preferences.lock().unwrap();
+            let prefs = core_dl.preferences.lock().unwrap_or_else(|e| e.into_inner());
             let target_dir = resolve_download_target_dir(
                 &base,
                 profile_name,
@@ -1917,7 +1917,7 @@ impl BrowserWindow {
     }
 
     fn configured_download_threads(&self) -> u8 {
-        let p = self.core.preferences.lock().unwrap();
+        let p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
         if p.segmented_downloads_enabled {
             p.download_threads.max(1)
         } else {
@@ -1943,7 +1943,7 @@ impl BrowserWindow {
                     t.proxy_url.clone(),
                 )
             } else {
-                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
                 let rec = sync_profiles_store(
                     &self.core.profiles_dir,
                     &self.core.profiles_store_path,
@@ -1970,7 +1970,7 @@ impl BrowserWindow {
                 }
             };
         let base = self.core.effective_downloads_dir();
-        let prefs = self.core.preferences.lock().unwrap();
+        let prefs = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
         let dir = resolve_download_target_dir(&base, &profile_name, prefs.group_downloads_by_profile);
         let th = if prefs.segmented_downloads_enabled {
             prefs.download_threads.max(1)
@@ -2000,7 +2000,7 @@ impl BrowserWindow {
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| {
                 let base = self.core.effective_downloads_dir();
-                let g = self.core.preferences.lock().unwrap().group_downloads_by_profile;
+                let g = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).group_downloads_by_profile;
                 resolve_download_target_dir(&base, &entry.profile_name, g)
             });
         let old_id = entry.id.clone();
@@ -2032,7 +2032,7 @@ impl BrowserWindow {
         if is_ephemeral {
             return None;
         }
-        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
         let rec = sync_profiles_store(
             &self.core.profiles_dir,
             &self.core.profiles_store_path,
@@ -2072,7 +2072,7 @@ impl BrowserWindow {
         let download_prefs_provider = self.make_download_prefs_provider();
         let core_ref = self.core.clone();
         let provider: Rc<dyn Fn() -> Vec<(String, String, bool)>> = Rc::new(move || {
-            let def = core_ref.preferences.lock().unwrap().default_profile.clone();
+            let def = core_ref.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
             sync_profiles_store(
                 &core_ref.profiles_dir,
                 &core_ref.profiles_store_path,
@@ -2113,13 +2113,13 @@ impl BrowserWindow {
     }
 
     fn is_dev_mode(&self) -> bool {
-        let mode = self.core.preferences.lock().unwrap().app_mode;
+        let mode = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
         feature_allowed_in_mode(mode, DevFeature::DeveloperToolbox)
     }
 
     fn set_app_mode(&mut self, next_mode: AppMode) {
         let prev_mode = {
-            let mut p = self.core.preferences.lock().unwrap();
+            let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             let old = p.app_mode;
             if old == next_mode {
                 return;
@@ -2407,7 +2407,7 @@ impl BrowserWindow {
         }
 
         if self.tabs.is_empty() {
-            let def = self.core.preferences.lock().unwrap().default_profile.clone();
+            let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
             let list = sync_profiles_store(
                 &self.core.profiles_dir,
                 &self.core.profiles_store_path,
@@ -2553,7 +2553,7 @@ impl BrowserWindow {
     }
 
     fn sync_universal_audio(&self) {
-        let (vol, eff_muted) = self.core.preferences.lock().unwrap().effective_audio_state();
+        let (vol, eff_muted) = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).effective_audio_state();
         for ctrl in self.controllers.borrow().values() {
             ctrl.set_muted(eff_muted);
         }
@@ -2803,7 +2803,7 @@ impl BrowserWindow {
         let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
         let h_dip = px_to_dip((rc.bottom - rc.top).max(1), dpi);
 
-        let density = self.core.preferences.lock().unwrap().ui_density;
+        let density = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
         let (tab_h, bar_h) = shell_metrics(density);
 
         if self.core.lock.is_locked() {
@@ -2858,7 +2858,7 @@ impl BrowserWindow {
             let role_name = self.active_tab().map(|t| t.entry.profile_key.as_str()).unwrap_or("Role");
             let role_name_w = measure_text_width(&self.factories.dwrite, &self.factories.ui_11, role_name);
             let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
-            let app_mode = self.core.preferences.lock().unwrap().app_mode;
+            let app_mode = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
             let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
             self.omnibox_rect = nav.omnibox_rect;
 
@@ -2870,7 +2870,7 @@ impl BrowserWindow {
                 0.0
             };
             let (eff_muted, adblock_w) = {
-                let p = self.core.preferences.lock().unwrap();
+                let p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                 let (_, m) = p.effective_audio_state();
                 let ab_w = self.omnibox_adblock_chip_width(&p.adblock, self.omnibox_rect.w);
                 (m, ab_w)
@@ -3034,7 +3034,7 @@ impl BrowserWindow {
             let _ = GetClientRect(self.hwnd, &mut rc);
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let density = self.core.preferences.lock().unwrap().ui_density;
+        let density = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
         let (tab_h, bar_h) = shell_metrics(density);
         let top_h = tab_h + bar_h + if self.find_open { 38.0 } else { 0.0 };
         let top_px = dip_to_px(top_h, dpi);
@@ -3070,7 +3070,7 @@ impl BrowserWindow {
         }
         let (pt_x, pt_y, w_px, h_px) = self.compute_drawer_rect_px();
 
-        let prefs = self.core.preferences.lock().unwrap().clone();
+        let prefs = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let open_entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
         let summaries = roletab_core::profile::build_profile_summaries(
             &self.core.profiles_dir,
@@ -3244,7 +3244,7 @@ impl BrowserWindow {
 
         let pal = self.palette;
         let f = &self.factories;
-        let density = self.core.preferences.lock().unwrap().ui_density;
+        let density = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
         let (tab_h, bar_h) = shell_metrics(density);
         let hover = self.hover_pt;
         let mut hits: Vec<HitZone> = Vec::new();
@@ -3573,7 +3573,7 @@ impl BrowserWindow {
             .unwrap_or_else(|| ("Role".into(), pal.accent));
         let role_name_w = measure_text_width(&f.dwrite, &f.ui_11, &role_name);
         let has_update = self.update_result.as_ref().is_some_and(|u| u.available);
-        let app_mode = self.core.preferences.lock().unwrap().app_mode;
+        let app_mode = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).app_mode;
         let nav = compute_nav_layout(w_dip, tab_h, bar_h, role_name_w, has_update, app_mode);
         self.omnibox_rect = nav.omnibox_rect;
 
@@ -3652,7 +3652,7 @@ impl BrowserWindow {
             warning_title: None,
         });
 
-        let ab_prefs = self.core.preferences.lock().unwrap().adblock.clone();
+        let ab_prefs = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
         let ab_w = self.omnibox_adblock_chip_width(&ab_prefs, self.omnibox_rect.w);
         if ab_w > 0.0 {
             let active_url = self.active_tab().map(|t| t.entry.url.as_str()).unwrap_or("");
@@ -3744,7 +3744,7 @@ impl BrowserWindow {
                 });
             }
         }
-        let (audio_vol, audio_eff_muted) = self.core.preferences.lock().unwrap().effective_audio_state();
+        let (audio_vol, audio_eff_muted) = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).effective_audio_state();
         let show_audio_chip = (audio_eff_muted || self.active_tab().is_some_and(|t| t.entry.is_playing_audio))
             && self.omnibox_rect.w > 150.0;
         let audio_w = if show_audio_chip { 26.0 } else { 0.0 };
@@ -4044,7 +4044,7 @@ impl BrowserWindow {
                 hits.push(HitZone { rect: rec_r, action: HitAction::RecoverTab, in_caption_bar: false });
             } else if active_msim.is_none() && is_blank_url(&t.entry.url) {
                 fill_rect(&rt, vp, pal.toolbar_bg);
-                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
                 let profiles = sync_profiles_store(
                     &self.core.profiles_dir,
                     &self.core.profiles_store_path,
@@ -4260,7 +4260,7 @@ impl BrowserWindow {
             self.menu_ctx = None;
             return;
         }
-        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
         let profiles = sync_profiles_store(
             &self.core.profiles_dir,
             &self.core.profiles_store_path,
@@ -4413,7 +4413,7 @@ impl BrowserWindow {
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
-        let density = self.core.preferences.lock().unwrap().ui_density;
+        let density = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
         let (tab_h, bar_h) = shell_metrics(density);
         let mut pt = POINT {
             x: dip_to_px((w_dip - 188.0).max(12.0), dpi),
@@ -4514,7 +4514,7 @@ impl BrowserWindow {
             self.menu_ctx = None;
             return;
         }
-        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
         let profiles = sync_profiles_store(
             &self.core.profiles_dir,
             &self.core.profiles_store_path,
@@ -4659,7 +4659,7 @@ impl BrowserWindow {
         target_profile_id: Option<&str>,
         force_new_tab: bool,
     ) {
-        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
         let profiles = sync_profiles_store(
             &self.core.profiles_dir,
             &self.core.profiles_store_path,
@@ -4756,7 +4756,7 @@ impl BrowserWindow {
             return;
         }
         let (prefs, lock_enabled, dot_hex) = {
-            let p = self.core.preferences.lock().unwrap();
+            let p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             let dot = p.accent_color.clone().unwrap_or_else(|| "#3B82F6".to_string());
             (p.clone(), self.core.lock.is_enabled(), dot)
         };
@@ -5064,7 +5064,7 @@ impl BrowserWindow {
             return;
         };
         let dot_hex = {
-            let p = self.core.preferences.lock().unwrap();
+            let p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             p.accent_color.clone().unwrap_or_else(|| "#3B82F6".to_string())
         };
         let mk_row = |id: String, label: &str, active: bool| MenuRow {
@@ -5231,7 +5231,7 @@ impl BrowserWindow {
                 };
                 if let Some(theme) = next {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.theme = theme;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         self.palette = palette_for(&p.theme, p.accent_color.as_deref());
@@ -5249,7 +5249,7 @@ impl BrowserWindow {
                 };
                 if let Some(dens) = next {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.ui_density = dens;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5261,7 +5261,7 @@ impl BrowserWindow {
             DropdownKind::SleepMinutes => {
                 if let Some(m) = id.strip_prefix("sleep:").and_then(|s| s.parse::<u32>().ok()) {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.sleep_idle_minutes = m;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5271,7 +5271,7 @@ impl BrowserWindow {
             DropdownKind::SaveHistory => {
                 let on = id == "hist:on";
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.save_history = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5280,7 +5280,7 @@ impl BrowserWindow {
             DropdownKind::HistoryRetention => {
                 if let Some(days) = id.strip_prefix("ret:").and_then(|s| s.parse::<u32>().ok()) {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.history_retention_days = days;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5292,7 +5292,7 @@ impl BrowserWindow {
             DropdownKind::SavePasswords => {
                 let on = id == "pw:on";
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.save_passwords = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5302,7 +5302,7 @@ impl BrowserWindow {
                 if let Some(raw) = id.strip_prefix("ccl:").and_then(|s| s.parse::<u32>().ok()) {
                     let next = normalize_cache_limit_mb(raw);
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.cache_limit_mb = next;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5314,7 +5314,7 @@ impl BrowserWindow {
             DropdownKind::AdblockEnabled => {
                 let on = id == "ab:on";
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.adblock.enabled = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5331,7 +5331,7 @@ impl BrowserWindow {
                     AdblockLevel::Aggressive
                 };
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.adblock.level = next;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5343,7 +5343,7 @@ impl BrowserWindow {
             DropdownKind::AdblockCosmetic => {
                 let on = id == "abc:on";
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.adblock.cosmetic_enabled = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5360,7 +5360,7 @@ impl BrowserWindow {
             DropdownKind::GroupDownloads => {
                 let on = id == "dlgrp:on";
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.group_downloads_by_profile = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5369,7 +5369,7 @@ impl BrowserWindow {
             DropdownKind::SegmentedDownloads => {
                 let on = id == "dlseg:on";
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.segmented_downloads_enabled = on;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5378,7 +5378,7 @@ impl BrowserWindow {
             DropdownKind::DownloadThreads => {
                 if let Some(t) = id.strip_prefix("dlth:").and_then(|s| s.parse::<u8>().ok()) {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.download_threads = t.clamp(1, 8);
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5387,7 +5387,7 @@ impl BrowserWindow {
             }
             DropdownKind::OpenMediaInTab => {
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.open_downloaded_media_in_tab = id == "openmedia:tab";
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5395,7 +5395,7 @@ impl BrowserWindow {
             }
             DropdownKind::TorrentEnabled => {
                 let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.torrent.enabled = id == "toren:on";
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     p.torrent.clone()
@@ -5405,7 +5405,7 @@ impl BrowserWindow {
             }
             DropdownKind::TorrentAutoStop => {
                 let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.torrent.auto_stop_seed = id == "torstop:on";
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     p.torrent.clone()
@@ -5415,7 +5415,7 @@ impl BrowserWindow {
             }
             DropdownKind::TorrentDht => {
                 let tor_prefs = {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.torrent.enable_dht = id == "tordht:on";
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     p.torrent.clone()
@@ -5426,7 +5426,7 @@ impl BrowserWindow {
             DropdownKind::TorrentMaxDown => {
                 if let Some(k) = id.strip_prefix("tordn:").and_then(|s| s.parse::<u32>().ok()) {
                     let tor_prefs = {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.torrent.max_download_kbps = k;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         p.torrent.clone()
@@ -5438,7 +5438,7 @@ impl BrowserWindow {
             DropdownKind::TorrentMaxUp => {
                 if let Some(k) = id.strip_prefix("torup:").and_then(|s| s.parse::<u32>().ok()) {
                     let tor_prefs = {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.torrent.max_upload_kbps = k;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         p.torrent.clone()
@@ -5451,7 +5451,7 @@ impl BrowserWindow {
                 "torpx:edit" => self.handle_drawer_action(DrawerAction::EditTorrentProxy),
                 "torpx:direct" => {
                     let tor_prefs = {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.torrent.socks5_proxy = None;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         p.torrent.clone()
@@ -5463,7 +5463,7 @@ impl BrowserWindow {
             },
             DropdownKind::SoundMuted => {
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.sound_muted = id == "sndmute:on";
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -5474,7 +5474,7 @@ impl BrowserWindow {
             }
             DropdownKind::SoundVolume => {
                 if id == "sndvol:custom" {
-                    let init_val = self.core.preferences.lock().unwrap().sound_volume.to_string();
+                    let init_val = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).sound_volume.to_string();
                     self.pending_modal = Some(PendingModal::CustomSoundVolume {
                         init_val,
                         error: None,
@@ -5493,7 +5493,7 @@ impl BrowserWindow {
             DropdownKind::AutoLockMinutes => {
                 if let Some(m) = id.strip_prefix("alock:").and_then(|s| s.parse::<u32>().ok()) {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.auto_lock_minutes = m;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5509,7 +5509,7 @@ impl BrowserWindow {
                 };
                 if let Some(target) = next {
                     {
-                        let mut p = self.core.preferences.lock().unwrap();
+                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                         p.external_link_target = target;
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -5640,7 +5640,7 @@ impl BrowserWindow {
     }
 
     fn sync_all_adblock_shields(&self) {
-        let ab = self.core.preferences.lock().unwrap().adblock.clone();
+        let ab = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
         for ctrl in self.controllers.borrow().values() {
             ctrl.sync_adblock_shield(&ab);
         }
@@ -5652,7 +5652,7 @@ impl BrowserWindow {
             self.menu_ctx = None;
             return;
         }
-        let ab_prefs = self.core.preferences.lock().unwrap().adblock.clone();
+        let ab_prefs = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
         let (tab_id, url, tab_blocked) = self
             .active_tab()
             .map(|t| (t.entry.id.clone(), t.entry.url.clone(), t.adblock_blocked))
@@ -6066,7 +6066,7 @@ impl BrowserWindow {
     }
 
     fn target_monitor_profile_id(&self) -> Option<String> {
-        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
         let list = sync_profiles_store(
             &self.core.profiles_dir,
             &self.core.profiles_store_path,
@@ -6320,7 +6320,7 @@ impl BrowserWindow {
             }
             DrawerAction::DownloadsResetFolder => {
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.downloads_dir = None;
                     p.group_downloads_by_profile = false;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
@@ -6464,7 +6464,7 @@ impl BrowserWindow {
             }
             DrawerAction::ToggleSoundMuted => {
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.sound_muted = !p.sound_muted;
                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
@@ -6475,7 +6475,7 @@ impl BrowserWindow {
             }
             DrawerAction::SetSoundVolume(vol) => {
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.set_sound_volume(vol);
                     if vol > 0 && p.sound_muted {
                         p.sound_muted = false;
@@ -6521,7 +6521,7 @@ impl BrowserWindow {
             }
             DrawerAction::AdblockRemoveWhitelist(dom) => {
                 {
-                    let mut p = self.core.preferences.lock().unwrap();
+                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     if remove_whitelist(&mut p.adblock.whitelist, &dom) {
                         if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
@@ -6677,7 +6677,7 @@ impl BrowserWindow {
             });
             return;
         }
-        let open_in_tab = self.core.preferences.lock().unwrap().open_downloaded_media_in_tab;
+        let open_in_tab = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).open_downloaded_media_in_tab;
         if !force_os && open_in_tab {
             let candidate = if is_torrent {
                 resolve_torrent_media_targets(path).into_iter().next()
@@ -6906,7 +6906,7 @@ impl BrowserWindow {
                         }
                     }
                     if let Some((pid_str, rec_url, rec_title)) = record {
-                        if self.core.preferences.lock().unwrap().save_history {
+                        if self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_history {
                             self.core.history.record_visit(&pid_str, &rec_url, &rec_title, unix_now_ms());
                             unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_HISTORY_FLUSH, 2000, None); }
                         }
@@ -6946,7 +6946,7 @@ impl BrowserWindow {
                         }
                     }
                     if let Some((pid_str, rec_url)) = rec {
-                        if self.core.preferences.lock().unwrap().save_history {
+                        if self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_history {
                             self.core.history.update_title(&pid_str, &rec_url, &title, unix_now_ms());
                         }
                     }
@@ -7075,7 +7075,7 @@ impl BrowserWindow {
                     if self.core.lock.is_locked() {
                         return;
                     }
-                    let save_enabled = self.core.preferences.lock().unwrap().save_passwords;
+                    let save_enabled = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).save_passwords;
                     let Some(tab) = self.tabs.iter().find(|t| t.entry.id == tab_id) else {
                         return;
                     };
@@ -7100,7 +7100,7 @@ impl BrowserWindow {
                     }
                     let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
                     let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
-                    let density = self.core.preferences.lock().unwrap().ui_density;
+                    let density = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
                     let (tab_h, bar_h) = shell_metrics(density);
                     let top_h = tab_h + bar_h + if self.find_open { 38.0 } else { 0.0 };
                     let mut pt = POINT {
@@ -7391,7 +7391,7 @@ impl BrowserWindow {
                                 });
                             }
                             "pa:default" => {
-                                let def = self.core.preferences.lock().unwrap().default_profile.clone();
+                                let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
                                 let next = if def.as_deref() == Some(pid.as_str()) {
                                     None
                                 } else {
@@ -7404,7 +7404,7 @@ impl BrowserWindow {
                                     next.as_deref(),
                                 );
                                 {
-                                    let mut prefs = self.core.preferences.lock().unwrap();
+                                    let mut prefs = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                                     prefs.default_profile = next;
                                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &prefs) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                                 }
@@ -7662,7 +7662,7 @@ impl BrowserWindow {
                             "ab:site" => {
                                 if let Some(url) = self.active_tab().map(|t| t.entry.url.clone()) {
                                     let changed = {
-                                        let mut p = self.core.preferences.lock().unwrap();
+                                        let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                                         let res = toggle_site_whitelist(&mut p.adblock.whitelist, &url);
                                         if res.is_ok() {
                                             if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
@@ -7680,7 +7680,7 @@ impl BrowserWindow {
                             }
                             "ab:global" => {
                                 {
-                                    let mut p = self.core.preferences.lock().unwrap();
+                                    let mut p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                                     p.adblock.enabled = !p.adblock.enabled;
                                     if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                                 }
@@ -7787,7 +7787,7 @@ impl BrowserWindow {
                 } => {
                     match result {
                         Ok(bytes) => {
-                            let tor_socks = self.core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                            let tor_socks = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).torrent.socks5_proxy.clone();
                             if confirm_before_start || (proxy_url.is_some() && tor_socks.is_none()) {
                                 self.pending_modal = Some(PendingModal::ConfirmTorrentBytes {
                                     bytes,
@@ -7956,7 +7956,7 @@ impl BrowserWindow {
 
     fn run_sleep_tick(&mut self) {
         let now = unix_now_secs();
-        let auto_lock_mins = self.core.preferences.lock().unwrap().auto_lock_minutes;
+        let auto_lock_mins = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).auto_lock_minutes;
         if self.core.lock.check_auto_lock(auto_lock_mins, now) {
             self.lock_browser_now();
             return;
@@ -7968,7 +7968,7 @@ impl BrowserWindow {
                 }
             }
         }
-        let mins = self.core.preferences.lock().unwrap().sleep_idle_minutes;
+        let mins = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).sleep_idle_minutes;
         let threshold = if mins == 0 { None } else { Some(u64::from(mins) * 60) };
         let entries: Vec<TabEntry> = self.tabs.iter().map(|t| t.entry.clone()).collect();
         let active_ids: Vec<String> = self.active_tab_id.iter().cloned().collect();
@@ -8014,7 +8014,7 @@ impl BrowserWindow {
     }
 
     fn clear_cache_for_all_profiles(&mut self) -> u64 {
-        let def = self.core.preferences.lock().unwrap().default_profile.clone();
+        let def = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
         let profiles = sync_profiles_store(
             &self.core.profiles_dir,
             &self.core.profiles_store_path,
@@ -8030,7 +8030,7 @@ impl BrowserWindow {
 
     fn enforce_cache_limit_now(&mut self, ignore_cooldown: bool) {
         let (limit_mb, def) = {
-            let p = self.core.preferences.lock().unwrap();
+            let p = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner());
             (normalize_cache_limit_mb(p.cache_limit_mb), p.default_profile.clone())
         };
         if limit_mb == 0 {
@@ -8519,7 +8519,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 match normalize_torrent_socks5_proxy(Some(&raw)) {
                     Ok(norm) => {
                         let tor_prefs = {
-                            let mut p = core.preferences.lock().unwrap();
+                            let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                             p.torrent.socks5_proxy = norm;
                             if let Err(persist_err) = save_preferences(&core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                             p.torrent.clone()
@@ -8587,7 +8587,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
             let cur = core.effective_downloads_dir();
             if let Some(dir) = pick_folder(hwnd, Some(&cur)) {
                 {
-                    let mut p = core.preferences.lock().unwrap();
+                    let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     p.downloads_dir = Some(dir.display().to_string());
                     p.group_downloads_by_profile = false;
                     if let Err(persist_err) = save_preferences(&core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
@@ -8754,7 +8754,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
             profile_only,
             favicon_url,
         } => {
-            let def = core.preferences.lock().unwrap().default_profile.clone();
+            let def = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
             let profiles = sync_profiles_store(
                 &core.profiles_dir,
                 &core.profiles_store_path,
@@ -8867,7 +8867,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
         PendingModal::ClearAllCache => {
             let (prof_count, total_sz, cache_sz, active_profiles) = {
                 let bw = bundle.state.borrow();
-                let def = core.preferences.lock().unwrap().default_profile.clone();
+                let def = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
                 let profiles = sync_profiles_store(
                     &core.profiles_dir,
                     &core.profiles_store_path,
@@ -9104,7 +9104,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                         cur_err = Some(e);
                         continue;
                     }
-                    let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                    let tor_socks = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).torrent.socks5_proxy.clone();
                     if proxy_url.is_some() && tor_socks.is_none() {
                         let mut bw = bundle.state.borrow_mut();
                         bw.pending_modal = Some(PendingModal::ConfirmTorrentMagnet {
@@ -9189,7 +9189,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                     cur_err = Some(e);
                     continue;
                 }
-                let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                let tor_socks = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).torrent.socks5_proxy.clone();
                 if proxy_url.is_some() && tor_socks.is_none() {
                     let mut bw = bundle.state.borrow_mut();
                     bw.pending_modal = Some(PendingModal::ConfirmTorrentBytes {
@@ -9238,7 +9238,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 let title_disp = parsed
                     .display_name
                     .unwrap_or_else(|| format!("magnet-{}", &parsed.info_hash[..parsed.info_hash.len().min(12)]));
-                let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                let tor_socks = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).torrent.socks5_proxy.clone();
                 let mut msg = format!(
                     "Nama: {title_disp}\nProfil: {profile_name}\nFolder: {}",
                     save_dir.display()
@@ -9283,7 +9283,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
         } => {
             if let Ok(meta) = parse_torrent_file_info(&bytes) {
                 let size_s = format_bytes_human(meta.total_bytes);
-                let tor_socks = core.preferences.lock().unwrap().torrent.socks5_proxy.clone();
+                let tor_socks = core.preferences.lock().unwrap_or_else(|e| e.into_inner()).torrent.socks5_proxy.clone();
                 let mut msg = format!(
                     "Nama: {}\nUkuran: {size_s} | Profil: {profile_name}\nFolder: {}",
                     meta.name,
@@ -9416,7 +9416,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 show_adblock_whitelist_modal(hwnd, factories.clone(), palette, cur_err.as_deref())
             {
                 let res = {
-                    let mut p = core.preferences.lock().unwrap();
+                    let mut p = core.preferences.lock().unwrap_or_else(|e| e.into_inner());
                     let r = add_whitelist(&mut p.adblock.whitelist, &raw_dom);
                     if r.is_ok() {
                         if let Err(persist_err) = save_preferences(&core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
@@ -9825,7 +9825,7 @@ unsafe extern "system" fn main_wnd_proc(
             if bw.is_fullscreen() {
                 return LRESULT(HTCLIENT as isize);
             }
-            let density = bw.core.preferences.lock().unwrap().ui_density;
+            let density = bw.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
             let (tab_h, _) = shell_metrics(density);
             if py < tab_h {
                 if bw.hits.iter().any(|h| h.in_caption_bar && h.rect.contains(px, py)) {
@@ -10087,7 +10087,7 @@ unsafe extern "system" fn main_wnd_proc(
                     };
                     let _ = ScreenToClient(hwnd, &mut pt);
                     let py = px_to_dip(pt.y, dpi);
-                    let density = bw.core.preferences.lock().unwrap().ui_density;
+                    let density = bw.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).ui_density;
                     let (tab_h, _) = shell_metrics(density);
                     if py < tab_h {
                         bw.tab_scroll_x = (bw.tab_scroll_x - delta * 0.4).max(0.0);

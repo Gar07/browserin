@@ -12,6 +12,9 @@ pub enum ThemeMode {
     System,
     Dark,
     Light,
+    /// Maximum-contrast palette: pure black/white surfaces with a strong
+    /// accent, independent of the OS light/dark setting (audit item 14).
+    HighContrast,
 }
 
 /// Supported UI Shell density presets (`comfortable` = 78px shell, `compact` = 66px shell).
@@ -273,6 +276,15 @@ pub struct AppPreferences {
     pub cache_limit_mb: u32,
     #[serde(default)]
     pub adblock: crate::adblock::AdblockPreferences,
+    /// Search engine for omnibox queries (audit item 16). Defaults to Google
+    /// for backward compatibility; `None` disables outbound search entirely.
+    #[serde(default)]
+    pub search_engine: crate::omnibox::SearchEngine,
+    /// Opt-in session restore (audit item 15): when enabled, regular tabs
+    /// are persisted and offered for restore at startup. Default off —
+    /// session URLs are never written to disk unless the user opts in.
+    #[serde(default)]
+    pub session_restore_enabled: bool,
 }
 
 impl Default for AppPreferences {
@@ -300,6 +312,8 @@ impl Default for AppPreferences {
             external_link_target: ExternalLinkTarget::DefaultProfile,
             cache_limit_mb: 0,
             adblock: crate::adblock::AdblockPreferences::default(),
+            search_engine: crate::omnibox::SearchEngine::default(),
+            session_restore_enabled: false,
         }
     }
 }
@@ -309,7 +323,8 @@ impl AppPreferences {
         self.theme = match self.theme {
             ThemeMode::System => ThemeMode::Dark,
             ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::System,
+            ThemeMode::Light => ThemeMode::HighContrast,
+            ThemeMode::HighContrast => ThemeMode::System,
         };
         self.theme.clone()
     }
@@ -636,7 +651,7 @@ impl CoreContext {
         &self,
         profile_id: &str,
     ) -> Arc<Mutex<crate::site_permissions::SitePermissionsStore>> {
-        let mut cache = self.site_permissions.lock().unwrap();
+        let mut cache = self.site_permissions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(store) = cache.get(profile_id) {
             return store.clone();
         }
@@ -806,6 +821,8 @@ mod tests {
                 level: crate::adblock::AdblockLevel::Standard,
                 whitelist: vec!["example.com".to_string()],
             },
+            search_engine: crate::omnibox::SearchEngine::DuckDuckGo,
+            session_restore_enabled: true,
         };
         save_preferences(&path, &updated).unwrap();
         assert_eq!(load_preferences(&path), updated);
@@ -818,6 +835,11 @@ mod tests {
         assert_eq!(AppPreferences::default().auto_lock_minutes, 0);
         assert_eq!(AppPreferences::default().app_mode, AppMode::Casual);
         assert_eq!(AppPreferences::default().cache_limit_mb, 0);
+        assert_eq!(
+            AppPreferences::default().search_engine,
+            crate::omnibox::SearchEngine::Google
+        );
+        assert!(!AppPreferences::default().session_restore_enabled);
 
         // Backward-compatibility: legacy preferences.json without appMode defaults to Casual
         std::fs::write(&path, r#"{"theme":"dark","language":"id"}"#).unwrap();
@@ -841,6 +863,7 @@ mod tests {
         let mut p = AppPreferences::default();
         assert_eq!(p.cycle_theme(), ThemeMode::Dark);
         assert_eq!(p.cycle_theme(), ThemeMode::Light);
+        assert_eq!(p.cycle_theme(), ThemeMode::HighContrast);
         assert_eq!(p.cycle_theme(), ThemeMode::System);
 
         assert_eq!(p.cycle_density(), UiDensity::Compact);

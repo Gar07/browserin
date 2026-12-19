@@ -12,6 +12,54 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub const BUNDLED_FILTER_LIST: &str = include_str!("../assets/adblock_filters.txt");
+
+/// Provenance of the bundled snapshot (audit item 17, strategy (b): manual
+/// updates from a trusted source with a pinned, displayed hash). This is a
+/// small curated local list maintained in this repo — NOT a full
+/// EasyList/EasyPrivacy snapshot — and UI copy must say so honestly.
+pub const BUNDLED_FILTER_SOURCE: &str =
+    "Snapshot lokal repo (core/assets/adblock_filters.txt), kurasi maintainer Browserin";
+/// Date the pinned hash below was verified against this exact file.
+pub const BUNDLED_FILTER_VERIFIED_DATE: &str = "2026-12-19";
+/// Expected SHA-256 (lowercase hex) of `BUNDLED_FILTER_LIST` bytes.
+/// Update procedure: replace the asset from a trusted source, recompute,
+/// and update this constant + the date above in the same commit.
+pub const BUNDLED_FILTER_SHA256: &str =
+    "3818c312b83d1f78d879aa76abd4dbc3c2cf8e540101b5f2ededdd871e1b26bb";
+
+/// Integrity/coverage facts about the bundled filter snapshot, for display
+/// in the Settings UI (audit item 17 labeling).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundledFilterInfo {
+    pub source: &'static str,
+    pub verified_date: &'static str,
+    pub expected_sha256: &'static str,
+    pub actual_sha256: String,
+    pub hash_matches: bool,
+    pub rule_count: usize,
+}
+
+pub fn bundled_filter_rule_count() -> usize {
+    BUNDLED_FILTER_LIST
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('!')
+        })
+        .count()
+}
+
+pub fn bundled_filter_info() -> BundledFilterInfo {
+    let actual = crate::updater::sha256_hex(BUNDLED_FILTER_LIST.as_bytes());
+    BundledFilterInfo {
+        source: BUNDLED_FILTER_SOURCE,
+        verified_date: BUNDLED_FILTER_VERIFIED_DATE,
+        expected_sha256: BUNDLED_FILTER_SHA256,
+        hash_matches: actual == BUNDLED_FILTER_SHA256,
+        actual_sha256: actual,
+        rule_count: bundled_filter_rule_count(),
+    }
+}
 const CACHE_MAGIC: &[u8; 8] = b"BRADB001";
 
 const COMMON_AD_CLASSES: [&str; 12] = [
@@ -110,6 +158,16 @@ fn bundled_filter_fingerprint() -> u64 {
 }
 
 fn build_engine_from_bundled(cache_path: Option<&PathBuf>) -> Engine {
+    // Audit item 17: the embedded snapshot is self-checked against its
+    // pinned SHA-256 on every engine build; a mismatch (tampered asset or
+    // stale constant after a manual update) is loud, never silent.
+    let info = bundled_filter_info();
+    if !info.hash_matches {
+        eprintln!(
+            "ERROR integritas daftar filter bawaan: SHA-256 aktual {} != terpin {} (snapshot {})",
+            info.actual_sha256, info.expected_sha256, info.verified_date
+        );
+    }
     let fp = bundled_filter_fingerprint().to_le_bytes();
     if let Some(cp) = cache_path {
         if let Ok(bytes) = std::fs::read(cp) {
@@ -363,7 +421,7 @@ impl AdblockManager {
         let host = extract_http_host(url).unwrap_or_default();
         let whitelisted = !host.is_empty()
             && (is_local_bypass_host(&host) || is_whitelisted(&host, &prefs.whitelist));
-        let mut map = self.tab_stats.lock().unwrap();
+        let mut map = self.tab_stats.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(
             tab_id.to_string(),
             AdblockTabStats {
@@ -373,15 +431,15 @@ impl AdblockManager {
                 whitelisted,
             },
         );
-        self.link_intents.lock().unwrap().remove(tab_id);
-        self.blocked_popups.lock().unwrap().remove(tab_id);
+        self.link_intents.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        self.blocked_popups.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
     }
 
     pub fn remove_tab_stats(&self, tab_id: &str) {
-        self.tab_stats.lock().unwrap().remove(tab_id);
-        self.last_popup_ms.lock().unwrap().remove(tab_id);
-        self.link_intents.lock().unwrap().remove(tab_id);
-        self.blocked_popups.lock().unwrap().remove(tab_id);
+        self.tab_stats.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        self.last_popup_ms.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        self.link_intents.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        self.blocked_popups.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
     }
 
     /// Records an authentic visible `<a href="...">` click from DOM capture listeners.
@@ -390,7 +448,7 @@ impl AdblockManager {
         if tab_id.is_empty() || extract_http_host(trimmed).is_none() {
             return;
         }
-        let mut map = self.link_intents.lock().unwrap();
+        let mut map = self.link_intents.lock().unwrap_or_else(|e| e.into_inner());
         let list = map.entry(tab_id.to_string()).or_default();
         list.retain(|(_, ts)| now_ms.saturating_sub(*ts) <= 3_000);
         list.push((trimmed.to_string(), now_ms));
@@ -406,7 +464,7 @@ impl AdblockManager {
         }
         let target_norm = target_url.trim().trim_end_matches('/');
         let target_host = extract_http_host(target_url).unwrap_or_default();
-        let mut map = self.link_intents.lock().unwrap();
+        let mut map = self.link_intents.lock().unwrap_or_else(|e| e.into_inner());
         let Some(list) = map.get_mut(tab_id) else {
             return false;
         };
@@ -433,7 +491,7 @@ impl AdblockManager {
             && extract_http_host(trimmed).is_some()
             && !trimmed.eq_ignore_ascii_case("about:blank")
         {
-            let mut map = self.blocked_popups.lock().unwrap();
+            let mut map = self.blocked_popups.lock().unwrap_or_else(|e| e.into_inner());
             let list = map.entry(tab_id.to_string()).or_default();
             list.retain(|u| u != trimmed);
             list.insert(0, trimmed.to_string());
@@ -457,14 +515,14 @@ impl AdblockManager {
     }
 
     pub fn remove_blocked_popup(&self, tab_id: &str, url: &str) {
-        if let Some(list) = self.blocked_popups.lock().unwrap().get_mut(tab_id) {
+        if let Some(list) = self.blocked_popups.lock().unwrap_or_else(|e| e.into_inner()).get_mut(tab_id) {
             list.retain(|u| u != url);
         }
     }
 
     fn record_block_hit(&self, tab_id: &str, page_host: &str) {
         if !tab_id.is_empty() {
-            let mut map = self.tab_stats.lock().unwrap();
+            let mut map = self.tab_stats.lock().unwrap_or_else(|e| e.into_inner());
             let entry = map
                 .entry(tab_id.to_string())
                 .or_insert_with(|| AdblockTabStats {
@@ -591,7 +649,7 @@ impl AdblockManager {
 
         // 2. Rapid burst popup guard (single click triggering multiple new tabs/windows).
         if !tab_id.is_empty() && now_ms > 0 {
-            let last = self.last_popup_ms.lock().unwrap().get(tab_id).copied();
+            let last = self.last_popup_ms.lock().unwrap_or_else(|e| e.into_inner()).get(tab_id).copied();
             if last.is_some_and(|prev| now_ms.saturating_sub(prev) < 1500) {
                 self.record_blocked_popup(tab_id, target_url, &page_host);
                 return AdblockCheckResult {
@@ -921,6 +979,15 @@ try {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_filter_snapshot_hash_matches_pinned_sha256() {
+        let info = bundled_filter_info();
+        assert!(info.hash_matches, "actual={} expected={}", info.actual_sha256, info.expected_sha256);
+        assert_eq!(info.rule_count, bundled_filter_rule_count());
+        assert!(info.rule_count >= 200, "snapshot shrank unexpectedly: {}", info.rule_count);
+        assert!(!info.source.is_empty());
+    }
 
     #[test]
     fn parses_bundled_filters_blocks_ads_and_respects_exceptions() {
