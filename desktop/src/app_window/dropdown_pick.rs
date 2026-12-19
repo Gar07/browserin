@@ -135,8 +135,8 @@ impl BrowserWindow {
             DropdownKind::AutoLockMinutes => self.dd_pick_system(kind, id),
             DropdownKind::ExternalLinkTarget => self.dd_pick_system(kind, id),
             DropdownKind::NetworkProfile => self.dd_pick_system(kind, id),
-            DropdownKind::ProfileDns => self.dd_pick_system(kind, id),
-            DropdownKind::ProfileProxy => self.dd_pick_system(kind, id),
+            DropdownKind::ProfileDns(_) => self.dd_pick_system(kind, id),
+            DropdownKind::ProfileProxy(_) => self.dd_pick_system(kind, id),
             DropdownKind::DualViewDesktopPreset => self.dd_pick_system(kind, id),
             DropdownKind::DualViewMobilePreset => self.dd_pick_system(kind, id),
         }

@@ -82,8 +82,6 @@ pub(super) enum PendingModal {
     RestoreSession { session: SavedSession },
 }
 
-/// A regular tab captured at close time for Ctrl+Shift+T reopen (item 15).
-#[derive(Debug, Clone)]
 
 pub(super) fn exec_pending_modal(bundle: &WindowBundle) {
     let modal = {

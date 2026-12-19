@@ -381,8 +381,6 @@ pub struct BrowserWindow {
     fullscreen_saved_win: Option<FullscreenSavedWindow>,
 }
 
-#[derive(Clone)]
-
 mod actions;
 mod ai;
 mod ai_const;
@@ -414,7 +412,7 @@ mod tests;
 
 pub use ai_const::{AI_IMAGE_GENERATOR_URL, AI_TEXT_GENERATOR_URL};
 pub use create::create_browser_window;
-pub use geometry::compute_tab_width;
+pub use misc::compute_tab_width;
 pub use misc::compute_centered_edit_box;
 
 use ai::{
@@ -432,7 +430,7 @@ use geometry::{
     compute_mobile_sim_stage_container, compute_nav_layout, compute_omnibox_adblock_chip_w,
     compute_split_bar_rects, compute_tab_strip_layout, compute_viewport_rect_dip,
     draw_rect_outline, is_blank_url, logical_to_px_rect, palette_bg_rgb,
-    resolve_split_fullscreen_visibility, split_rect_to_logical, stage_rect_to_logical, NavLayout,
+    resolve_split_fullscreen_visibility, split_rect_to_logical, stage_rect_to_logical, MobileSimDropdownKind, NavLayout,
     SplitBarRects, TabStripLayout,
 };
 use menus::MenuContext;
@@ -444,5 +442,6 @@ use misc::{
 use paint::{HitZone, TooltipZone};
 use session_lock::ClosedTab;
 use stage::{draw_mobile_sim_stage, draw_split_device_frames};
-use win_cmd::exec_pending_win_cmd;
+use edit_subclass::edit_subclass_proc;
+use win_cmd::{exec_pending_win_cmd, PendingWinCmd};
 use wndproc::main_wnd_proc;

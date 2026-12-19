@@ -19,8 +19,6 @@ pub(super) struct TooltipZone {
     pub(super) warning_title: Option<&'static str>,
 }
 
-#[derive(Clone)]
-
 impl BrowserWindow {
     pub(super) fn paint(&mut self) {
         let mut rc = RECT::default();

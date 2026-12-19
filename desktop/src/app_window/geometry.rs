@@ -261,8 +261,6 @@ pub(super) fn compute_nav_layout(
     }
 }
 
-#[derive(Clone)]
-
 pub(super) fn compute_viewport_rect_dip(w_dip: f32, h_dip: f32, top_h_dip: f32, is_fullscreen: bool) -> LogicalRect {
     if is_fullscreen {
         LogicalRect::new(0.0, 0.0, w_dip.max(100.0), h_dip.max(80.0))

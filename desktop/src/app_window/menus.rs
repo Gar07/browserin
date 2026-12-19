@@ -14,8 +14,6 @@ pub(super) enum MenuContext {
     AdblockQuick,
 }
 
-#[derive(Clone)]
-
 impl BrowserWindow {
     pub(super) fn show_role_picker_menu(&mut self) {
         if self.popup.is_visible() && matches!(self.menu_ctx, Some(MenuContext::RolePicker(_))) {

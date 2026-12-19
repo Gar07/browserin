@@ -211,6 +211,4 @@ impl BrowserWindow {
         self.open_tab(dest_id, dest_eph, Some(url));
     }
 
-    /// Profile pair for AI tabs: the active tab's profile (so an
-    /// ephemeral session stays ephemeral), else the default profile.
 }

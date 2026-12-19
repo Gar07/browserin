@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PendingWinCmd {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
 pub(super) fn exec_pending_win_cmd(bundle: &WindowBundle) {
     let cmd = {
         let Ok(mut bw) = bundle.state.try_borrow_mut() else {
