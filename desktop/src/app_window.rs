@@ -172,6 +172,58 @@ const PASSWORD_REVEAL_SECS: u64 = 15;
 const CLIPBOARD_SECRET_SECS: u64 = 20;
 const DRAWER_WIDTH_DIP: f32 = 390.0;
 
+/// Perchance-hosted AI generators used by the built-in AI assistant.
+/// Loaded via the `null.perchance.org` redirector so each generator is
+/// the top-level frame (its DOM/JS API is then reachable from the shell
+/// in the text generator's case).
+pub const AI_TEXT_GENERATOR_URL: &str = "https://null.perchance.org/browserin-text-generator";
+pub const AI_IMAGE_GENERATOR_URL: &str = "https://null.perchance.org/browserin-img-generator";
+
+fn is_ai_text_url(url: &str) -> bool {
+    url.contains("browserin-text-generator")
+}
+
+fn is_ai_image_url(url: &str) -> bool {
+    url.contains("browserin-img-generator")
+}
+
+fn is_ai_url(url: &str) -> bool {
+    is_ai_text_url(url) || is_ai_image_url(url)
+}
+
+/// Minimal RFC 3986 component percent-encoding for the image
+/// generator's `?prompt=` query parameter.
+fn percent_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn build_ai_image_url(prompt: &str) -> String {
+    format!(
+        "{AI_IMAGE_GENERATOR_URL}?prompt={}&count=1&auto=1",
+        percent_encode_component(prompt)
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AiContextMode {
+    Text,
+    Image,
+}
+
+struct PendingAiContext {
+    source_tab_id: String,
+    mode: AiContextMode,
+}
+
 #[derive(Clone)]
 enum HitAction {
     TabSelect(usize),
@@ -1140,6 +1192,12 @@ pub struct BrowserWindow {
     pending_session_restore: Option<SavedSession>,
     /// Last drawer-action result shown in the drawer (audit item 19).
     action_notice: Option<String>,
+    /// User-initiated AI page-context extraction awaiting the page's
+    /// `roletab_ai_page_text` reply (shell-side match by tab id).
+    pending_ai_context: Option<PendingAiContext>,
+    /// AI text prompt waiting for the AI tab's NavCompleted so it can
+    /// be injected into the generator page (tab id, prompt).
+    pending_ai_prompt: Option<(String, String)>,
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
@@ -1464,6 +1522,8 @@ pub fn create_browser_window(
         closed_tabs: Vec::new(),
         pending_session_restore: None,
         action_notice: None,
+        pending_ai_context: None,
+        pending_ai_prompt: None,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
@@ -1704,7 +1764,11 @@ impl BrowserWindow {
             .or(default_url)
             .unwrap_or_else(|| "about:blank".to_string());
 
-        let initial_title = if local_media_tab_kind(&url).is_some() {
+        let initial_title = if is_ai_text_url(&url) {
+            "AI Assistant".into()
+        } else if is_ai_image_url(&url) {
+            "AI Image".into()
+        } else if local_media_tab_kind(&url).is_some() {
             extract_local_media_display_title(&url).unwrap_or_else(|| "Media".into())
         } else {
             "Tab Baru".into()
@@ -1793,6 +1857,180 @@ impl BrowserWindow {
         });
         let (dest_id, dest_eph) = resolve_external_link_profile(target, default_pair, active_pair);
         self.open_tab(dest_id, dest_eph, Some(url));
+    }
+
+    /// Profile pair for AI tabs: the active tab's profile (so an
+    /// ephemeral session stays ephemeral), else the default profile.
+    fn ai_profile_pair(&self) -> (String, bool) {
+        if let Some(t) = self.active_tab() {
+            return (t.entry.profile_id.clone(), t.entry.is_ephemeral);
+        }
+        let def = self
+            .core
+            .preferences
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .default_profile
+            .clone();
+        match def {
+            Some(d) => (d, false),
+            None => ("ephemeral".to_string(), true),
+        }
+    }
+
+    fn find_ai_tab(&self, image: bool) -> Option<LocalTab> {
+        self.tabs
+            .iter()
+            .find(|t| {
+                if image {
+                    is_ai_image_url(&t.entry.url)
+                } else {
+                    is_ai_text_url(&t.entry.url)
+                }
+            })
+            .cloned()
+    }
+
+    /// Opens (or reuses and activates) an AI generator tab.
+    /// Returns `(tab_id, reused_existing)`.
+    fn open_ai_tab(&mut self, image: bool) -> (String, bool) {
+        if let Some(t) = self.find_ai_tab(image) {
+            let id = t.entry.id.clone();
+            self.activate_tab_by_id(&id);
+            return (id, true);
+        }
+        let (key, eph) = self.ai_profile_pair();
+        let url = if image {
+            AI_IMAGE_GENERATOR_URL
+        } else {
+            AI_TEXT_GENERATOR_URL
+        };
+        self.open_tab(key, eph, Some(url));
+        (self.active_tab_id.clone().unwrap_or_default(), false)
+    }
+
+    fn open_ai_image_with_prompt(&mut self, prompt: &str) {
+        let url = build_ai_image_url(prompt);
+        if let Some(t) = self.find_ai_tab(true) {
+            self.activate_tab_by_id(&t.entry.id);
+            if let Some(ctrl) = self.controllers.borrow().get(&t.entry.id).cloned() {
+                ctrl.navigate(&url);
+                return;
+            }
+        }
+        let (key, eph) = self.ai_profile_pair();
+        self.open_tab(key, eph, Some(&url));
+    }
+
+    fn close_drawer_overlay(&mut self) {
+        self.drawer = None;
+        self.drawer_win.hide();
+        self.layout_children();
+        self.repaint();
+    }
+
+    /// Asks the active page (via a shell-injected script) to post its
+    /// selection/text back so it can be sent to the AI generator.
+    /// Only ever triggered by an explicit drawer click.
+    fn request_ai_page_context(&mut self, mode: AiContextMode) {
+        let Some(t) = self.active_tab().cloned() else {
+            self.action_notice = Some("Buka halaman web terlebih dahulu.".into());
+            self.sync_drawer(false);
+            return;
+        };
+        if is_ai_url(&t.entry.url)
+            || local_media_tab_kind(&t.entry.url).is_some()
+            || is_blank_url(&t.entry.url)
+        {
+            self.action_notice =
+                Some("Buka halaman web biasa dulu, lalu coba lagi.".into());
+            self.sync_drawer(false);
+            return;
+        }
+        let script = "(function(){try{var sel=(window.getSelection?window.getSelection().toString():'');var hasSel=sel.trim().length>0;var txt=hasSel?sel:(document.body?document.body.innerText:'');if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_page_text',title:document.title||'',url:location.href,text:txt.slice(0,30000),has_selection:hasSel});}}catch(e){}})();";
+        self.pending_ai_context = Some(PendingAiContext {
+            source_tab_id: t.entry.id.clone(),
+            mode,
+        });
+        if let Some(ctrl) = self.controllers.borrow().get(&t.entry.id).cloned() {
+            ctrl.execute_script(script);
+            self.action_notice = Some("Mengambil teks halaman untuk AI...".into());
+        } else {
+            self.pending_ai_context = None;
+            self.action_notice = Some("WebView halaman belum siap.".into());
+            eprintln!("AI: controller for source tab {} not found", t.entry.id);
+        }
+        self.sync_drawer(false);
+    }
+
+    /// Injects a prompt into the text generator page (`#inputEl` +
+    /// `window.kirim()`). The generator must be the top-level frame
+    /// (direct subdomain URL) for the script to reach its DOM.
+    fn send_ai_prompt(&mut self, tab_id: &str, prompt: &str) {
+        let json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());
+        let script = format!(
+            "(function(){{var el=document.getElementById('inputEl');if(!el){{return;}}el.focus();el.value={json};if(typeof window.kirim==='function'){{window.kirim();}}}})();"
+        );
+        if let Some(ctrl) = self.controllers.borrow().get(tab_id).cloned() {
+            ctrl.execute_script(&script);
+        } else {
+            eprintln!("AI: controller for AI tab {tab_id} not found; prompt not sent");
+            self.action_notice = Some("Tab AI belum siap; prompt tidak terkirim.".into());
+        }
+    }
+
+    fn handle_ai_page_text(
+        &mut self,
+        tab_id: &str,
+        title: &str,
+        url: &str,
+        text: &str,
+        has_selection: bool,
+    ) {
+        let Some(pend) = self.pending_ai_context.take() else {
+            return;
+        };
+        if pend.source_tab_id != tab_id {
+            // Stale reply (user already navigated / another request won).
+            return;
+        }
+        match pend.mode {
+            AiContextMode::Text => {
+                let intro = if has_selection {
+                    "Berikut teks terpilih dari sebuah halaman web. Ringkas teks ini dan sebutkan poin-poin pentingnya dalam Bahasa Indonesia."
+                } else {
+                    "Ringkas halaman web berikut dan sebutkan poin-poin pentingnya dalam Bahasa Indonesia."
+                };
+                let prompt = format!("{intro}\n\nURL: {url}\nJudul: {title}\n\n---\n{text}");
+                let (ai_id, reused) = self.open_ai_tab(false);
+                let already_loaded = reused
+                    && self
+                        .tabs
+                        .iter()
+                        .find(|t| t.entry.id == ai_id)
+                        .is_some_and(|t| !t.entry.is_loading);
+                if already_loaded {
+                    self.send_ai_prompt(&ai_id, &prompt);
+                } else {
+                    self.pending_ai_prompt = Some((ai_id, prompt));
+                }
+                self.close_drawer_overlay();
+            }
+            AiContextMode::Image => {
+                let basis = if has_selection {
+                    text.chars().take(300).collect::<String>()
+                } else if !title.trim().is_empty() {
+                    title.to_string()
+                } else {
+                    text.chars().take(300).collect::<String>()
+                };
+                let prompt = format!(
+                    "Digital illustration inspired by this web page: {basis}"
+                );
+                self.open_ai_image_with_prompt(&prompt);
+                self.close_drawer_overlay();
+            }
+        }
     }
 
     fn write_profile_dns_to_disk(&self, pid: &str) {
@@ -6037,6 +6275,20 @@ impl BrowserWindow {
                     }
                 }
             }
+            DrawerAction::AiOpenText => {
+                self.close_drawer_overlay();
+                self.open_ai_tab(false);
+            }
+            DrawerAction::AiOpenImage => {
+                self.close_drawer_overlay();
+                self.open_ai_tab(true);
+            }
+            DrawerAction::AiAskAboutActivePage => {
+                self.request_ai_page_context(AiContextMode::Text);
+            }
+            DrawerAction::AiImageFromActivePage => {
+                self.request_ai_page_context(AiContextMode::Image);
+            }
         }
     }
 
@@ -7172,6 +7424,19 @@ mod tests {
         assert_eq!(compute_tab_width(1000.0, 2), 214.0);
         assert_eq!(compute_tab_width(1000.0, 20), 112.0);
         assert!((compute_tab_width(1000.0, 6) - 166.666).abs() < 1.0);
+    }
+
+    #[test]
+    fn ai_generator_urls_and_image_prompt_encoding() {
+        assert!(is_ai_text_url("https://abc.perchance.org/browserin-text-generator"));
+        assert!(is_ai_image_url("https://null.perchance.org/browserin-img-generator?prompt=x"));
+        assert!(!is_ai_url("https://example.com/browserin"));
+        assert_eq!(percent_encode_component("a b&c/d"), "a%20b%26c%2Fd");
+        assert_eq!(percent_encode_component("café"), "caf%C3%A9");
+        assert_eq!(
+            build_ai_image_url("kucing oren"),
+            "https://null.perchance.org/browserin-img-generator?prompt=kucing%20oren&count=1&auto=1"
+        );
     }
 
     #[test]

@@ -206,6 +206,10 @@ pub enum DrawerAction {
     DevOpenDevTools,
     CheckUpdate,
     InstallUpdate,
+    AiOpenText,
+    AiOpenImage,
+    AiAskAboutActivePage,
+    AiImageFromActivePage,
 }
 
 #[derive(Clone)]
@@ -2961,6 +2965,48 @@ pub fn paint_drawer(
                     } else {
                         format!("{} menit", data.prefs.auto_lock_minutes)
                     };
+
+                    // AI Assistant card: Perchance-hosted text & image
+                    // generators opened as regular tabs in the active
+                    // profile. Anything sent to them (prompts, page
+                    // text) leaves the device to Perchance's servers.
+                    let ai_card_h = 140.0;
+                    let ai_card = LogicalRect::new(x, y, card_w, ai_card_h);
+                    if ai_card.y + ai_card.h >= scroll_top && ai_card.y <= clip_bottom {
+                        fill_rounded(rt, ai_card, 8.0, pal.surface_bg);
+                        draw_rounded(rt, ai_card, 8.0, 1.0, pal.border);
+                        draw_text(
+                            rt,
+                            &f.ui_12_bold,
+                            "AI Assistant (Perchance)",
+                            LogicalRect::new(ai_card.x + 12.0, ai_card.y + 8.0, card_w - 24.0, 18.0),
+                            pal.text_main,
+                            TextAlign::Left,
+                        );
+                        draw_text(
+                            rt,
+                            &f.ui_11,
+                            "Teks yang dikirim ke AI keluar ke server Perchance.",
+                            LogicalRect::new(ai_card.x + 12.0, ai_card.y + 28.0, card_w - 24.0, 18.0),
+                            pal.text_muted,
+                            TextAlign::Left,
+                        );
+                        let ai_links: [(&str, DrawerAction); 4] = [
+                            ("Buka AI Assistant (teks)", DrawerAction::AiOpenText),
+                            ("Buka AI Image (gambar)", DrawerAction::AiOpenImage),
+                            ("Tanya AI tentang halaman ini", DrawerAction::AiAskAboutActivePage),
+                            ("Buat gambar dari halaman ini", DrawerAction::AiImageFromActivePage),
+                        ];
+                        for (i, (label, act)) in ai_links.into_iter().enumerate() {
+                            let ly = ai_card.y + 52.0 + (i as f32) * 21.0;
+                            let lw = measure_text_width(&f.dwrite, &f.ui_11, label);
+                            let lr = LogicalRect::new(ai_card.x + 12.0, ly, lw + 4.0, 18.0);
+                            draw_anchor_link(rt, f, pal, lr, label, false, body_hover, TextAlign::Left);
+                            push_clipped_hit(&mut hits, lr, act, scroll_top, clip_bottom);
+                        }
+                    }
+                    y += ai_card_h + 10.0;
+                    unscroll_h += ai_card_h + 10.0;
 
                     // 0. Mode Aplikasi
                     let h0 = draw_setting_group_card(

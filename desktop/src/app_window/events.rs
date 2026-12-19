@@ -129,6 +129,18 @@ impl BrowserWindow {
                     if resync_mobile_sim {
                         self.layout_children();
                     }
+                    // AI assistant: deliver a queued page-context prompt
+                    // once the text-generator tab finished loading.
+                    if success && pane == PaneRole::Desktop {
+                        let deliver = self
+                            .pending_ai_prompt
+                            .as_ref()
+                            .is_some_and(|(tid, _)| tid == base_id);
+                        if deliver {
+                            let (_, prompt) = self.pending_ai_prompt.take().unwrap();
+                            self.send_ai_prompt(base_id, &prompt);
+                        }
+                    }
                     self.repaint();
                 }
                 AppEvent::TitleChanged { tab_id, title } => {
@@ -268,6 +280,15 @@ impl BrowserWindow {
                         self.sync_drawer(false);
                     }
                     self.repaint();
+                }
+                AppEvent::AiPageText {
+                    tab_id,
+                    title,
+                    url,
+                    text,
+                    has_selection,
+                } => {
+                    self.handle_ai_page_text(&tab_id, &title, &url, &text, has_selection);
                 }
                 AppEvent::PasswordCaptured {
                     tab_id,

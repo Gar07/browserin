@@ -231,6 +231,15 @@ pub enum AppEvent {
         username: String,
         password: String,
     },
+    /// Page text extracted by a shell-requested script for the AI
+    /// assistant (untrusted page input; length-capped in the handler).
+    AiPageText {
+        tab_id: String,
+        title: String,
+        url: String,
+        text: String,
+        has_selection: bool,
+    },
     NewTabRequested {
         source_tab_id: String,
         url: String,
@@ -724,6 +733,15 @@ impl TabWebView {
         }
         let escaped = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
         let script = windows::core::HSTRING::from(format!("window.find({escaped}, false, false, true);"));
+        unsafe {
+            let _ = self.core.ExecuteScript(&script, None);
+        }
+    }
+
+    /// Fire-and-forget script execution in the top frame (results, if
+    /// needed, come back through the WebMessageReceived bridge).
+    pub fn execute_script(&self, src: &str) {
+        let script = windows::core::HSTRING::from(src);
         unsafe {
             let _ = self.core.ExecuteScript(&script, None);
         }
@@ -3034,6 +3052,27 @@ fn wire_events(
                             payload_json: val["payload"].to_string(),
                         },
                     );
+                } else if val["kind"].as_str() == Some("roletab_ai_page_text") {
+                    // Shell-requested extraction for the AI assistant:
+                    // the payload is untrusted page input, so lengths
+                    // are capped here and the shell only consumes it
+                    // against a pending user-initiated request that
+                    // matches this tab.
+                    let cap = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+                    let text = cap(val["text"].as_str().unwrap_or(""), 30_000);
+                    if !text.trim().is_empty() {
+                        post_event(
+                            parent_hwnd,
+                            &tx_msg,
+                            AppEvent::AiPageText {
+                                tab_id: split_ctrl_key(&tid_msg).0.to_string(),
+                                title: cap(val["title"].as_str().unwrap_or(""), 300),
+                                url: cap(val["url"].as_str().unwrap_or(""), 1_000),
+                                text,
+                                has_selection: val["has_selection"].as_bool().unwrap_or(false),
+                            },
+                        );
+                    }
                 }
             }
             Ok(())
