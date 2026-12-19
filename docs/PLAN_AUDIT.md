@@ -43,59 +43,59 @@ Estimasi kasar untuk satu pengembang yang sudah familier dengan kode ini, belum 
 
 ## Fase 1 — Integritas updater & rilis (P0/P1)
 
-### [ ] 1. Updater wajib terverifikasi sebelum menjalankan file unduhan
+### [x] 1. Updater wajib terverifikasi sebelum menjalankan file unduhan
 
 - **Bukti:** `desktop/src/updater_win.rs:51-69` (unduh → `UpdateReadyToInstall`), `:75-90` (`ShellExecuteW "open"`), `:123-221` (stream tanpa cek status HTTP dan tanpa cek kelengkapan); `core/src/updater.rs:152-157` (asset fallback ke asset pertama); nama file temp dari `asset_name` tanpa sanitasi (`updater_win.rs:51-53`).
 - **Risiko:** Akun/GitHub release yang terkompromi atau respons HTTP error yang diperlakukan sebagai file sukses → eksekusi kode arbitrer saat user klik "Pasang Update".
 - **Perbaikan:**
-  - [ ] Workflow rilis membuat `SHA256SUMS.txt`; updater menghitung SHA-256 file terunduh dan menolak launch bila tidak cocok.
-  - [ ] Hanya terima HTTP 200 dan pastikan byte terunduh == Content-Length sebelum menyatakan selesai.
-  - [ ] Pakai hanya `file_name()` dari nama asset; unduh ke nama sementara acak di folder temp.
-  - [ ] Hapus fallback "asset pertama" — bila tidak ada asset platform yang cocok, laporkan error.
+  - [x] Workflow rilis membuat `SHA256SUMS.txt`; updater menghitung SHA-256 file terunduh dan menolak launch bila tidak cocok.
+  - [x] Hanya terima HTTP 200 dan pastikan byte terunduh == Content-Length sebelum menyatakan selesai.
+  - [x] Pakai hanya `file_name()` dari nama asset; unduh ke nama sementara acak di folder temp.
+  - [x] Hapus fallback "asset pertama" — bila tidak ada asset platform yang cocok, laporkan error.
   - [ ] (Jangka menengah) Authenticode signing untuk `.exe`/setup dan verifikasi publisher sebelum launch.
 - **Kriteria selesai:** Unduhan dengan hash salah / HTTP 404 / terpotong ditolak dan tidak ada proses yang diluncurkan; test unit untuk pemilihan asset tanpa fallback.
 
-### [ ] 12. Perkuat rantai rilis & CI main
+### [x] 12. Perkuat rantai rilis & CI main
 
 - **Bukti:** `.github/workflows/release-windows.yml:16-49` — tidak ada CI untuk push/PR (hanya rilis dari tag), actions memakai tag mutable (`@v4`), `cargo test` tanpa `--locked`, tanpa clippy/fmt/audit, versi dibaca regex dari satu `Cargo.toml` padahal versi tersebar di 4 tempat (`core/Cargo.toml`, `desktop/Cargo.toml`, `desktop/app.manifest`, `packaging/windows/browserin.iss`), artifact hanya 3 file tanpa checksum, dan zip/setup hasil rilis **tidak menyertakan `LICENSE`/`NOTICE`** (diwajibkan Apache-2.0 §4a saat redistribusi binary).
 - **Perbaikan:**
-  - [ ] Tambah workflow CI untuk `push`/`pull_request` ke `main`: `cargo test --locked`, `clippy --all-targets -- -D warnings`, `cargo audit`.
-  - [ ] Pin actions ke SHA commit (bukan tag `@v4`).
-  - [ ] Workflow rilis: `--locked` di semua cargo, verifikasi `--version` binary == tag sebelum packaging, buat `SHA256SUMS.txt`.
-  - [ ] Sertakan `LICENSE`, `NOTICE` (dan `THIRD_PARTY_NOTICES.md` bila sudah ada — lihat item 13) di zip portable dan installer (`LicenseFile` di `.iss`).
-  - [ ] Installer: bahasa Indonesia (`Indonesian.isl`) dan deteksi/bootstrapper WebView2 Runtime (saat ini user offline hanya dapat MessageBox teks, `webview_host.rs:418-421`).
+  - [x] Tambah workflow CI untuk `push`/`pull_request` ke `main`: `cargo test --locked`, `clippy --all-targets -- -D warnings`, `cargo audit`.
+  - [x] Pin actions ke SHA commit (bukan tag `@v4`).
+  - [x] Workflow rilis: `--locked` di semua cargo, verifikasi `--version` binary == tag sebelum packaging, buat `SHA256SUMS.txt`.
+  - [x] Sertakan `LICENSE`, `NOTICE` (dan `THIRD_PARTY_NOTICES.md` bila sudah ada — lihat item 13) di zip portable dan installer (`LicenseFile` di `.iss`).
+  - [x] Installer: bahasa Indonesia (`Indonesian.isl`) dan deteksi/bootstrapper WebView2 Runtime (saat ini user offline hanya dapat MessageBox teks, `webview_host.rs:418-421`).
 - **Kriteria selesai:** Push ke `main` menjalankan CI hijau; artifact rilis berisi LICENSE/NOTICE/SHA256SUMS; versi tag yang salah ditolak workflow.
 - **Catatan urutan:** Lisensi di artifact dan SHA256SUMS sebaiknya selesai bersama item 1.
 
 ## Fase 2 — Persistensi fail-closed & atomik (prasyarat: item 4)
 
-### [ ] 4. Satu helper `write_atomic` untuk semua state (tmp + rename + fsync)
+### [x] 4. Satu helper `write_atomic` untuk semua state (tmp + rename + fsync)
 
 - **Bukti:** Penulisan langsung `fs::write`: `core/src/profile.rs:355-361` (`profiles.json`), `core/src/state.rs:666-672` (`preferences.json`), `core/src/workspace.rs:49-54`, `core/src/torrent.rs:399-411`. Rename yang gagal diabaikan: `core/src/downloads.rs:696-697`. Tidak ada `sync_all` di jalur penyimpanan.
 - **Perbaikan:**
-  - [ ] Buat satu fungsi bersama (mis. di `core`): tulis file `.tmp` unik → `sync_all` → rename → fsync direktori induk.
-  - [ ] Migrasikan semua penulis di atas; kegagalan rename diteruskan sebagai `Err`, bukan `let _ =`.
-  - [ ] Jalur `persist_*` yang sekarang mengembalikan `()` diubah menjadi `Result` dan errornya muncul ke UI/log.
+  - [x] Buat satu fungsi bersama (mis. di `core`): tulis file `.tmp` unik → `sync_all` → rename → fsync direktori induk.
+  - [x] Migrasikan semua penulis di atas; kegagalan rename diteruskan sebagai `Err`, bukan `let _ =`.
+  - [x] Jalur `persist_*` yang sekarang mengembalikan `()` diubah menjadi `Result` dan errornya muncul ke UI/log.
 - **Kriteria selesai:** Tidak ada lagi `fs::write` langsung ke file state; mematikan proses di tengah tulis tidak menghasilkan file terpotong (uji dengan simulasi/fault-injection sederhana).
 
-### [ ] 2. Loader gagal = berhenti & karantina, bukan diam-diam kosong
+### [x] 2. Loader gagal = berhenti & karantina, bukan diam-diam kosong
 
 - **Bukti:** `core/src/passwords.rs:261-286` — dekripsi/parse vault gagal → vault kosong, tulis berikutnya menimpa semua sandi tersimpan; `core/src/security.rs:104-114` — `lock.json` korup → App Lock nonaktif; `core/src/profile.rs:347-352` — `profiles.json` korup → kosong lalu tertimpa; `core/src/state.rs:658-663` — preferensi korup → default.
 - **Perbaikan:**
-  - [ ] Ubah loader kritis (vault, lock, profiles) menjadi `Result<_, LoadError>`; bedakan "tidak ada file" (boleh buat baru) dari "file ada tapi korup/gagal dekripsi" (wajib error).
-  - [ ] File korup diganti namanya menjadi `<nama>.corrupt-<timestamp>` dan tidak pernah ditimpa otomatis; UI menampilkan pesan yang jelas + opsi reset manual.
-  - [ ] Simpan backup last-good (`.bak`) setiap penulisan sukses untuk ketiga file kritis.
-  - [ ] `load_vault`: kegagalan dekripsi tidak boleh menghasilkan vault kosong yang bisa disimpan.
+  - [x] Ubah loader kritis (vault, lock, profiles) menjadi `Result<_, LoadError>`; bedakan "tidak ada file" (boleh buat baru) dari "file ada tapi korup/gagal dekripsi" (wajib error).
+  - [x] File korup diganti namanya menjadi `<nama>.corrupt-<timestamp>` dan tidak pernah ditimpa otomatis; UI menampilkan pesan yang jelas + opsi reset manual.
+  - [x] Simpan backup last-good (`.bak`) setiap penulisan sukses untuk ketiga file kritis.
+  - [x] `load_vault`: kegagalan dekripsi tidak boleh menghasilkan vault kosong yang bisa disimpan.
 - **Kriteria selesai:** Mengkorup `vault`/`lock.json`/`profiles.json` secara manual tidak menghilangkan data dan tidak menonaktifkan lock; ada test untuk ketiga skenario itu.
 
-### [ ] 3. App Lock tahan restart & sandi tidak terlalu lemah
+### [x] 3. App Lock tahan restart & sandi tidak terlalu lemah
 
 - **Bukti:** `core/src/security.rs:13` (minimum 4 karakter), `:47-50` (Argon2 16 MiB, t=2, p=1), `:34-45, 198-228` (`failed_attempts`/`lockout_until` hanya di memori — restart mereset).
 - **Perbaikan:**
-  - [ ] Persistensikan `failed_attempts` + `lockout_until` (atomik, item 4) dan pulihkan saat startup; kegagalan tulis dihitung sebagai gagal (fail-closed).
-  - [ ] Minimum panjang 10 karakter (kode lama terverifikasi tetap bisa dibuka, hanya setup/ganti-sandi baru yang mengikuti aturan baru), plus indikator kekuatan sederhana.
-  - [ ] Naik ke parameter Argon2id level OWASP (mis. 64 MiB, t=3, p=4 atau setara yang tetap < ±1 detik di mesin target; ukur dulu).
-  - [ ] Jangan pegang mutex lock selama hashing Argon2 (verifikasi di luar lock, kunci hanya untuk update state) agar UI tidak macet.
+  - [x] Persistensikan `failed_attempts` + `lockout_until` (atomik, item 4) dan pulihkan saat startup; kegagalan tulis dihitung sebagai gagal (fail-closed).
+  - [x] Minimum panjang 10 karakter (kode lama terverifikasi tetap bisa dibuka, hanya setup/ganti-sandi baru yang mengikuti aturan baru), plus indikator kekuatan sederhana.
+  - [x] Naik ke parameter Argon2id level OWASP (mis. 64 MiB, t=3, p=4 atau setara yang tetap < ±1 detik di mesin target; ukur dulu).
+  - [x] Jangan pegang mutex lock selama hashing Argon2 (verifikasi di luar lock, kunci hanya untuk update state) agar UI tidak macet.
 - **Kriteria selesai:** 5× gagal → restart aplikasi → lockout tetap berlaku sampai waktunya habis; password 4 karakter ditolak saat setup baru; waktu unlock terukur wajar.
 
 ## Fase 3 — Bridge web, navigasi & izin (P1)
@@ -237,8 +237,8 @@ Isi setiap kali item selesai (commit harus sudah berada di `main`):
 
 | Tanggal | Item | Commit | Catatan / bukti uji |
 |---|---|---|---|
-| 2026-12-19 | 1, 12 | 0956123 | Diimplementasikan di working tree `scratch/browserin-main`: updater wajib HTTP 200 + byte lengkap + SHA-256 dari `SHA256SUMS.txt` (fail-closed, file gagal verifikasi dihapus, tanpa fallback aset), workflow CI `ci.yml` (test `--locked`, clippy `-D warnings`, audit, actions dipin SHA), rantai rilis (cek versi 4 tempat + `--version` binary vs tag, LICENSE/NOTICE di zip & installer, `SHA256SUMS.txt`), installer bahasa Indonesia + bootstrapper WebView2. **Ter-push dengan `[skip ci]` (0 workflow run); belum dicentang karena CI belum pernah jalan. |
-| 2026-12-19 | 2, 3, 4 | `59cfca6` | Diimplementasikan di working tree: helper `persist` (write atomik + fsync + rename, `.bak` last-good, karantina `.corrupt-<ts>`, loader recovery) untuk semua store state; loader vault/lock/profiles fail-closed (error vault lengket sampai Reset Brankas manual, lock korup → MessageBox startup, profil korup → MessageBox + rebuild); App Lock persisten lintas restart, minimum 10 karakter + skor kekuatan, Argon2id 64MiB/t3/p4, hashing tanpa memegang mutex; test baru di persist/security/passwords. **Belum dicentang**: menunggu push + CI hijau. |
+| 2026-12-19 | 1, 12 | 0956123 | Diimplementasikan di working tree `scratch/browserin-main`: updater wajib HTTP 200 + byte lengkap + SHA-256 dari `SHA256SUMS.txt` (fail-closed, file gagal verifikasi dihapus, tanpa fallback aset), workflow CI `ci.yml` (test `--locked`, clippy `-D warnings`, audit, actions dipin SHA), rantai rilis (cek versi 4 tempat + `--version` binary vs tag, LICENSE/NOTICE di zip & installer, `SHA256SUMS.txt`), installer bahasa Indonesia + bootstrapper WebView2. **Ter-push dengan `[skip ci]` (0 workflow run); dicentang setelah CI hijau (run 50441950007 @ `8c17e64`: test + clippy + audit lulus). Sub-item Authenticode (jangka menengah) tetap terbuka; workflow rilis sendiri belum pernah jalan pada tag. |
+| 2026-12-19 | 2, 3, 4 | `59cfca6` | Diimplementasikan di working tree: helper `persist` (write atomik + fsync + rename, `.bak` last-good, karantina `.corrupt-<ts>`, loader recovery) untuk semua store state; loader vault/lock/profiles fail-closed (error vault lengket sampai Reset Brankas manual, lock korup → MessageBox startup, profil korup → MessageBox + rebuild); App Lock persisten lintas restart, minimum 10 karakter + skor kekuatan, Argon2id 64MiB/t3/p4, hashing tanpa memegang mutex; test baru di persist/security/passwords. **Dicentang setelah CI hijau (run 50441950007 @ `8c17e64`). Push perbaikannya (`a2574f1`..`8c17e64`) juga memperbaiki 3 test gagal, ~70 lint clippy, dan findings audit (`serde_json`/`serde` di-bump; `ringbuf` di-ignore ter-dokumentasi di `.cargo/audit.toml`). |
 
 ## Catatan pengerjaan
 
