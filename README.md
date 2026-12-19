@@ -159,3 +159,7 @@ cargo run --manifest-path ports/desktop-cef/Cargo.toml --bin bundle-app --releas
 ## Komunitas
 
 [Kontributor](https://github.com/insansimple/browserin/graphs/contributors) | [Riwayat bintang](https://www.star-history.com/#insansimple/browserin&Date)
+
+## Lisensi
+
+Browserin dilisensikan di bawah **Apache License, Version 2.0** — lihat [LICENSE](LICENSE) dan [NOTICE](NOTICE). Komponen pihak ketiga (CEF/Chromium, WebView2/WebKit sistem, Inno Setup) tetap berada di bawah lisensi masing-masing; lihat [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

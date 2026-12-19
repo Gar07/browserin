@@ -10,3 +10,5 @@ For a bug report, include the Browserin version, operating system, and reproduci
 6. Keep test data in disposable directories/localhost fixtures, preserve zero internal security-algorithm/framework exposure in user-facing UI, and document any effects on saved data or packaging.
 
 See the [project guide](PROJECTS.md), [architecture notes](docs/ARCHITECTURE.md), [release guide](docs/RELEASE.md), [code of conduct](CODE_OF_CONDUCT.md), and [security policy](SECURITY.md).
+
+By contributing, you agree that your contribution is licensed under the same [Apache License 2.0](LICENSE) as this project. Indonesian version: [CONTRIBUTING.id.md](CONTRIBUTING.id.md).
