@@ -22,8 +22,8 @@ pub(super) fn paint_body_devtools(
     mut top_max_scroll_override: Option<f32>,
     mut bottom_max_scroll: f32,
 ) -> (f32, Option<f32>, f32, Option<f32>) {
-    let mut unscroll_h: f32;
-    let mut out_split_y: Option<f32> = None;
+    let unscroll_h: f32;
+    let out_split_y: Option<f32>;
     let mut active_config_tools: Vec<DevToolId> = Vec::new();
     if data.dev_dual_view_active {
         active_config_tools.push(DevToolId::DualView);

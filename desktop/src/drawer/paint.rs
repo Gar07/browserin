@@ -19,6 +19,7 @@ mod monitor_settings_b;
 mod profiles;
 mod workspaces;
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint_drawer(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,

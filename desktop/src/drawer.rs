@@ -334,5 +334,7 @@ use filter::{
     filter_downloads, filter_profiles, filter_unified_downloads, push_clipped_hit,
     push_clipped_tooltip,
 };
+#[cfg(test)]
 use widgets::compute_download_item_action_rects;
+#[cfg(test)]
 use widgets2::compact_folder_label;
