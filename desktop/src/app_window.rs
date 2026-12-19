@@ -178,7 +178,7 @@ const DRAWER_WIDTH_DIP: f32 = 390.0;
 /// Perchance-hosted AI generators used by the built-in AI assistant.
 /// Loaded via the `null.perchance.org` redirector so each generator is
 /// the top-level frame (its DOM/JS API is then reachable from the shell
-/// in the text generator's case).
+#[derive(Clone, Copy)]
 enum HitAction {
     TabSelect(usize),
     TabClose(usize),
@@ -225,8 +225,6 @@ enum HitAction {
     OpenTabInProfile { profile_id: String, is_ephemeral: bool },
     OpenCreateProfileModal,
 }
-
-#[derive(Clone, Copy)]
 
 struct LocalTab {
     entry: TabEntry,
@@ -430,16 +428,17 @@ use geometry::{
     compute_mobile_sim_stage_container, compute_nav_layout, compute_omnibox_adblock_chip_w,
     compute_split_bar_rects, compute_tab_strip_layout, compute_viewport_rect_dip,
     draw_rect_outline, is_blank_url, logical_to_px_rect, palette_bg_rgb,
-    resolve_split_fullscreen_visibility, split_rect_to_logical, stage_rect_to_logical, MobileSimDropdownKind, NavLayout,
-    SplitBarRects, TabStripLayout,
+    resolve_split_fullscreen_visibility, split_rect_to_logical, stage_rect_to_logical, MobileSimDropdownKind,
 };
 use menus::MenuContext;
 use modal_dispatch::PendingModal;
 use misc::{
     clear_clipboard_if_matches, copy_text_to_clipboard, local_media_tab_kind, local_utc_offset_secs,
-    media_tab_icon, measure_font_line_height_px, read_clipboard_text, unix_now_ms, unix_now_secs,
+    media_tab_icon, measure_font_line_height_px, unix_now_ms, unix_now_secs,
 };
 use paint::{HitZone, TooltipZone};
+#[cfg(test)]
+use ai::decode_base64;
 use session_lock::ClosedTab;
 use stage::{draw_mobile_sim_stage, draw_split_device_frames};
 use edit_subclass::edit_subclass_proc;

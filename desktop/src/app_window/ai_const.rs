@@ -1,5 +1,7 @@
-use super::*;
-
+/// Perchance-hosted AI generators used by the built-in AI assistant.
+/// Loaded via the `null.perchance.org` redirector so each generator is
+/// the top-level frame (its DOM/JS API is then reachable from the shell
+/// in the text generator's case).
 pub const AI_TEXT_GENERATOR_URL: &str = "https://null.perchance.org/browserin-text-generator";
 pub const AI_IMAGE_GENERATOR_URL: &str = "https://null.perchance.org/browserin-img-generator";
 
