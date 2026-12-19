@@ -105,7 +105,6 @@ pub fn should_prompt_password_save(
     }
     Some(norm)
 }
-}
 
 /// Builds a standard Web API script that captures form/SPA password submissions and delivers JSON
 /// via `post_message_js` (e.g. `window.chrome.webview.postMessage` on Windows WebView2 or
