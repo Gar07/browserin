@@ -1,5 +1,4 @@
 use super::*;
-use super::super::filter::*;
 
 use super::monitor_dns;
 use super::monitor_info;

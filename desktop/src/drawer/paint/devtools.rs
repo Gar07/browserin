@@ -22,6 +22,8 @@ pub(super) fn paint_body_devtools(
     mut top_max_scroll_override: Option<f32>,
     mut bottom_max_scroll: f32,
 ) -> (f32, Option<f32>, f32, Option<f32>) {
+    let mut unscroll_h: f32;
+    let mut out_split_y: Option<f32> = None;
     let mut active_config_tools: Vec<DevToolId> = Vec::new();
     if data.dev_dual_view_active {
         active_config_tools.push(DevToolId::DualView);
@@ -33,7 +35,7 @@ pub(super) fn paint_body_devtools(
         body_bottom,
         !active_config_tools.is_empty(),
     );
-    let mut out_split_y = geom.split_y;
+    out_split_y = geom.split_y;
 
     let tools = filter_dev_tools(&data.dev_query);
     let top_clip = geom.top_clip;
@@ -162,7 +164,7 @@ pub(super) fn paint_body_devtools(
         (geom.split_y, geom.bot_header, geom.bot_tab_strip, geom.bot_clip)
     {
         top_max_scroll_override = Some(top_max);
-        let mut unscroll_h = 0.0_f32;
+        unscroll_h = 0.0;
 
         draw_line(rt, area.x + 1.0, split_y, area.x + area.w, split_y, 1.0, pal.border);
         fill_rect(rt, bot_hdr, pal.surface_bg);

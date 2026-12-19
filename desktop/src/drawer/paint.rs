@@ -230,7 +230,7 @@ pub fn paint_drawer(
 
     match data.active {
         DrawerTab::Bookmarks => {
-            let (r_y, r_unscroll_h) = bookmarks::paint_body_bookmarks(rt, f, pal, body_hover, data, x, card_w, scroll_top, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = bookmarks::paint_body_bookmarks(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
             y = r_y; unscroll_h = r_unscroll_h;
         }
         DrawerTab::History => {
@@ -249,7 +249,7 @@ pub fn paint_drawer(
             y = r_y; unscroll_h = r_unscroll_h;
         }
         DrawerTab::Monitor => {
-            let (r_y, r_unscroll_h) = monitor::paint_body_monitor(rt, f, pal, area, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = monitor::paint_body_monitor(rt, f, pal, area, body_hover, data, x, card_w, scroll_top, &mut hits, &mut tooltips, y, unscroll_h);
             y = r_y;
             unscroll_h = r_unscroll_h;
         }

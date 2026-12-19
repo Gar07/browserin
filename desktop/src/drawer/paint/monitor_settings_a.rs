@@ -1,5 +1,4 @@
 use super::*;
-use super::super::filter::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_monitor_settings_a(
