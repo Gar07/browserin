@@ -304,6 +304,6 @@ milik induk. Pecahannya:
 | 4 | Desktop utilitas: popup, drawer_win | Selesai @ `c1f89b7` + fix `7c833c8` (CI hijau run 50480572822) |
 | 5 | `webview_host` | Selesai @ `cb1e88e` + fix `c7d9a98`, `7af16e5` (CI hijau run 50481860532) |
 | 6 | `dialog` | Selesai @ `4e7ac3b` + fix `36cb2d2`, `bd0a11e`, `3fd9b92`, `424653f`, `3a3d89f` (CI hijau run 50483899549) |
-| 7 | `drawer` (potong per tab) | Belum |
+| 7 | `drawer` (potong per tab) | Selesai @ `d781119` + fix `c2237b5`, `7dd5171`, `05456cb`, `72bc708`, `9e72f01`, `e7e6c0e`, `0135bb8`, `884d6e4`, `2c5721e`, `6d26391` (CI hijau run 50487341528) |
 | 8 | `app_window` + events/paint/modal_dispatch | Belum |
 | 9 | Pengetatan visibilitas + audit akhir | Belum |
