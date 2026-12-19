@@ -21,9 +21,12 @@ pub const BUNDLED_FILTER_SOURCE: &str =
     "Snapshot lokal repo (core/assets/adblock_filters.txt), kurasi maintainer Browserin";
 /// Date the pinned hash below was verified against this exact file.
 pub const BUNDLED_FILTER_VERIFIED_DATE: &str = "2026-12-19";
-/// Expected SHA-256 (lowercase hex) of `BUNDLED_FILTER_LIST` bytes.
-/// Update procedure: replace the asset from a trusted source, recompute,
-/// and update this constant + the date above in the same commit.
+/// Expected SHA-256 (lowercase hex) of `BUNDLED_FILTER_LIST` bytes after
+/// CRLF→LF normalization (Windows checkouts may rewrite line endings, which
+/// must not change the verified identity of the snapshot).
+/// Update procedure: replace the asset from a trusted source, recompute
+/// over LF-normalized text, and update this constant + the date above in
+/// the same commit.
 pub const BUNDLED_FILTER_SHA256: &str =
     "3818c312b83d1f78d879aa76abd4dbc3c2cf8e540101b5f2ededdd871e1b26bb";
 
@@ -50,7 +53,8 @@ pub fn bundled_filter_rule_count() -> usize {
 }
 
 pub fn bundled_filter_info() -> BundledFilterInfo {
-    let actual = crate::updater::sha256_hex(BUNDLED_FILTER_LIST.as_bytes());
+    let normalized = BUNDLED_FILTER_LIST.replace("\r\n", "\n");
+    let actual = crate::updater::sha256_hex(normalized.as_bytes());
     BundledFilterInfo {
         source: BUNDLED_FILTER_SOURCE,
         verified_date: BUNDLED_FILTER_VERIFIED_DATE,
