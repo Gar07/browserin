@@ -67,7 +67,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ### Isolasi Multi-Profil & Manajemen Tab
 - **Profil Role Berwarna & Pencarian Cepat:** Bedakan tiap tab secara instan melalui badge warna role (`Admin`, `User`, `Ephemeral`, dan profil kustom), lengkap dengan fitur pencarian cepat di sidebar **Kelola Profil**, **Riwayat**, dan **Unduhan**.
-- **Tab Ephemeral:** Tab anonim terisolasi yang otomatis membersihkan data sesinya begitu ditutup.
+- **Tab Ephemeral:** Tab anonim terisolasi yang berjalan in-private WebView2 — data sesi hanya di memori, tidak ditulis ke disk, dan hilang saat tab ditutup.
 - **1-Klik Multi-Role Workspace:** Simpan kumpulan tab role + URL aktif menjadi preset dan luncurkan kembali kapan saja.
 - **Bookmark Multi-Role (Sidebar Kiri & Tombol Pojok Kiri Atas):** Simpan bookmark (`Ctrl + D` / ikon bintang Omnibox) dengan pilihan folder, target profil pembuka, dan opsi **Hanya Untuk Profil**, lengkap dengan pencarian, saran Address Bar, Impor/Ekspor `bookmarks.html` Chrome/Edge, serta akses cepat dari pojok kiri atas (`Ctrl + Shift + B`).
 - **Klik Kanan Tautan ke Profil Lain:** Klik kanan tautan di halaman mana pun lalu pilih **Buka Link di Profil** untuk langsung membukanya sebagai peran lain.
@@ -93,6 +93,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 - **Riwayat per Profil & Saran Omnibox:** Riwayat kunjungan dipisah per profil, dapat dicari langsung dari Address Bar, dan mendukung pengaturan masa simpan (`7` / `30` / `90` hari atau selamanya).
 - **Password Vault Terenkripsi:** Penyimpanan dan *autofill* kata sandi terisolasi per profil di luar folder sesi browsing biasa.
 - **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi utama lokal (minimal 10 karakter), dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif yang tetap berlaku setelah aplikasi di-restart, dan pintasan cepat `Ctrl + Shift + L`.
+- **Izin Situs per-Profil:** Permintaan kamera, mikrofon, geolokasi, dan notifikasi ditanya per origin (selalu izinkan / sekali ini / blokir), tersimpan per profil, dan dapat dicabut lewat kartu **Izin Situs** di Pengaturan.
 
 ### Download Manager, Torrent & Produktivitas
 - **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent paralel (`magnet:` maupun `.torrent`) terpadu dalam satu kartu sidebar **Unduhan** yang ringkas dengan menu aksi (`...`), konfirmasi **Hapus dari Disk** ke Recycle Bin, opsi folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.

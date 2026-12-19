@@ -100,38 +100,38 @@ Estimasi kasar untuk satu pengembang yang sudah familier dengan kode ini, belum 
 
 ## Fase 3 — Bridge web, navigasi & izin (P1)
 
-### [ ] 6. Validasi pesan `postMessage` dari halaman web
+### [x] 6. Validasi pesan `postMessage` dari halaman web
 
 - **Bukti:** `desktop/src/webview_host.rs:2651-2745` — `roletab_login_capture` menerima `origin` dari payload tanpa dicocokkan ke URL top-frame (padahal `top_url_msg` tersedia dan dipakai untuk adblock); pesan `scroll/input/click_sync` diterima dari frame mana pun.
 - **Perbaikan:**
-  - [ ] Untuk `login_capture`: wajib `normalize_password_origin(payload.origin) == normalize_password_origin(current_top_url)`, selain itu abaikan.
-  - [ ] Pesan sync hanya diproses bila dev-hooks terpasang **dan** Dual-View aktif untuk tab itu; beri rate-limit per tab.
-  - [ ] Dokumentasikan model ancaman bridge ini di `docs`/komentar modul (pesan dari halaman = input tak tepercaya).
+  - [x] Untuk `login_capture`: wajib `normalize_password_origin(payload.origin) == normalize_password_origin(current_top_url)`, selain itu abaikan.
+  - [x] Pesan sync hanya diproses bila dev-hooks terpasang **dan** Dual-View aktif untuk tab itu; beri rate-limit per tab.
+  - [x] Dokumentasikan model ancaman bridge ini di `docs`/komentar modul (pesan dari halaman = input tak tepercaya).
 - **Kriteria selesai:** Halaman A yang memposting origin B tidak memicu prompt simpan; sync palsu dari frame iklan diabaikan.
 
-### [ ] 8. Kebijakan skema navigasi & jendela baru
+### [x] 8. Kebijakan skema navigasi & jendela baru
 
 - **Bukti:** `webview_host.rs:1754-1793` (hanya magnet yang dibatalkan), `:2527-2535` (URI jendela baru apa pun menjadi tab baru).
 - **Perbaikan:**
-  - [ ] Allowlist navigasi top-frame: `http`, `https`, `about`, `blob`; `file://` hanya bila inisiatif user (omnibox, menu Open File, media lokal).
-  - [ ] Skema eksternal lain (`mailto:`, `tel:`, handler kustom) melalui prompt konfirmasi/hand-off sistem, tidak langsung dibuka.
-  - [ ] Terapkan pemeriksaan yang sama di jalur popup OAuth (popup headless tetap immersive per profil seperti sekarang).
+  - [x] Allowlist navigasi top-frame: `http`, `https`, `about`, `blob`; `file://` hanya bila inisiatif user (omnibox, menu Open File, media lokal).
+  - [x] Skema eksternal lain (`mailto:`, `tel:`, handler kustom) melalui prompt konfirmasi/hand-off sistem, tidak langsung dibuka.
+  - [x] Terapkan pemeriksaan yang sama di jalur popup OAuth (popup headless tetap immersive per profil seperti sekarang).
 - **Kriteria selesai:** Navigasi dari halaman web ke `file://`/`data:`/skema kustom ditolak; skenario file-attachment user tetap berfungsi.
 
-### [ ] 9. Izin per-situs (kamera, mik, geolokasi, notifikasi)
+### [x] 9. Izin per-situs (kamera, mik, geolokasi, notifikasi)
 
 - **Bukti:** `webview_host.rs:2119-2133` — satu-satunya handler meng-allow geolocation saat spoof GPS aktif; semua izin lain jatuh ke deny default tanpa UI.
 - **Perbaikan:**
-  - [ ] Prompt per-request per origin yang disimpan per-profil (Allow sekali / selalu / blokir), dengan daftar manajemen di pengaturan.
-  - [ ] Allow geolocation dari Mobile Sim spoof tidak dipersistensikan sebagai izin asli origin.
+  - [x] Prompt per-request per origin yang disimpan per-profil (Allow sekali / selalu / blokir), dengan daftar manajemen di pengaturan.
+  - [x] Allow geolocation dari Mobile Sim spoof tidak dipersistensikan sebagai izin asli origin.
 - **Kriteria selesai:** Situs yang meminta kamera/mikrofon mendapat prompt; penolakan/persetujuan diingat per origin per profil.
 
-### [ ] 7. Tab Ephemeral tidak menyimpan sesi di disk plaintext
+### [x] 7. Tab Ephemeral tidak menyimpan sesi di disk plaintext
 
 - **Bukti:** `desktop/src/app_window.rs:1502-1504` (folder disk per tab), `:2378-2382` (dihapus saat tutup normal), `core/src/state.rs:632-641` (sisa crash dibersihkan saat startup berikutnya).
 - **Perbaikan:**
-  - [ ] Evaluasi & migrasikan environment ephemeral ke mode in-private WebView2 (`SetIsInPrivateModeEnabled`) sehingga data tidak menyentuh disk.
-  - [ ] Bila tidak memungkinkan, dokumentasikan batasan ini secara jujur di UI tab Ephemeral ("dibersihkan saat ditutup; bila aplikasi crash, data dibersihkan pada peluncuran berikutnya").
+  - [x] Evaluasi & migrasikan environment ephemeral ke mode in-private WebView2 (`SetIsInPrivateModeEnabled`) sehingga data tidak menyentuh disk.
+  - [x] Bila tidak memungkinkan, dokumentasikan batasan ini secara jujur di UI tab Ephemeral ("dibersihkan saat ditutup; bila aplikasi crash, data dibersihkan pada peluncuran berikutnya").
 - **Kriteria selesai:** Tidak ada direktori sesi ephemeral yang tertinggal di disk setelah tab ditutup **atau** setelah proses dimatikan paksa (uji kill −9).
 
 ## Fase 4 — Data sensitif saat berpindah (P0/P1)
@@ -239,6 +239,7 @@ Isi setiap kali item selesai (commit harus sudah berada di `main`):
 |---|---|---|---|
 | 2026-12-19 | 1, 12 | 0956123 | Diimplementasikan di working tree `scratch/browserin-main`: updater wajib HTTP 200 + byte lengkap + SHA-256 dari `SHA256SUMS.txt` (fail-closed, file gagal verifikasi dihapus, tanpa fallback aset), workflow CI `ci.yml` (test `--locked`, clippy `-D warnings`, audit, actions dipin SHA), rantai rilis (cek versi 4 tempat + `--version` binary vs tag, LICENSE/NOTICE di zip & installer, `SHA256SUMS.txt`), installer bahasa Indonesia + bootstrapper WebView2. **Ter-push dengan `[skip ci]` (0 workflow run); dicentang setelah CI hijau (run 50441950007 @ `8c17e64`: test + clippy + audit lulus). Sub-item Authenticode (jangka menengah) tetap terbuka; workflow rilis sendiri belum pernah jalan pada tag. |
 | 2026-12-19 | 2, 3, 4 | `59cfca6` | Diimplementasikan di working tree: helper `persist` (write atomik + fsync + rename, `.bak` last-good, karantina `.corrupt-<ts>`, loader recovery) untuk semua store state; loader vault/lock/profiles fail-closed (error vault lengket sampai Reset Brankas manual, lock korup → MessageBox startup, profil korup → MessageBox + rebuild); App Lock persisten lintas restart, minimum 10 karakter + skor kekuatan, Argon2id 64MiB/t3/p4, hashing tanpa memegang mutex; test baru di persist/security/passwords. **Dicentang setelah CI hijau (run 50441950007 @ `8c17e64`). Push perbaikannya (`a2574f1`..`8c17e64`) juga memperbaiki 3 test gagal, ~70 lint clippy, dan findings audit (`serde_json`/`serde` di-bump; `ringbuf` di-ignore ter-dokumentasi di `.cargo/audit.toml`). |
+| 2026-12-19 | 6, 8, 9, 7 | `11920ab` | Fase 3 (termasuk `acf8934`, `cde79e5`): bridge `postMessage` divalidasi terhadap state shell (login capture wajib origin payload == origin top-frame via `login_capture_matches_top_frame`; sync wajib dev-hooks + Dual-View aktif per tab; semua jenis pesan di-rate-limit token-bucket per tab; model ancaman di `docs/WEBVIEW_BRIDGE.md`). Kebijakan skema top-frame & jendela baru (`core/src/navigation_policy.rs`: http/https/about/blob langsung; `file:` hanya navigasi UI sendiri/gestur user dan selalu ditolak dari `window.open`; eksternal via prompt konfirmasi lalu hand-off OS; data/javascript/dst. dibatalkan; magnet tetap jalur torrent). Izin per-situs kamera/mik/geolokasi/notifikasi: prompt per-origin (selalu/satu kali/blokir) disimpan per-profil atomik di `site_permissions.json` + kartu manajemen "Izin Situs" di Pengaturan; izin geolokasi spoof Mobile Sim diizinkan tanpa persist. Ephemeral: controller WebView2 in-private (`SetIsInPrivateModeEnabled`, fail-closed bila `Environment10` tak tersedia), folder sesi tidak dibuat lebih dulu; batasan jujur: scaffold folder environment kosong dapat tertinggal setelah kill −9 (tanpa data sesi) dan dibersihkan pada peluncuran berikutnya. Test baru: navigation_policy, site_permissions, login origin match, bridge token bucket. README (ID/EN) & CHANGELOG diperbarui. **Dicentang setelah CI hijau (run 50447765189 @ `11920ab`: test + clippy + audit lulus).** |
 
 ## Catatan pengerjaan
 

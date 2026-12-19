@@ -67,7 +67,7 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ### Multi-Profile Isolation & Tab Management
 - **Colored Role Profiles & Quick Search:** Tell tabs apart instantly through role color badges (`Admin`, `User`, `Ephemeral`, and custom profiles), complete with quick search in the **Manage Profiles**, **History**, and **Downloads** sidebars.
-- **Ephemeral Tabs:** Isolated anonymous tabs that automatically wipe their session data when closed.
+- **Ephemeral Tabs:** Isolated anonymous tabs running in WebView2 in-private mode — session data lives only in memory, is never written to disk, and is gone when the tab closes.
 - **1-Click Multi-Role Workspace:** Save a set of role tabs + active URLs as a preset and relaunch them anytime.
 - **Multi-Role Bookmarks (Left Sidebar & Top-Left Button):** Save bookmarks (`Ctrl + D` / the Omnibox star icon) with folder choice, opener-profile target, and a **Only For This Profile** option, complete with search, Address Bar suggestions, Chrome/Edge `bookmarks.html` Import/Export, and quick access from the top-left corner (`Ctrl + Shift + B`).
 - **Right-Click a Link Into Another Profile:** Right-click any link on a page and choose **Open Link in Profile** to open it as another role directly.
@@ -93,6 +93,7 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 - **Per-Profile History & Omnibox Suggestions:** History is separated per profile, searchable directly from the Address Bar, and supports retention settings (`7` / `30` / `90` days or forever).
 - **Encrypted Password Vault:** Isolated per-profile password storage and *autofill* outside the regular browsing session folder.
 - **Browser Lock (App Lock):** App protection with a local master password (minimum 10 characters), automatic *Auto-Lock Idle* support, progressive failed-attempt delays that survive an app restart, and the `Ctrl + Shift + L` shortcut.
+- **Per-Profile Site Permissions:** Camera, microphone, geolocation, and notification requests are asked per origin (always allow / allow once / block), stored per profile, and revocable from the **Site Permissions** card in Settings.
 
 ### Download Manager, Torrent & Productivity
 - **Download Manager & Built-in Torrent Engine:** Multi-threaded HTTP downloads and parallel torrents (`magnet:` and `.torrent`) unified in one compact **Downloads** sidebar card with an action menu (`...`), **Delete from Disk** confirmation to the Recycle Bin, a `Downloads\Browserin\<ProfileName>\` folder option, speed limits, *Auto-Stop Seeding*, and **Torrent Proxy (`SOCKS5`)**.
