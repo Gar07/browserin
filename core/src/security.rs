@@ -149,7 +149,8 @@ fn backoff_secs_for_failures(failures: u32) -> u64 {
 }
 
 fn load_config(path: &Path) -> Result<BrowserLockConfig, String> {
-    let Some(cfg) = crate::persist::load_json_with_recovery(path)? else {
+    let Some(cfg): Option<BrowserLockConfig> =
+        crate::persist::load_json_with_recovery(path)? else {
         return Ok(BrowserLockConfig::default());
     };
     if cfg.enabled && PasswordHash::new(&cfg.verifier_phc).is_err() {
