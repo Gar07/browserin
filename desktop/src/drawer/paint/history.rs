@@ -156,7 +156,7 @@ pub(super) fn paint_body_history(
                         );
                     }
                     push_clipped_hit(
-                        &mut hits,
+                        hits,
                         del_r,
                         DrawerAction::HistoryDelete(entry.url.clone()),
                         scroll_top,
@@ -164,14 +164,14 @@ pub(super) fn paint_body_history(
                     );
                     let open_r = LogicalRect::new(row_r.x, ry, (del_r.x - row_r.x - 2.0).max(20.0), row_h);
                     push_clipped_hit(
-                        &mut hits,
+                        hits,
                         open_r,
                         DrawerAction::HistoryOpen(entry.url.clone()),
                         scroll_top,
                         area.y + area.h,
                     );
                     push_clipped_tooltip(
-                        &mut tooltips,
+                        tooltips,
                         open_r,
                         "hist_url",
                         entry.url.clone(),

@@ -253,7 +253,7 @@ pub(super) fn paint_body_ai(
                             draw_rounded(rt, cell, 8.0, 1.5, pal.accent);
                         }
                         push_clipped_hit(
-                            &mut hits,
+                            hits,
                             cell,
                             DrawerAction::AiOpenImageFile(path.clone()),
                             scroll_top,
@@ -285,7 +285,7 @@ pub(super) fn paint_body_ai(
     let ctx_r = LogicalRect::new(x, y, card_w, 32.0);
     if y + 32.0 >= scroll_top && y <= clip_bottom {
         draw_btn(rt, f, pal, ctx_r, ctx_label, false, false, body_hover);
-        push_clipped_hit(&mut hits, ctx_r, ctx_action, scroll_top, clip_bottom);
+        push_clipped_hit(hits, ctx_r, ctx_action, scroll_top, clip_bottom);
     }
     y += 44.0;
     unscroll_h += 44.0;
@@ -317,7 +317,7 @@ pub(super) fn paint_body_ai(
     let fb_r = LogicalRect::new(x, y, card_w, 32.0);
     if y + 32.0 >= scroll_top && y <= clip_bottom {
         draw_btn(rt, f, pal, fb_r, "Buka generator sebagai tab", false, false, body_hover);
-        push_clipped_hit(&mut hits, fb_r, DrawerAction::AiOpenGeneratorTab, scroll_top, clip_bottom);
+        push_clipped_hit(hits, fb_r, DrawerAction::AiOpenGeneratorTab, scroll_top, clip_bottom);
     }
     unscroll_h += 40.0;
     (y, unscroll_h)

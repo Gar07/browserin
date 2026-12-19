@@ -74,8 +74,8 @@ pub(super) fn paint_monitor_settings_a(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += h0 + 10.0;
     unscroll_h += h0 + 10.0;
@@ -119,8 +119,8 @@ pub(super) fn paint_monitor_settings_a(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += h1 + 10.0;
     unscroll_h += h1 + 10.0;
@@ -188,8 +188,8 @@ pub(super) fn paint_monitor_settings_a(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += h2 + 10.0;
     unscroll_h += h2 + 10.0;

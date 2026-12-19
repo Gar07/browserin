@@ -94,7 +94,7 @@ pub(super) fn paint_monitor_info(
                         let slp = LogicalRect::new(mem_card.x + card_w - 60.0, ty + 1.0, 48.0, 20.0);
                         draw_anchor_link(rt, f, pal, slp, "Sleep", false, body_hover, TextAlign::Right);
                         push_clipped_hit(
-                            &mut hits,
+                            hits,
                             slp,
                             DrawerAction::TabSleep(t.id.clone()),
                             scroll_top,
@@ -167,11 +167,11 @@ pub(super) fn paint_monitor_info(
             show_install,
         );
         draw_anchor_link(rt, f, pal, chk_r, "Cek Pembaruan", false, body_hover, TextAlign::Left);
-        push_clipped_hit(&mut hits, chk_r, DrawerAction::CheckUpdate, scroll_top, clip_bottom);
+        push_clipped_hit(hits, chk_r, DrawerAction::CheckUpdate, scroll_top, clip_bottom);
 
         if let Some(ins_r) = ins_r_opt {
             draw_anchor_link(rt, f, pal, ins_r, "Pasang Update", false, body_hover, TextAlign::Left);
-            push_clipped_hit(&mut hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
+            push_clipped_hit(hits, ins_r, DrawerAction::InstallUpdate, scroll_top, clip_bottom);
         }
     }
     y += up_card.h + 10.0;
@@ -202,8 +202,8 @@ pub(super) fn paint_monitor_info(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += db_card_h + 8.0;
     unscroll_h += db_card_h + 8.0;
@@ -214,7 +214,7 @@ pub(super) fn paint_monitor_info(
     if y + db_btn_h >= scroll_top && y <= clip_bottom {
         draw_btn(rt, f, pal, pri_r, db_primary_lbl, true, false, body_hover);
         push_clipped_hit(
-            &mut hits,
+            hits,
             pri_r,
             DrawerAction::DefaultBrowserOpenSettings,
             scroll_top,
@@ -223,7 +223,7 @@ pub(super) fn paint_monitor_info(
         if let Some((unreg_r, unreg_lbl)) = unreg_opt {
             draw_btn(rt, f, pal, unreg_r, unreg_lbl, false, true, body_hover);
             push_clipped_hit(
-                &mut hits,
+                hits,
                 unreg_r,
                 DrawerAction::DefaultBrowserUnregister,
                 scroll_top,

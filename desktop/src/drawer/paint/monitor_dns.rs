@@ -73,8 +73,8 @@ pub(super) fn paint_monitor_dns(
             scroll_top,
             clip_bottom,
             body_hover,
-            &mut hits,
-            &mut tooltips,
+            hits,
+            tooltips,
         );
         unscroll_h += net_h + 10.0;
 

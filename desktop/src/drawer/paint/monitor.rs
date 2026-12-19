@@ -37,26 +37,26 @@ pub(super) fn paint_body_monitor(
 
     match data.monitor_subtab {
         MonitorSubTab::Info => {
-            let (r_y, r_unscroll_h) = monitor_info::paint_monitor_info(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = monitor_info::paint_monitor_info(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, hits, tooltips, y, unscroll_h);
             y = r_y;
             unscroll_h = r_unscroll_h;
         }
         MonitorSubTab::Settings => {
-            let (r_y, r_unscroll_h) = monitor_settings_a::paint_monitor_settings_a(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = monitor_settings_a::paint_monitor_settings_a(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, hits, tooltips, y, unscroll_h);
             y = r_y;
             unscroll_h = r_unscroll_h;
-            let (r_y, r_unscroll_h) = monitor_settings_b::paint_monitor_settings_b1(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = monitor_settings_b::paint_monitor_settings_b1(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, hits, tooltips, y, unscroll_h);
             y = r_y;
             unscroll_h = r_unscroll_h;
-            let (r_y, r_unscroll_h) = monitor_settings_b::paint_monitor_settings_b2(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, y, unscroll_h);
+            let (r_y, r_unscroll_h) = monitor_settings_b::paint_monitor_settings_b2(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, hits, tooltips, y, unscroll_h);
             y = r_y;
             unscroll_h = r_unscroll_h;
         }
         MonitorSubTab::Dns => {
-            unscroll_h = monitor_dns::paint_monitor_dns(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, &mut tooltips, profile_target, y, unscroll_h);
+            unscroll_h = monitor_dns::paint_monitor_dns(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, hits, tooltips, profile_target, y, unscroll_h);
         }
         MonitorSubTab::Passwords => {
-            unscroll_h = monitor_passwords::paint_monitor_passwords(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, &mut hits, profile_target, y, unscroll_h);
+            unscroll_h = monitor_passwords::paint_monitor_passwords(rt, f, pal, body_hover, data, x, card_w, scroll_top, clip_bottom, hits, profile_target, y, unscroll_h);
         }
     }
     (y, unscroll_h)

@@ -49,7 +49,7 @@ pub(super) fn paint_monitor_passwords(
                     let add_r = LogicalRect::new(vault_card.x + card_w - 76.0, vault_card.y + 7.0, 64.0, 22.0);
                     draw_btn(rt, f, pal, add_r, "Tambah", false, false, body_hover);
                     push_clipped_hit(
-                        &mut hits,
+                        hits,
                         add_r,
                         DrawerAction::PasswordAddOpen(prof.id.clone()),
                         scroll_top,
@@ -69,7 +69,7 @@ pub(super) fn paint_monitor_passwords(
                             body_hover,
                         );
                         push_clipped_hit(
-                            &mut hits,
+                            hits,
                             chip_r,
                             DrawerAction::OpenDropdown(DropdownKind::NetworkProfile),
                             scroll_top,
@@ -103,7 +103,7 @@ pub(super) fn paint_monitor_passwords(
                         );
                         draw_btn(rt, f, pal, reset_r, "Reset Brankas", false, false, body_hover);
                         push_clipped_hit(
-                            &mut hits,
+                            hits,
                             reset_r,
                             DrawerAction::PasswordVaultReset(prof.id.clone()),
                             scroll_top,
@@ -154,7 +154,7 @@ pub(super) fn paint_monitor_passwords(
                                 }
                                 draw_icon(f, rt, IconKind::Trash, del_r, 11.0, pal.danger);
                                 push_clipped_hit(
-                                    &mut hits,
+                                    hits,
                                     del_r,
                                     DrawerAction::PasswordDelete(prof.id.clone(), entry.id.clone()),
                                     scroll_top,
@@ -164,7 +164,7 @@ pub(super) fn paint_monitor_passwords(
                                 let copy_r = LogicalRect::new(del_r.x - 50.0, row_box.y + 24.0, 46.0, 22.0);
                                 draw_btn(rt, f, pal, copy_r, "Salin", false, false, body_hover);
                                 push_clipped_hit(
-                                    &mut hits,
+                                    hits,
                                     copy_r,
                                     DrawerAction::PasswordCopy(entry.id.clone()),
                                     scroll_top,
@@ -183,7 +183,7 @@ pub(super) fn paint_monitor_passwords(
                                     body_hover,
                                 );
                                 push_clipped_hit(
-                                    &mut hits,
+                                    hits,
                                     eye_r,
                                     DrawerAction::PasswordToggleReveal(entry.id.clone()),
                                     scroll_top,
@@ -195,7 +195,7 @@ pub(super) fn paint_monitor_passwords(
                                     let fill_r = LogicalRect::new(eye_r.x - 68.0, row_box.y + 24.0, 64.0, 22.0);
                                     draw_btn(rt, f, pal, fill_r, "Isi Form", true, false, body_hover);
                                     push_clipped_hit(
-                                        &mut hits,
+                                        hits,
                                         fill_r,
                                         DrawerAction::PasswordFill(entry.id.clone()),
                                         scroll_top,
@@ -231,7 +231,7 @@ pub(super) fn paint_monitor_passwords(
                         let rst_n = LogicalRect::new(vault_card.x + card_w - 94.0, foot_y - 2.0, 82.0, 22.0);
                         draw_btn(rt, f, pal, rst_n, "Reset Abai", false, false, body_hover);
                         push_clipped_hit(
-                            &mut hits,
+                            hits,
                             rst_n,
                             DrawerAction::PasswordResetNever(prof.id.clone()),
                             scroll_top,

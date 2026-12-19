@@ -80,7 +80,7 @@ pub(super) fn paint_row_torrent(
         );
         draw_text(rt, &f.ui_12_bold, &tor.name, title_r, pal.text_main, TextAlign::Left);
         if tor.state == TorrentState::Completed {
-            push_clipped_hit(&mut hits, title_r, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
+            push_clipped_hit(hits, title_r, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
         }
 
         if body_hover.is_some_and(|(hx, hy)| act_rects.more_btn.contains(hx, hy)) {
@@ -88,7 +88,7 @@ pub(super) fn paint_row_torrent(
         }
         draw_icon(f, rt, IconKind::MoreVert, act_rects.more_btn, 14.0, pal.text_muted);
         push_clipped_hit(
-            &mut hits,
+            hits,
             act_rects.more_btn,
             DrawerAction::DownloadItemMenu {
                 id: tor.id.clone(),
@@ -237,18 +237,18 @@ pub(super) fn paint_row_torrent(
             | TorrentState::Seeding => {
                 let b_pause = LogicalRect::new(row_r.x + 4.0, btn_y, 64.0, 22.0);
                 draw_btn(rt, f, pal, b_pause, "Jeda", false, false, body_hover);
-                push_clipped_hit(&mut hits, b_pause, DrawerAction::TorrentPause(tor.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_pause, DrawerAction::TorrentPause(tor.id.clone()), scroll_top, clip_bottom);
             }
             TorrentState::Paused | TorrentState::Error => {
                 let b_res = LogicalRect::new(row_r.x + 4.0, btn_y, 68.0, 22.0);
                 draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
-                push_clipped_hit(&mut hits, b_res, DrawerAction::TorrentResume(tor.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_res, DrawerAction::TorrentResume(tor.id.clone()), scroll_top, clip_bottom);
             }
             TorrentState::Completed => {
                 draw_anchor_link(rt, f, pal, act_rects.open_link, "Buka File", false, body_hover, TextAlign::Left);
                 draw_anchor_link(rt, f, pal, act_rects.folder_link, "Buka Folder", false, body_hover, TextAlign::Left);
-                push_clipped_hit(&mut hits, act_rects.open_link, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
-                push_clipped_hit(&mut hits, act_rects.folder_link, DrawerAction::TorrentReveal(open_path), scroll_top, clip_bottom);
+                push_clipped_hit(hits, act_rects.open_link, DrawerAction::TorrentOpen(open_path.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, act_rects.folder_link, DrawerAction::TorrentReveal(open_path), scroll_top, clip_bottom);
             }
         }
     }

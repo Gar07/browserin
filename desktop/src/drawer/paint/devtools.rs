@@ -137,7 +137,7 @@ pub(super) fn paint_body_devtools(
                 );
             }
             push_clipped_hit(
-                &mut hits,
+                hits,
                 *tr,
                 DrawerAction::DevToggleTool(tool.id),
                 top_clip.y,
@@ -305,8 +305,8 @@ pub(super) fn paint_body_devtools(
                 bot_clip.y,
                 bot_clip_bottom,
                 bot_hover,
-                &mut hits,
-                &mut tooltips,
+                hits,
+                tooltips,
             );
             by += vp_h + 10.0;
             bot_unscroll += vp_h + 10.0;
@@ -348,7 +348,7 @@ pub(super) fn paint_body_devtools(
                         2 => "dv_input",
                         _ => "dv_click",
                     };
-                    push_clipped_tooltip(&mut tooltips, lbl_r, tip_key, tip.into(), bot_clip.y, bot_clip_bottom);
+                    push_clipped_tooltip(tooltips, lbl_r, tip_key, tip.into(), bot_clip.y, bot_clip_bottom);
 
                     let chk_r = LogicalRect::new(sync_card.x + card_w - 30.0, ry + 8.0, 16.0, 16.0);
                     if checked {
@@ -358,7 +358,7 @@ pub(super) fn paint_body_devtools(
                         fill_rounded(rt, chk_r, 4.0, pal.omnibox_bg);
                         draw_rounded(rt, chk_r, 4.0, 1.0, pal.border);
                     }
-                    push_clipped_hit(&mut hits, row_r, act, bot_clip.y, bot_clip_bottom);
+                    push_clipped_hit(hits, row_r, act, bot_clip.y, bot_clip_bottom);
                 }
             }
             by += sync_card_h + 10.0;
@@ -372,13 +372,13 @@ pub(super) fn paint_body_devtools(
             if by + act_h >= bot_clip.y && by <= bot_clip_bottom {
                 if data.dev_can_devtools {
                     draw_btn(rt, f, pal, dt_r, "Buka DevTools", false, false, bot_hover);
-                    push_clipped_hit(&mut hits, dt_r, DrawerAction::DevOpenDevTools, bot_clip.y, bot_clip_bottom);
+                    push_clipped_hit(hits, dt_r, DrawerAction::DevOpenDevTools, bot_clip.y, bot_clip_bottom);
                 } else {
                     draw_disabled_btn(rt, f, pal, dt_r, "Buka DevTools");
                 }
                 draw_btn(rt, f, pal, off_r, "Matikan", false, true, bot_hover);
                 push_clipped_hit(
-                    &mut hits,
+                    hits,
                     off_r,
                     DrawerAction::DevToggleTool(DevToolId::DualView),
                     bot_clip.y,

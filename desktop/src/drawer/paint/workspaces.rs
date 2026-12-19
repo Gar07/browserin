@@ -121,14 +121,14 @@ pub(super) fn paint_body_workspaces(
                 draw_btn(rt, f, pal, launch_r, "Buka", true, false, body_hover);
                 draw_subtle_remove_btn(rt, f, pal, del_r, IconKind::Xmark, body_hover);
                 push_clipped_hit(
-                    &mut hits,
+                    hits,
                     launch_r,
                     DrawerAction::WorkspaceLaunch(ws.id.clone()),
                     scroll_top,
                     area.y + area.h,
                 );
                 push_clipped_hit(
-                    &mut hits,
+                    hits,
                     del_r,
                     DrawerAction::WorkspaceDelete(ws.id.clone()),
                     scroll_top,

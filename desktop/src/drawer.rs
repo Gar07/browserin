@@ -293,8 +293,7 @@ pub struct DrawerSnapshot {
     pub ai_image_status: String,
 }
 
-#[derive(Clone, Copy)]
-
+#[derive(Clone, Debug)]
 pub struct DrawerPaintOutput {
     pub hits: Vec<DrawerHit>,
     pub tooltips: Vec<DrawerTooltip>,

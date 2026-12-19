@@ -30,7 +30,7 @@ match data.active {
             &data.bookmark_query,
             DrawerAction::BookmarkClearQuery,
             hover,
-            &mut hits,
+            hits,
         );
         scroll_top += 50.0;
         draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
@@ -60,7 +60,7 @@ match data.active {
                 ),
             ],
             data.bookmark_filter,
-            &mut hits,
+            hits,
         );
         scroll_top += sub_h;
     }
@@ -75,7 +75,7 @@ match data.active {
             &data.history_query,
             DrawerAction::HistoryClearQuery,
             hover,
-            &mut hits,
+            hits,
         );
         scroll_top += 50.0;
         draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
@@ -91,7 +91,7 @@ match data.active {
             &data.profile_query,
             DrawerAction::ProfileClearQuery,
             hover,
-            &mut hits,
+            hits,
         );
         scroll_top += 50.0;
         draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
@@ -122,7 +122,7 @@ match data.active {
             &data.download_query,
             DrawerAction::DownloadClearQuery,
             hover,
-            &mut hits,
+            hits,
         );
         scroll_top += 50.0;
         draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);
@@ -145,7 +145,7 @@ match data.active {
                 (DownloadFilter::Completed, "Selesai", DrawerAction::DownloadFilterSelect),
             ],
             data.download_filter,
-            &mut hits,
+            hits,
         );
         scroll_top += sub_h;
     }
@@ -167,7 +167,7 @@ match data.active {
                 (AiSubTab::Image, "Image Generator", DrawerAction::SelectAiTab),
             ],
             data.ai_subtab,
-            &mut hits,
+            hits,
         );
         scroll_top += sub_h;
         // Prompt box backdrop (the actual EDIT child is positioned
@@ -211,7 +211,7 @@ match data.active {
                 (MonitorSubTab::Passwords, "Kata Sandi", DrawerAction::SelectMonitorTab),
             ],
             data.monitor_subtab,
-            &mut hits,
+            hits,
         );
         scroll_top += sub_h;
     }
@@ -226,7 +226,7 @@ match data.active {
             &data.dev_query,
             DrawerAction::DevClearQuery,
             hover,
-            &mut hits,
+            hits,
         );
         scroll_top += 50.0;
         draw_line(rt, area.x + 1.0, scroll_top, area.x + area.w, scroll_top, 1.0, pal.border);

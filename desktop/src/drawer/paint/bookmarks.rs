@@ -137,7 +137,7 @@ pub(super) fn paint_body_bookmarks(
                     }
                     draw_icon(f, rt, IconKind::MoreVert, more_r, 13.5, pal.text_main);
                     push_clipped_hit(
-                        &mut hits,
+                        hits,
                         more_r,
                         DrawerAction::BookmarkMenu(bm.id.clone()),
                         scroll_top,
@@ -174,14 +174,14 @@ pub(super) fn paint_body_bookmarks(
                         TextAlign::Left,
                     );
                     push_clipped_hit(
-                        &mut hits,
+                        hits,
                         LogicalRect::new(row_r.x, ry, (more_r.x - row_r.x).max(20.0), row_h),
                         DrawerAction::BookmarkOpen(bm.id.clone()),
                         scroll_top,
                         clip_bottom,
                     );
                     push_clipped_tooltip(
-                        &mut tooltips,
+                        tooltips,
                         LogicalRect::new(text_x, ry + 4.0, url_w, row_h - 8.0),
                         "bm_item",
                         bm.url.clone(),

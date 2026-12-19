@@ -114,7 +114,7 @@ pub(super) fn paint_body_profiles(
                 }
                 draw_icon(f, rt, IconKind::MoreVert, more_r, 14.0, pal.text_main);
                 push_clipped_hit(
-                    &mut hits,
+                    hits,
                     more_r,
                     DrawerAction::ProfileMenu(prof.id.clone()),
                     scroll_top,
@@ -179,7 +179,7 @@ pub(super) fn paint_body_profiles(
                 if let Some(u) = prof.default_url.as_ref().filter(|s| !s.trim().is_empty()) {
                     let url_r = LogicalRect::new(text_x, ry + 42.0, meta_w, 15.0);
                     draw_text(rt, &f.ui_11, u, url_r, pal.text_muted, TextAlign::Left);
-                    push_clipped_tooltip(&mut tooltips, url_r, "prof_url", u.clone(), scroll_top, clip_bottom);
+                    push_clipped_tooltip(tooltips, url_r, "prof_url", u.clone(), scroll_top, clip_bottom);
                 }
             }
             ry += row_h;

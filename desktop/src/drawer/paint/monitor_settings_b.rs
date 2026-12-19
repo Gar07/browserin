@@ -109,8 +109,8 @@ pub(super) fn paint_monitor_settings_b1(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += h_ab + 10.0;
     unscroll_h += h_ab + 10.0;
@@ -136,7 +136,7 @@ pub(super) fn paint_monitor_settings_b1(
         let add_wl_r = LogicalRect::new(wl_card.x + card_w - 114.0, wl_card.y + 6.0, 102.0, 24.0);
         draw_btn(rt, f, pal, add_wl_r, "Tambah Domain", false, false, body_hover);
         push_clipped_hit(
-            &mut hits,
+            hits,
             add_wl_r,
             DrawerAction::AdblockAddWhitelist,
             scroll_top,
@@ -180,7 +180,7 @@ pub(super) fn paint_monitor_settings_b1(
                 let del_r = LogicalRect::new(wl_card.x + card_w - 64.0, ry + 5.0, 52.0, 22.0);
                 draw_anchor_link(rt, f, pal, del_r, "Hapus", true, body_hover, TextAlign::Right);
                 push_clipped_hit(
-                    &mut hits,
+                    hits,
                     del_r,
                     DrawerAction::AdblockRemoveWhitelist(dom.clone()),
                     scroll_top,
@@ -256,7 +256,7 @@ pub(super) fn paint_monitor_settings_b1(
                 let del_r = LogicalRect::new(sp_card.x + card_w - 64.0, ry + 5.0, 52.0, 22.0);
                 draw_anchor_link(rt, f, pal, del_r, "Hapus", true, body_hover, TextAlign::Right);
                 push_clipped_hit(
-                    &mut hits,
+                    hits,
                     del_r,
                     DrawerAction::SitePermissionRevoke(entry.origin.clone(), entry.kind.clone()),
                     scroll_top,
@@ -371,8 +371,8 @@ pub(super) fn paint_monitor_settings_b1(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += h3 + 10.0;
     unscroll_h += h3 + 10.0;
@@ -440,8 +440,8 @@ pub(super) fn paint_monitor_settings_b2(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     y += h4 + 10.0;
     unscroll_h += h4 + 10.0;
@@ -478,8 +478,8 @@ pub(super) fn paint_monitor_settings_b2(
         scroll_top,
         clip_bottom,
         body_hover,
-        &mut hits,
-        &mut tooltips,
+        hits,
+        tooltips,
     );
     unscroll_h += h5;
     (y, unscroll_h)

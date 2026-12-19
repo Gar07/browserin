@@ -59,7 +59,7 @@ pub(super) fn paint_row_http(
         );
         draw_text(rt, &f.ui_12_bold, &dl.file_name, title_r, pal.text_main, TextAlign::Left);
         if dl.status == DownloadStatus::Completed {
-            push_clipped_hit(&mut hits, title_r, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
+            push_clipped_hit(hits, title_r, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
         }
 
         if body_hover.is_some_and(|(hx, hy)| act_rects.more_btn.contains(hx, hy)) {
@@ -67,7 +67,7 @@ pub(super) fn paint_row_http(
         }
         draw_icon(f, rt, IconKind::MoreVert, act_rects.more_btn, 14.0, pal.text_muted);
         push_clipped_hit(
-            &mut hits,
+            hits,
             act_rects.more_btn,
             DrawerAction::DownloadItemMenu {
                 id: dl.id.clone(),
@@ -229,27 +229,27 @@ pub(super) fn paint_row_http(
                 let b_cancel = LogicalRect::new(row_r.x + 74.0, btn_y, 64.0, 22.0);
                 draw_btn(rt, f, pal, b_pause, "Jeda", false, false, body_hover);
                 draw_btn(rt, f, pal, b_cancel, "Batal", false, true, body_hover);
-                push_clipped_hit(&mut hits, b_pause, DrawerAction::DownloadPause(dl.id.clone()), scroll_top, clip_bottom);
-                push_clipped_hit(&mut hits, b_cancel, DrawerAction::DownloadCancel(dl.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_pause, DrawerAction::DownloadPause(dl.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_cancel, DrawerAction::DownloadCancel(dl.id.clone()), scroll_top, clip_bottom);
             }
             DownloadStatus::Paused => {
                 let b_res = LogicalRect::new(row_r.x + 4.0, btn_y, 68.0, 22.0);
                 let b_cancel = LogicalRect::new(row_r.x + 78.0, btn_y, 64.0, 22.0);
                 draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
                 draw_btn(rt, f, pal, b_cancel, "Batal", false, true, body_hover);
-                push_clipped_hit(&mut hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
-                push_clipped_hit(&mut hits, b_cancel, DrawerAction::DownloadCancel(dl.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_cancel, DrawerAction::DownloadCancel(dl.id.clone()), scroll_top, clip_bottom);
             }
             DownloadStatus::Completed => {
                 draw_anchor_link(rt, f, pal, act_rects.open_link, "Buka File", false, body_hover, TextAlign::Left);
                 draw_anchor_link(rt, f, pal, act_rects.folder_link, "Buka Folder", false, body_hover, TextAlign::Left);
-                push_clipped_hit(&mut hits, act_rects.open_link, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
-                push_clipped_hit(&mut hits, act_rects.folder_link, DrawerAction::DownloadReveal(dl.path.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, act_rects.open_link, DrawerAction::DownloadOpen(dl.path.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, act_rects.folder_link, DrawerAction::DownloadReveal(dl.path.clone()), scroll_top, clip_bottom);
             }
             DownloadStatus::Failed | DownloadStatus::Cancelled => {
                 let b_res = LogicalRect::new(row_r.x + 4.0, btn_y, 68.0, 22.0);
                 draw_btn(rt, f, pal, b_res, "Lanjut", true, false, body_hover);
-                push_clipped_hit(&mut hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
+                push_clipped_hit(hits, b_res, DrawerAction::DownloadResume(dl.id.clone()), scroll_top, clip_bottom);
             }
         }
     }
