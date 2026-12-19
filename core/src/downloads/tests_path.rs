@@ -1,5 +1,4 @@
 use super::*;
-use std::net::TcpListener;
 use super::reveal::build_windows_explorer_raw_arg;
 
     #[test]

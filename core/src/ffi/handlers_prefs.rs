@@ -13,7 +13,7 @@ pub(super) fn handle_prefs(core: &CoreContext, op: &str, payload: &Value) -> Opt
         }
         "prefs_save" => {
             let next: AppPreferences =
-                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
             save_preferences(&core.prefs_path, &next)?;
             core.history
                 .set_retention_days(u64::from(next.history_retention_days), now_ms());
