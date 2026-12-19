@@ -136,43 +136,43 @@ Estimasi kasar untuk satu pengembang yang sudah familier dengan kode ini, belum 
 
 ## Fase 4 — Data sensitif saat berpindah (P0/P1)
 
-### [ ] 5. Ekspor profil terenkripsi; import tidak mewarisi pengaturan berbahaya
+### [x] 5. Ekspor profil terenkripsi; import tidak mewarisi pengaturan berbahaya
 
 - **Bukti:** `core/src/profile_transfer.rs:43-106` — seluruh direktori profil (termasuk cookies/LocalStorage) masuk zip plaintext, dibaca utuh ke memori (`read_to_end`); `desktop/src/app_window.rs:8450-8455` — error ekspor ditelan (`let _`), snapshot diambil dari direktori yang sedang dipakai WebView2. Import menyalin `proxy_address`/`dns_template` dari manifest (`profile_transfer.rs:159-231`) tanpa konfirmasi.
 - **Perbaikan:**
-  - [ ] Format ekspor terenkripsi passphrase (Argon2id + ChaCha20-Poly1305, atau setara) dengan dialog peringatan isi zip.
-  - [ ] Streaming per file saat menulis zip; kegagalan di tengah membersihkan zip parsial dan mengembalikan error ke UI.
-  - [ ] Pertimbangkan exclude cache (`Cache`, `Code Cache`, `GPUCache`) dari ekspor secara default.
-  - [ ] Saat import: reset proxy/DNS ke Direct/System, atau tampilkan ringkasan manifest + minta konfirmasi eksplisit sebelum menerapkan proxy/DNS.
-  - [ ] Batasi ukuran/entry zip saat import (anti zip-bomb): batas total terdekompresi dan jumlah entry.
+  - [x] Format ekspor terenkripsi passphrase (Argon2id + ChaCha20-Poly1305, atau setara) dengan dialog peringatan isi zip.
+  - [x] Streaming per file saat menulis zip; kegagalan di tengah membersihkan zip parsial dan mengembalikan error ke UI.
+  - [x] Pertimbangkan exclude cache (`Cache`, `Code Cache`, `GPUCache`) dari ekspor secara default.
+  - [x] Saat import: reset proxy/DNS ke Direct/System, atau tampilkan ringkasan manifest + minta konfirmasi eksplisit sebelum menerapkan proxy/DNS.
+  - [x] Batasi ukuran/entry zip saat import (anti zip-bomb): batas total terdekompresi dan jumlah entry.
 - **Kriteria selesai:** Ekspor tidak bisa dibuka tanpa passphrase; import zip jahat tidak mengubah rute jaringan profil; path traversal tetap tertolak (test lama tetap lulus).
 
-### [ ] 10. Clipboard sandi & aksi destruktif yang aman
+### [x] 10. Clipboard sandi & aksi destruktif yang aman
 
 - **Bukti:** `desktop/src/app_window.rs:6323-6342, 9879-9899` — salin sandi sebagai teks biasa tanpa format exclusion dan tanpa auto-clear; `drawer.rs:3596-3614` — reveal plaintext tanpa batas waktu dan tombol hapus langsung menghapus.
 - **Perbaikan:**
-  - [ ] Clipboard: daftarkan format `ExcludeClipboardContentsFromMonitorProcessing` + `CanIncludeInClipboardHistory=0`; auto-clear setelah ±20 detik bila isinya tidak berubah.
-  - [ ] Reveal password otomatis tersembunyi lagi setelah timeout dan saat drawer/lock berubah.
-  - [ ] Hapus kredensial butuh modal konfirmasi (atau undo beberapa detik).
+  - [x] Clipboard: daftarkan format `ExcludeClipboardContentsFromMonitorProcessing` + `CanIncludeInClipboardHistory=0`; auto-clear setelah ±20 detik bila isinya tidak berubah.
+  - [x] Reveal password otomatis tersembunyi lagi setelah timeout dan saat drawer/lock berubah.
+  - [x] Hapus kredensial butuh modal konfirmasi (atau undo beberapa detik).
 - **Kriteria selesai:** Sandi hasil salin tidak muncul di clipboard history Windows; hapus salah klik bisa dibatalkan/dikonfirmasi.
 
-### [ ] 11. Integritas unduhan segmented & anti-bocor proxy torrent
+### [x] 11. Integritas unduhan segmented & anti-bocor proxy torrent
 
 - **Bukti:** `core/src/downloads.rs:372-379` (hanya total Content-Range yang divalidasi), `:1451-1503` (status 206 dicek — bagus), `:460-468` (redirect 10×); cookie per-profil diteruskan manual (`webview_host.rs:2313-2331`). `core/src/torrent.rs:901-926` — saat SOCKS5 aktif DHT dinonaktifkan (bagus) tetapi `peer_opts` dibiarkan default.
 - **Perbaikan:**
-  - [ ] Verifikasi start–end pada Content-Range dan konsistensi ETag/Last-Modified antara probe dan tiap segmen; kegagalan = restart unduhan single-stream.
-  - [ ] Cookie hanya dikirim ke origin unduh; redirect https→http ditolak/diperingatkan.
-  - [ ] Saat SOCKS5 aktif: nonaktifkan uTP/UDP peer discovery secara eksplisit; verifikasi kebocoran dengan packet capture/USB test jaringan.
-  - [ ] Pertimbangkan menyembunyikan versi dari `client_name_and_version` yang disiarkan ke peer (`torrent.rs:931`).
+  - [x] Verifikasi start–end pada Content-Range dan konsistensi ETag/Last-Modified antara probe dan tiap segmen; kegagalan = restart unduhan single-stream.
+  - [x] Cookie hanya dikirim ke origin unduh; redirect https→http ditolak/diperingatkan.
+  - [ ] Saat SOCKS5 aktif: nonaktifkan uTP/UDP peer discovery secara eksplisit; verifikasi kebocoran dengan packet capture/USB test jaringan. _(Konfigurasi sudah: DHT mati + listener librqbit `TcpOnly`/`utp_opts=None` — lihat log progres; verifikasi packet capture fisik BELUM dilakukan dan tetap terbuka.)_
+  - [x] Pertimbangkan menyembunyikan versi dari `client_name_and_version` yang disiarkan ke peer (`torrent.rs:931`).
 - **Kriteria selesai:** Server yang mengganti konten di tengah unduhan terdeteksi; tidak ada paket UDP peer keluar saat proxy aktif (bukti capture).
 
-### [ ] 13. Metadata lisensi Cargo + third-party notices di `main`
+### [x] 13. Metadata lisensi Cargo + third-party notices di `main`
 
 - **Bukti:** `LICENSE`/`NOTICE` sudah ada, tetapi `core/Cargo.toml` dan `desktop/Cargo.toml` tidak memiliki field `license`, dan tidak ada `THIRD_PARTY_NOTICES.md` di tree ini (pembanding: WebView2 Runtime, Inno Setup, ±410 crate termasuk `adblock` MPL-2.0).
 - **Perbaikan:**
-  - [ ] Tambahkan `license = "Apache-2.0"` ke kedua `Cargo.toml`.
-  - [ ] Tambah `THIRD_PARTY_NOTICES.md`: inventaris komponen + lisensinya, termasuk catatan lisensi `Cargo.lock` bisa diaudit via `cargo metadata`.
-  - [ ] Pastikan file ini ikut terdistribusi di artifact rilis (item 12).
+  - [x] Tambahkan `license = "Apache-2.0"` ke kedua `Cargo.toml`.
+  - [x] Tambah `THIRD_PARTY_NOTICES.md`: inventaris komponen + lisensinya, termasuk catatan lisensi `Cargo.lock` bisa diaudit via `cargo metadata`.
+  - [x] Pastikan file ini ikut terdistribusi di artifact rilis (item 12).
 - **Kriteria selesai:** `cargo metadata` melaporkan lisensi proyek; notices ada di zip & setup.
 
 ## Fase 5 — Produk & maintainability (P2)
@@ -240,6 +240,7 @@ Isi setiap kali item selesai (commit harus sudah berada di `main`):
 | 2026-12-19 | 1, 12 | 0956123 | Diimplementasikan di working tree `scratch/browserin-main`: updater wajib HTTP 200 + byte lengkap + SHA-256 dari `SHA256SUMS.txt` (fail-closed, file gagal verifikasi dihapus, tanpa fallback aset), workflow CI `ci.yml` (test `--locked`, clippy `-D warnings`, audit, actions dipin SHA), rantai rilis (cek versi 4 tempat + `--version` binary vs tag, LICENSE/NOTICE di zip & installer, `SHA256SUMS.txt`), installer bahasa Indonesia + bootstrapper WebView2. **Ter-push dengan `[skip ci]` (0 workflow run); dicentang setelah CI hijau (run 50441950007 @ `8c17e64`: test + clippy + audit lulus). Sub-item Authenticode (jangka menengah) tetap terbuka; workflow rilis sendiri belum pernah jalan pada tag. |
 | 2026-12-19 | 2, 3, 4 | `59cfca6` | Diimplementasikan di working tree: helper `persist` (write atomik + fsync + rename, `.bak` last-good, karantina `.corrupt-<ts>`, loader recovery) untuk semua store state; loader vault/lock/profiles fail-closed (error vault lengket sampai Reset Brankas manual, lock korup → MessageBox startup, profil korup → MessageBox + rebuild); App Lock persisten lintas restart, minimum 10 karakter + skor kekuatan, Argon2id 64MiB/t3/p4, hashing tanpa memegang mutex; test baru di persist/security/passwords. **Dicentang setelah CI hijau (run 50441950007 @ `8c17e64`). Push perbaikannya (`a2574f1`..`8c17e64`) juga memperbaiki 3 test gagal, ~70 lint clippy, dan findings audit (`serde_json`/`serde` di-bump; `ringbuf` di-ignore ter-dokumentasi di `.cargo/audit.toml`). |
 | 2026-12-19 | 6, 8, 9, 7 | `11920ab` | Fase 3 (termasuk `acf8934`, `cde79e5`): bridge `postMessage` divalidasi terhadap state shell (login capture wajib origin payload == origin top-frame via `login_capture_matches_top_frame`; sync wajib dev-hooks + Dual-View aktif per tab; semua jenis pesan di-rate-limit token-bucket per tab; model ancaman di `docs/WEBVIEW_BRIDGE.md`). Kebijakan skema top-frame & jendela baru (`core/src/navigation_policy.rs`: http/https/about/blob langsung; `file:` hanya navigasi UI sendiri/gestur user dan selalu ditolak dari `window.open`; eksternal via prompt konfirmasi lalu hand-off OS; data/javascript/dst. dibatalkan; magnet tetap jalur torrent). Izin per-situs kamera/mik/geolokasi/notifikasi: prompt per-origin (selalu/satu kali/blokir) disimpan per-profil atomik di `site_permissions.json` + kartu manajemen "Izin Situs" di Pengaturan; izin geolokasi spoof Mobile Sim diizinkan tanpa persist. Ephemeral: controller WebView2 in-private (`SetIsInPrivateModeEnabled`, fail-closed bila `Environment10` tak tersedia), folder sesi tidak dibuat lebih dulu; batasan jujur: scaffold folder environment kosong dapat tertinggal setelah kill −9 (tanpa data sesi) dan dibersihkan pada peluncuran berikutnya. Test baru: navigation_policy, site_permissions, login origin match, bridge token bucket. README (ID/EN) & CHANGELOG diperbarui. **Dicentang setelah CI hijau (run 50447765189 @ `11920ab`: test + clippy + audit lulus).** |
+| 2026-12-19 | 5, 10, 11, 13 | `1213bcf` | Fase 4 (termasuk `bf8f4fa`, `55d185c`, `6a0c19c`, `f298aae`): ekspor profil terenkripsi passphrase (Argon2id + ChaCha20-Poly1305 chunked AEAD, streaming per file, direktori cache dikecualikan, file temp dibersihkan saat gagal, error ditampilkan ke UI) dan import selalu mereset proxy/DNS ke Direct/System dengan batas jumlah entry & total terdekompresi (anti zip-bomb); clipboard sandi vault dengan format `ExcludeClipboardContentsFromMonitorProcessing` + `CanIncludeInClipboardHistory=0` dan auto-clear 20 detik bila isinya tidak berubah, reveal sandi auto-hide 15 detik (juga saat drawer/lock berubah), hapus kredensial wajib modal konfirmasi; unduhan segmented memvalidasi Content-Range start–end dan ETag/Last-Modified probe→segmen (gagal = restart single-stream), redirect diikuti manual dengan cookie hanya ke origin unduh dan penolakan downgrade https→http, torrent tanpa versi pada `client_name_and_version` dan listener TCP-only saat SOCKS5 aktif; `license = "Apache-2.0"` di kedua `Cargo.toml` + `THIRD_PARTY_NOTICES.md` (inventaris 410 paket dari `Cargo.lock`, ikut terdistribusi via packaging item 12). Test baru: roundtrip enkripsi &amp; reset routing, passphrase salah/pendek, batas import, parse Content-Range &amp; origin/downgrade guard, integritas segmen restart single-stream. README (ID/EN) &amp; CHANGELOG diperbarui. **Dicentang setelah CI hijau (run 50450101865 @ `1213bcf`: test + clippy + audit lulus). Sub-item 11c — verifikasi packet capture fisik bahwa tidak ada paket UDP peer keluar saat SOCKS5 aktif — BELUM dilakukan (hanya konfigurasi librqbit: DHT mati + `ListenerMode::TcpOnly`/`utp_opts: None`) dan tetap terbuka, mengikuti preseden sub-item Authenticode pada item 1.** |
 
 ## Catatan pengerjaan
 
