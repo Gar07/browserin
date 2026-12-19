@@ -477,8 +477,7 @@ fn ai_image_tooltip_key(index: usize) -> &'static str {
         std::sync::OnceLock::new();
     let map = KEYS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
-    *map
-        .entry(index)
+    map.entry(index)
         .or_insert_with(|| Box::leak(format!("ai_img_{index}").into_boxed_str()))
 }
 
