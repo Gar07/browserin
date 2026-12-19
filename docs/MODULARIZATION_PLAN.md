@@ -7,7 +7,10 @@ Status: **PERENCANAAN** (belum dieksekusi). Baseline diukur dari working tree
 
 1. **Setiap file kode sumber ≤ 500 baris fisik** (termasuk baris kosong,
    komentar, dan test). Target kerja: 350–480 baris per file agar ada ruang
-   tumbuh tanpa langsung melanggar batas. Yang dihitung: semua `*.rs` di
+   tumbuh tanpa langsung melanggar batas. **Batas ini lunak (instruksi user
+   2026-12-19): bila seam alami suatu file menghasilkan sedikit di atas
+   500 baris, jangan dipaksakan dipecah — file utuh yang kohesif lebih
+   penting daripada angka persis.** Yang dihitung: semua `*.rs` di
    `core/src` dan `desktop/src`. Di luar hitungan: `Cargo.lock`, aset biner
    (`assets/icon.png/.ico`), dan dokumen (`*.md`, `adblock_filters.txt` saat
    ini 270 baris — tetap dipantau).

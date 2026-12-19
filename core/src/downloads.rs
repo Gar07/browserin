@@ -409,3 +409,5 @@ mod tests_engine1;
 #[cfg(test)]
 mod tests_engine2;
 pub use reveal::reveal_in_explorer;
+pub use http::{infer_filename_from_url, infer_torrent_save_filename, is_https_downgrade, parse_content_disposition_filename, parse_content_range, parse_content_range_total, probe_http_download, same_origin_str};
+pub(crate) use http::{apply_common_headers, build_http_agent, call_following_redirects, percent_decode_utf8, RedirectGuardError};

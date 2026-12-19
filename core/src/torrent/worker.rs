@@ -1,6 +1,6 @@
 use super::*;
 
-enum WorkerCmd {
+pub(super) enum WorkerCmd {
     StartMagnet {
         task_id: String,
         uri: String,
@@ -38,7 +38,7 @@ enum WorkerCmd {
     Shutdown(Sender<()>),
 }
 
-struct WorkerHandle {
-    tx: Sender<WorkerCmd>,
-    join: Option<JoinHandle<()>>,
+pub(super) struct WorkerHandle {
+    pub(super) tx: Sender<WorkerCmd>,
+    pub(super) join: Option<JoinHandle<()>>,
 }
