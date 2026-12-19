@@ -6,7 +6,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2D, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1StrokeStyle,
@@ -284,7 +284,7 @@ fn tab_shape_path(f: &D2dFactorySet, r: LogicalRect, r_top: f32, r_bottom: f32) 
     unsafe {
         let path = f.d2d.CreatePathGeometry().ok()?;
         let sink = path.Open().ok()?;
-        let pt = |x: f32, y: f32| D2D_POINT_2D { x, y };
+        let pt = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
         let arc = |x: f32, y: f32, rad: f32| D2D1_ARC_SEGMENT {
             point: pt(x, y),
             size: D2D_SIZE_F { width: rad, height: rad },
@@ -292,20 +292,20 @@ fn tab_shape_path(f: &D2dFactorySet, r: LogicalRect, r_top: f32, r_bottom: f32) 
             sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
             arcSize: D2D1_ARC_SIZE_SMALL,
         };
-        let _ = sink.BeginFigure(&pt(r.x + tp, r.y), D2D1_FIGURE_BEGIN_FILLED);
-        let _ = sink.AddLine(&pt(r.x + r.w - tp, r.y));
+        sink.BeginFigure(pt(r.x + tp, r.y), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(pt(r.x + r.w - tp, r.y));
         let a1 = arc(r.x + r.w, r.y + tp, tp);
-        let _ = sink.AddArc(&a1);
-        let _ = sink.AddLine(&pt(r.x + r.w, r.y + r.h - rb));
+        sink.AddArc(&a1);
+        sink.AddLine(pt(r.x + r.w, r.y + r.h - rb));
         let a2 = arc(r.x + r.w - rb, r.y + r.h, rb);
-        let _ = sink.AddArc(&a2);
-        let _ = sink.AddLine(&pt(r.x + rb, r.y + r.h));
+        sink.AddArc(&a2);
+        sink.AddLine(pt(r.x + rb, r.y + r.h));
         let a3 = arc(r.x, r.y + r.h - rb, rb);
-        let _ = sink.AddArc(&a3);
-        let _ = sink.AddLine(&pt(r.x, r.y + tp));
+        sink.AddArc(&a3);
+        sink.AddLine(pt(r.x, r.y + tp));
         let a4 = arc(r.x + tp, r.y, tp);
-        let _ = sink.AddArc(&a4);
-        let _ = sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.AddArc(&a4);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         let _ = sink.Close();
         drop(sink);
         Some(path)
