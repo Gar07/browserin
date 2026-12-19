@@ -1,5 +1,6 @@
 use super::*;
 use super::config::MobileSimConfig;
+use super::config::{device_logical_dimensions, effective_viewport_dimensions};
 use super::geo::MobileGeoOverride;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

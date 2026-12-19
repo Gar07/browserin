@@ -408,5 +408,7 @@ mod stage;
 #[cfg(test)]
 mod tests;
 pub use geo::MobileGeoOverride;
+pub use geo::{haversine_distance_m, point_within_radius_m, randomize_medan_coords};
 pub use config::MobileSimConfig;
+pub use config::{device_logical_dimensions, effective_viewport_dimensions, parse_custom_coords_inputs, parse_custom_device_inputs};
 pub use stage::{StageRect, MobileStageLayout, ResolvedUaOverride, compute_stage_layout, build_device_metrics_cdp_json, build_user_agent_cdp_json, build_emulated_media_cdp_json, build_geolocation_cdp_json};

@@ -323,5 +323,6 @@ mod entries;
 mod context;
 #[cfg(test)]
 mod tests;
-pub use entries::{DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry};
-pub use context::{CoreContext, CoreContext, cleanup_stale_ephemeral_dirs, compute_dedup_memory_mb, load_preferences, save_preferences, extract_cli_url, extract_cli_launch_target, resolve_external_link_profile};
+pub use entries::{compute_idle_sleep_candidates, compute_next_zoom, DownloadEngineKind, DownloadEntry, DownloadStatus, TabCrashKind, TabEntry};
+pub use context::{CoreContext, cleanup_stale_ephemeral_dirs, compute_dedup_memory_mb, load_preferences, save_preferences, extract_cli_url, extract_cli_launch_target, resolve_external_link_profile};
+pub use prefs_impl::parse_sound_volume_input;

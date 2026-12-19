@@ -329,4 +329,4 @@ mod manager;
 mod creds;
 #[cfg(test)]
 mod tests;
-pub use creds::{build_login_capture_script, build_autofill_script};
+pub use creds::{build_login_capture_script, build_autofill_script, should_prompt_password_save};
