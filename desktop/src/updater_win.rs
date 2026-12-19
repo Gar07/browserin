@@ -128,7 +128,7 @@ pub fn launch_downloaded_update(path: &Path) {
         // Reveal or open folder for portable zip update cleanly
         path.parent().unwrap_or(path).to_path_buf()
     } else {
-        path.clone()
+        path.to_path_buf()
     };
     let wide = HSTRING::from(target.display().to_string());
     unsafe {

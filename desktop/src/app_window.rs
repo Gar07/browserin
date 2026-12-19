@@ -6895,7 +6895,7 @@ impl BrowserWindow {
                         })
                         .cloned()
                         .collect();
-                    for pid in flushed_pids.chain(orphan_pids) {
+                    for pid in flushed_pids.into_iter().chain(orphan_pids) {
                         self.write_profile_dns_to_disk(&pid);
                         self.pending_dns_profiles.remove(&pid);
                         self.pending_proxy_profiles.remove(&pid);

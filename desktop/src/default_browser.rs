@@ -156,8 +156,9 @@ fn read_reg_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
         return None;
     }
     let u16s: Vec<u16> = buf[..(bytes_len as usize).min(buf.len())]
-        .array_chunks::<2>()
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .chunks(2)
+        .filter_map(|c| <&[u8; 2]>::try_from(c).ok())
+        .map(|c| u16::from_le_bytes(*c))
         .take_while(|&wch| wch != 0)
         .collect();
     Some(String::from_utf16_lossy(&u16s))
