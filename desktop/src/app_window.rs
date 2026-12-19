@@ -64,7 +64,7 @@ use roletab_core::workspace::{
     create_workspace_preset, delete_workspace_preset, load_workspaces, specs_from_open_tabs,
 };
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1HwndRenderTarget};
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::{
@@ -10203,7 +10203,7 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
                 } else {
                     *ptr2 = 0;
                     let _ = GlobalUnlock(hmem2);
-                    if SetClipboardData(u32::from(no_hist_fmt), Some(hmem2)).is_err() {
+                    if SetClipboardData(u32::from(no_hist_fmt), Some(HANDLE(hmem2.0))).is_err() {
                         let _ = GlobalFree(Some(hmem2));
                     }
                 }
@@ -10235,7 +10235,7 @@ fn read_clipboard_text(hwnd: HWND) -> Option<String> {
         }
         let handle = GetClipboardData(13).ok();
         let text = handle.and_then(|h| {
-            let ptr = GlobalLock(h) as *const u16;
+            let ptr = GlobalLock(HGLOBAL(h.0)) as *const u16;
             if ptr.is_null() {
                 return None;
             }
@@ -10245,7 +10245,7 @@ fn read_clipboard_text(hwnd: HWND) -> Option<String> {
             }
             let slice = std::slice::from_raw_parts(ptr, len);
             let s = String::from_utf16_lossy(slice);
-            let _ = GlobalUnlock(h);
+            let _ = GlobalUnlock(HGLOBAL(h.0));
             Some(s)
         });
         let _ = CloseClipboard();
