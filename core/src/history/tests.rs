@@ -153,4 +153,3 @@ use super::*;
         assert_eq!(groups[2].0, HistoryDayGroup::Last7Days);
         assert_eq!(groups[3].0, HistoryDayGroup::Older);
     }
-}
