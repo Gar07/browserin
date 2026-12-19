@@ -1,7 +1,6 @@
 use super::*;
 
 impl PasswordVaultManager {
-impl PasswordVaultManager {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,

@@ -1,7 +1,6 @@
 use super::*;
 
 impl AdblockManager {
-impl AdblockManager {
     pub fn new(cache_path: Option<PathBuf>) -> Self {
         let engine = Arc::new(OnceLock::new());
         let bg_engine = Arc::clone(&engine);
