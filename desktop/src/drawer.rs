@@ -468,6 +468,20 @@ fn push_clipped_tooltip(
     }
 }
 
+/// Stable `&'static str` tooltip keys for AI image grid cells.
+/// `DrawerTooltip.key` is `&'static str`, so per-index keys are
+/// interned once (one small leak per distinct index, ever) and
+/// reused for every subsequent paint.
+fn ai_image_tooltip_key(index: usize) -> &'static str {
+    static KEYS: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, &'static str>>> =
+        std::sync::OnceLock::new();
+    let map = KEYS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    *map
+        .entry(index)
+        .or_insert_with(|| Box::leak(format!("ai_img_{index}").into_boxed_str()))
+}
+
 pub struct DrawerPaintOutput {
     pub hits: Vec<DrawerHit>,
     pub tooltips: Vec<DrawerTooltip>,
@@ -4626,7 +4640,7 @@ pub fn paint_drawer(
                                 );
                                 tooltips.push(DrawerTooltip {
                                     rect: cell,
-                                    key: format!("ai_img_{gi}"),
+                                    key: ai_image_tooltip_key(gi),
                                     text: format!("{}\nKlik untuk membuka gambar.", img.prompt),
                                 });
                             }
