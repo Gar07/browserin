@@ -152,4 +152,3 @@ pub(super) struct PendingAiContext {
     pub(super) mode: AiContextMode,
 }
 
-#[derive(Clone)]

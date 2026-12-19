@@ -342,7 +342,4 @@ impl BrowserWindow {
         }
     }
 
-    /// Asks the active page (via a shell-injected script) to post its
-    /// selection/text back so it can be sent to the AI generator.
-    /// Only ever triggered by an explicit drawer click.
 }
