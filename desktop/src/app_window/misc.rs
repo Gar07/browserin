@@ -232,7 +232,6 @@ impl BrowserWindow {
         }
     }
 }
-}
 
 pub(super) fn measure_font_line_height_px(hwnd: HWND, font: HFONT, fallback_px: i32) -> i32 {
     unsafe {
