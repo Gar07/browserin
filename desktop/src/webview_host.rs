@@ -274,6 +274,9 @@ pub enum AppEvent {
         public_id: String,
         /// `navigator.webdriver === true` in the AI controller.
         webdriver: bool,
+        /// Generator status-line text + plugin iframe count
+        /// (diagnostics for a generation stuck in `generating`).
+        note: String,
     },
     /// Finished image generation: data URLs from the image generator
     /// page (`window.imgGen.getImages()`), length-capped in the handler.
@@ -870,6 +873,7 @@ impl TabWebView {
                             href: cap(inner["href"].as_str().unwrap_or(""), 300),
                             public_id: cap(inner["publicId"].as_str().unwrap_or(""), 64),
                             webdriver: inner["webdriver"].as_bool().unwrap_or(false),
+                            note: cap(inner["note"].as_str().unwrap_or(""), 96),
                         },
                     );
                 }
@@ -3245,6 +3249,7 @@ fn wire_events(
                             href: cap(val["href"].as_str().unwrap_or(""), 300),
                             public_id: cap(val["publicId"].as_str().unwrap_or(""), 64),
                             webdriver: val["webdriver"].as_bool().unwrap_or(false),
+                            note: cap(val["note"].as_str().unwrap_or(""), 96),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_done") {

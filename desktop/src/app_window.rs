@@ -265,7 +265,7 @@ const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;windo
 
 /// Poller injected into the hidden image-generator controller: on a
 /// finished state it posts the generated data URLs to the shell.
-const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st,ready:!!window.imgGen,plugin:window.__imgGenReady===true,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
+const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(st==='generating'){var gi=grab();if(gi.length&&gi[0].dataUrl&&gi[0].dataUrl.indexOf('data:')===0&&window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:'done',images:gi.map(function(i){return i.dataUrl||i.src||'';})});return;}}if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st,ready:!!window.imgGen,plugin:window.__imgGenReady===true,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
 
 /// Shell-driven poll script for the hidden text controller. Returns
 /// a JSON string describing generator readiness + current status/
@@ -275,7 +275,7 @@ const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;wind
 const AI_TEXT_POLL_JS: &str = r#"(function(){try{if(!window.browserinText)return JSON.stringify({kind:'ai_text_poll',status:'',output:'',ready:false,plugin:false,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}return JSON.stringify({kind:'ai_text_poll',status:window.browserinText.getStatus()||'',output:window.browserinText.getOutput()||'',ready:true,plugin:plugin,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}catch(e){return JSON.stringify({kind:'ai_text_poll',status:'error',output:String(e&&e.message||e),ready:false,plugin:false,href:'',publicId:''});}})()"#;
 
 /// Shell-driven poll script for the hidden image controller.
-const AI_IMAGE_POLL_JS: &str = r#"(function(){try{var api=window.imgGen;if(!api)return JSON.stringify({kind:'ai_image_poll',status:'',ready:false,plugin:false,images:[],href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});var plugin=false;try{plugin=window.__imgGenReady===true;}catch(e){}var st='';try{var el=document.querySelector('[data-testid=status]');st=el?el.dataset.state:'';}catch(e){}if(!st){try{st=api.getState().state||'';}catch(e){}}var imgs=[];if(st==='done'||st==='stopped'){try{imgs=(api.getImages()||[]).map(function(i){return i.dataUrl||i.src||'';});}catch(e){}}return JSON.stringify({kind:'ai_image_poll',status:st||'',ready:true,plugin:plugin,images:imgs,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}catch(e){return JSON.stringify({kind:'ai_image_poll',status:'error',ready:false,plugin:false,images:[],href:'',publicId:''});}})()"#;
+const AI_IMAGE_POLL_JS: &str = r#"(function(){try{var api=window.imgGen;if(!api)return JSON.stringify({kind:'ai_image_poll',status:'',ready:false,plugin:false,images:[],href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});var plugin=false;try{plugin=window.__imgGenReady===true;}catch(e){}var st='';try{var el=document.querySelector('[data-testid=status]');st=el?el.dataset.state:'';}catch(e){}if(!st){try{st=api.getState().state||'';}catch(e){}}var imgs=[];if(st==='done'||st==='stopped'||st==='generating'){try{imgs=(api.getImages()||[]).map(function(i){return i.dataUrl||i.src||'';}).filter(function(s){return s.indexOf('data:')===0;});}catch(e){}}var note='';try{note=String(el?el.textContent:'').trim().slice(0,40);}catch(e){}try{note+=' |ifr:'+document.querySelectorAll('iframe.text-to-image-plugin-image-iframe').length;}catch(e){}return JSON.stringify({kind:'ai_image_poll',status:st||'',ready:true,plugin:plugin,images:imgs,note:note,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}catch(e){return JSON.stringify({kind:'ai_image_poll',status:'error',ready:false,plugin:false,images:[],href:'',publicId:''});}})()"#;
 
 /// Script that sends `prompt` through the text generator's public
 /// `browserinText.sendPrompt` API. Executed by the shell once the
@@ -2473,7 +2473,7 @@ impl BrowserWindow {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn handle_ai_image_state(&mut self, status: &str, ready: bool, plugin: bool, images: &[String], href: &str, public_id: &str, webdriver: bool) {
+    fn handle_ai_image_state(&mut self, status: &str, ready: bool, plugin: bool, images: &[String], href: &str, public_id: &str, webdriver: bool, note: &str) {
         match status {
             "done" => {
                 // `done` with no images yet: keep polling; the next
@@ -2489,9 +2489,26 @@ impl BrowserWindow {
             }
             "generating" | "loading" => {
                 self.ai_image_busy = true;
-                self.ai_image_status = format!("Membuat gambar… ({status})");
+                self.ai_image_status = if note.is_empty() {
+                    format!("Membuat gambar… ({status})")
+                } else {
+                    format!("Membuat gambar… ({status}, {note})")
+                };
+                // The generator appends the finished <img> before
+                // its own bookkeeping (img.decode()/state) runs;
+                // if that later step stalls in the hidden 1x1
+                // controller, harvest the image straight from
+                // the DOM poll instead of waiting for `done`.
+                if !images.is_empty() {
+                    self.handle_ai_image_done("done", images);
+                    return;
+                }
             }
             _ => {
+                if self.ai_image_busy && !images.is_empty() {
+                    self.handle_ai_image_done("done", images);
+                    return;
+                }
                 if self.ai_image_busy {
                     self.ai_image_status = if !ready {
                         let host = ai_host_label(href);
@@ -2505,8 +2522,10 @@ impl BrowserWindow {
                     } else if self.ai_image_sent {
                         if status.is_empty() {
                             "Membuat gambar...".to_string()
-                        } else {
+                        } else if note.is_empty() {
                             format!("Membuat gambar… ({status})")
+                        } else {
+                            format!("Membuat gambar… ({status}, {note})")
                         }
                     } else {
                         "Mengirim ke AI...".to_string()

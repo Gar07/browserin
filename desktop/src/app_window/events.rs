@@ -325,8 +325,8 @@ impl BrowserWindow {
                 AppEvent::AiTextState { status, output, ready, plugin, href, public_id, webdriver } => {
                     self.handle_ai_text_state(&status, &output, ready, plugin, &href, &public_id, webdriver);
                 }
-                AppEvent::AiImageState { status, ready, plugin, images, href, public_id, webdriver } => {
-                    self.handle_ai_image_state(&status, ready, plugin, &images, &href, &public_id, webdriver);
+                AppEvent::AiImageState { status, ready, plugin, images, href, public_id, webdriver, note } => {
+                    self.handle_ai_image_state(&status, ready, plugin, &images, &href, &public_id, webdriver, &note);
                 }
                 AppEvent::AiImageDone { status, images } => {
                     self.handle_ai_image_done(&status, &images);
