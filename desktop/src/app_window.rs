@@ -2369,13 +2369,16 @@ impl BrowserWindow {
         }
         // Send-on-ready: the shell poll observed the generator's AI
         // plugin callable, so deliver the queued prompt now (once).
-        if self.ai_chat_busy && plugin && !self.ai_text_sent {
-            if let Some(prompt) = self.ai_pending_text_prompt.take() {
-                if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                    ctrl.execute_script(&ai_text_send_now_js(&prompt));
-                }
-                self.ai_text_sent = true;
+        if self.ai_chat_busy
+            && plugin
+            && !self.ai_text_sent
+            && self.ai_pending_text_prompt.is_some()
+        {
+            let prompt = self.ai_pending_text_prompt.take().unwrap_or_default();
+            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                ctrl.execute_script(&ai_text_send_now_js(&prompt));
             }
+            self.ai_text_sent = true;
         }
         if !output.is_empty() {
             if let Some(last) = self.ai_chat.iter_mut().rev().find(|e| !e.user) {

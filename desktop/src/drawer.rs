@@ -4576,7 +4576,6 @@ pub fn paint_drawer(
                 draw_btn(rt, f, pal, fb_r, "Buka generator sebagai tab", false, false, body_hover);
                 push_clipped_hit(&mut hits, fb_r, DrawerAction::AiOpenGeneratorTab, scroll_top, clip_bottom);
             }
-            y += 40.0;
             unscroll_h += 40.0;
         }
     }
