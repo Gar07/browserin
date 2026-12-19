@@ -11,12 +11,12 @@ impl BrowserWindow {
                     // navigation now that the controller exists.
                     if tab_id == AI_TEXT_CTRL_ID && self.ai_chat_busy {
                         if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                            ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                            ctrl.enable_focus_emulation(); ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                             ctrl.navigate(AI_TEXT_HIDDEN_URL);
                         }
                     } else if tab_id == AI_IMAGE_CTRL_ID && self.ai_image_busy {
                         if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                            ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                            ctrl.enable_focus_emulation(); ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                             ctrl.navigate(AI_IMAGE_HIDDEN_URL);
                         }
                     }

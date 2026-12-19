@@ -797,6 +797,22 @@ impl TabWebView {
         }
     }
 
+    /// Enables Chromium focus emulation on this controller: the
+    /// page behaves as focused/visible for timer-throttling,
+    /// requestAnimationFrame and IntersectionObserver purposes
+    /// even though the controller is a hidden 1x1 surface. The
+    /// hidden AI controllers need this — the text-to-image
+    /// plugin polls its generation job with page timers, which
+    /// Chromium otherwise throttles to near-stillness in an
+    /// occluded 1x1 WebView2, leaving image generation stuck
+    /// at "generating" forever.
+    pub fn enable_focus_emulation(&self) {
+        self.call_cdp(
+            "Emulation.setFocusEmulationEnabled",
+            r#"{"enabled":true}"#,
+        );
+    }
+
     /// Runs `src` and posts the parsed JSON result back as an
     /// `AiTextState`/`AiImageState` event (selected by the result's
     /// `kind` field). Used by the shell-side AI poller: driving the

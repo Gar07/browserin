@@ -2202,7 +2202,7 @@ impl BrowserWindow {
         self.ai_pending_text_prompt = Some(prompt.to_string());
         if live {
             if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                ctrl.enable_focus_emulation(); ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                 ctrl.navigate(AI_TEXT_HIDDEN_URL);
             } else {
                 eprintln!("AI chat: controller vanished before navigate");
@@ -2236,7 +2236,7 @@ impl BrowserWindow {
         self.ai_image_redirected = false;
         if self.ensure_ai_controller(true) {
             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                ctrl.enable_focus_emulation(); ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                 ctrl.navigate(AI_IMAGE_HIDDEN_URL);
             } else {
                 eprintln!("AI image: controller vanished before navigate");
@@ -2439,7 +2439,7 @@ impl BrowserWindow {
             if !href.contains(&want_host) {
                 self.ai_text_redirected = true;
                 if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                    ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                    ctrl.enable_focus_emulation(); ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                     ctrl.navigate(&format!(
                         "https://{want_host}/browserin-text-generator?allow_direct_iframe_view=1"
                     ));
@@ -2489,7 +2489,7 @@ impl BrowserWindow {
             }
             "generating" | "loading" => {
                 self.ai_image_busy = true;
-                self.ai_image_status = "Membuat gambar...".to_string();
+                self.ai_image_status = format!("Membuat gambar… ({status})");
             }
             _ => {
                 if self.ai_image_busy {
@@ -2503,7 +2503,11 @@ impl BrowserWindow {
                     } else if !plugin {
                         "Menunggu plugin AI generator...".to_string()
                     } else if self.ai_image_sent {
-                        "Membuat gambar...".to_string()
+                        if status.is_empty() {
+                            "Membuat gambar...".to_string()
+                        } else {
+                            format!("Membuat gambar… ({status})")
+                        }
                     } else {
                         "Mengirim ke AI...".to_string()
                     };
@@ -2526,7 +2530,7 @@ impl BrowserWindow {
             if !href.contains(&want_host) {
                 self.ai_image_redirected = true;
                 if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                    ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                    ctrl.enable_focus_emulation(); ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                     ctrl.navigate(&format!(
                         "https://{want_host}/browserin-img-generator?allow_direct_iframe_view=1"
                     ));
