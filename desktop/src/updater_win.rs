@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use roletab_core::updater::{
@@ -119,7 +119,7 @@ fn verify_downloaded_update(
     }
 }
 
-pub fn launch_downloaded_update(path: &PathBuf) {
+pub fn launch_downloaded_update(path: &Path) {
     let target = if path
         .extension()
         .and_then(|s| s.to_str())
@@ -136,6 +136,7 @@ pub fn launch_downloaded_update(path: &PathBuf) {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn fetch_https_bytes(url_str: &str, on_chunk: Option<&dyn Fn(&[u8], Option<u64>)>) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     stream_https_internal(url_str, |chunk, total| {

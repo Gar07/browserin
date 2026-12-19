@@ -130,7 +130,7 @@ fn ensure_webpopup_class() {
             GetModuleHandleW(None).unwrap_or_default().into();
         let icon_big = LoadImageW(
             Some(hinst),
-            PCWSTR(1 as *const u16),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
             IMAGE_ICON,
             GetSystemMetrics(SM_CXICON),
             GetSystemMetrics(SM_CYICON),
@@ -141,7 +141,7 @@ fn ensure_webpopup_class() {
         .unwrap_or_default();
         let icon_sm = LoadImageW(
             Some(hinst),
-            PCWSTR(1 as *const u16),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
             IMAGE_ICON,
             GetSystemMetrics(SM_CXSMICON),
             GetSystemMetrics(SM_CYSMICON),
@@ -434,8 +434,10 @@ pub fn read_process_memory_mb(pid: u32) -> Option<u64> {
     }
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut pmc = PROCESS_MEMORY_COUNTERS::default();
-        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut pmc = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
         let ok = GetProcessMemoryInfo(handle, &mut pmc, pmc.cb).is_ok();
         let _ = windows::Win32::Foundation::CloseHandle(handle);
         if ok {
@@ -913,6 +915,7 @@ impl TabWebView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn request_manual_download_with_session(
         &self,
         parent_hwnd: HWND,
@@ -992,6 +995,7 @@ impl TabWebView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn request_manual_torrent_with_session(
         &self,
         parent_hwnd: HWND,
@@ -1128,7 +1132,7 @@ pub fn spawn_fetch_torrent_with_cookies(
             let dir_c = target_dir.clone();
             let ua_c = ua_opt.clone();
             let px_c = proxy_url.clone();
-            let lb = launch_bg.clone();
+            let lb = launch_bg;
             let handler = GetCookiesCompletedHandler::create(Box::new(move |_, list_opt| {
                 let cookie_hdr = cookie_header_from_list(list_opt);
                 lb(
@@ -1689,6 +1693,7 @@ pub fn attach_webview_download_op(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wire_events(
     parent_hwnd: HWND,
     controller: &ICoreWebView2Controller,
@@ -2320,7 +2325,7 @@ fn wire_events(
                         let url_c = dl_url.clone();
                         let ua_c = ua_opt.clone();
                         let px_c = proxy_dl.clone();
-                        let sp = spawn_probe.clone();
+                        let sp = spawn_probe;
                         let handler = GetCookiesCompletedHandler::create(Box::new(move |_, list_opt| {
                             let cookie_hdr = cookie_header_from_list(list_opt);
                             sp(cookie_hdr, tx_c.clone(), id_c.clone(), url_c.clone(), ua_c.clone(), px_c.clone());
@@ -2725,19 +2730,19 @@ fn wire_events(
                             },
                         );
                     }
-                } else if val["kind"].as_str() == Some("roletab_click_sync") {
-                    if !val["payload"].is_null() {
-                        let (base_id, pane) = split_ctrl_key(&tid_msg);
-                        post_event(
-                            parent_hwnd,
-                            &tx_msg,
-                            AppEvent::ClickSynced {
-                                tab_id: base_id.to_string(),
-                                pane,
-                                payload_json: val["payload"].to_string(),
-                            },
-                        );
-                    }
+                } else if val["kind"].as_str() == Some("roletab_click_sync")
+                    && !val["payload"].is_null()
+                {
+                    let (base_id, pane) = split_ctrl_key(&tid_msg);
+                    post_event(
+                        parent_hwnd,
+                        &tx_msg,
+                        AppEvent::ClickSynced {
+                            tab_id: base_id.to_string(),
+                            pane,
+                            payload_json: val["payload"].to_string(),
+                        },
+                    );
                 }
             }
             Ok(())

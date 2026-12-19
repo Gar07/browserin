@@ -156,7 +156,7 @@ fn read_reg_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
         return None;
     }
     let u16s: Vec<u16> = buf[..(bytes_len as usize).min(buf.len())]
-        .chunks_exact(2)
+        .array_chunks::<2>()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|&wch| wch != 0)
         .collect();

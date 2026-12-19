@@ -636,6 +636,7 @@ pub fn show_disable_browser_lock_modal(
     .map(|r| r.name)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_profile_form_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
@@ -1988,6 +1989,7 @@ struct ChipOption {
     shows_edit: bool,
 }
 
+#[allow(clippy::type_complexity)]
 struct ChipModalSpec {
     title: String,
     profile_name: String,
@@ -2029,7 +2031,7 @@ static REG_CHIP_MODAL: OnceLock<()> = OnceLock::new();
 
 impl ChipModalState {
     fn input_top(&self) -> f32 {
-        let rows = ((self.spec.options.len() + 2) / 3).max(1) as f32;
+        let rows = self.spec.options.len().div_ceil(3).max(1) as f32;
         62.0 + rows * 36.0 + 24.0
     }
 
@@ -2250,7 +2252,7 @@ fn run_chip_modal(
         RegisterClassExW(&wc);
     });
 
-    let rows = ((spec.options.len() + 2) / 3).max(1) as f32;
+    let rows = spec.options.len().div_ceil(3).max(1) as f32;
     let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
     let w_dip = 420.0_f32;
     let h_dip = 62.0 + rows * 36.0 + 166.0;
@@ -2902,6 +2904,7 @@ impl BookmarkModalState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_bookmark_modal(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
@@ -3232,7 +3235,7 @@ unsafe extern "system" fn bookmark_modal_wnd_proc(
         }
         WM_NCDESTROY => {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            let _ = Rc::from_raw(ptr as *const BookmarkModalState);
+            let _ = Rc::from_raw(ptr);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -3253,7 +3256,7 @@ mod tests {
             "Baris 1\nBaris 2\nBaris 3\nBaris 4\nBaris 5\nBaris 6\nBaris 7\nBaris 8",
         );
         assert_eq!(w, 450.0);
-        assert!(h >= 180.0 && h <= 420.0);
+        assert!((180.0..=420.0).contains(&h));
     }
 
     #[test]

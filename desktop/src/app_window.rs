@@ -1230,7 +1230,7 @@ pub fn create_browser_window(
     REG_MAIN.get_or_init(|| unsafe {
         let icon_big = LoadImageW(
             Some(hinst),
-            PCWSTR(1 as *const u16),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
             IMAGE_ICON,
             GetSystemMetrics(SM_CXICON),
             GetSystemMetrics(SM_CYICON),
@@ -1241,7 +1241,7 @@ pub fn create_browser_window(
         .unwrap_or_default();
         let icon_sm = LoadImageW(
             Some(hinst),
-            PCWSTR(1 as *const u16),
+            PCWSTR(std::ptr::without_provenance::<u16>(1)),
             IMAGE_ICON,
             GetSystemMetrics(SM_CXSMICON),
             GetSystemMetrics(SM_CYSMICON),
@@ -2697,7 +2697,7 @@ impl BrowserWindow {
                 if let Some((pk, eph, u)) = self.pending_startup_tab.take() {
                     self.open_tab(pk, eph, u.as_deref());
                 }
-                let queued_ext: Vec<String> = self.pending_external_urls.drain(..).collect();
+                let queued_ext: Vec<String> = std::mem::take(&mut self.pending_external_urls);
                 for u in queued_ext {
                     self.open_external_launch_target(&u);
                 }
@@ -6895,7 +6895,7 @@ impl BrowserWindow {
                         })
                         .cloned()
                         .collect();
-                    for pid in flushed_pids.into_iter().chain(orphan_pids.into_iter()) {
+                    for pid in flushed_pids.chain(orphan_pids) {
                         self.write_profile_dns_to_disk(&pid);
                         self.pending_dns_profiles.remove(&pid);
                         self.pending_proxy_profiles.remove(&pid);
@@ -8103,7 +8103,7 @@ unsafe extern "system" fn edit_subclass_proc(
                 }
                 return LRESULT(0);
             }
-            (1 | 2 | 3, WM_CHAR) if matches!(wparam.0, 0x09 | 0x0D | 0x1B) => {
+            (1..=3, WM_CHAR) if matches!(wparam.0, 0x09 | 0x0D | 0x1B) => {
                 return LRESULT(0);
             }
             _ => {}

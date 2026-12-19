@@ -286,6 +286,7 @@ impl FloatingPopup {
         self.place_and_show(screen_x, screen_y, width_dip, h_dip);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show_adblock_quick(
         &self,
         screen_x: i32,

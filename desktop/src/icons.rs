@@ -504,6 +504,7 @@ fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
     ops
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_svg_path(
     f: &D2dFactorySet,
     rt: &ID2D1HwndRenderTarget,

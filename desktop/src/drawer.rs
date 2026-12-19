@@ -359,7 +359,7 @@ fn filter_unified_downloads<'a>(
             rows.push(UnifiedDownloadRow::Torrent(t));
         }
     }
-    rows.sort_by(|a, b| b.sort_ts().cmp(&a.sort_ts()));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.sort_ts()));
     rows
 }
 
@@ -611,6 +611,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_anchor_link(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
@@ -938,6 +939,7 @@ fn compact_folder_label(full_path: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_btn(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
@@ -986,7 +988,7 @@ fn draw_disabled_btn(
     draw_text(rt, &f.ui_11, label, r, fg, TextAlign::Center);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw_subtab_strip<T: Copy + PartialEq, const N: usize>(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
@@ -1071,6 +1073,7 @@ pub fn has_pinned_subbar(tab: DrawerTab) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint_drawer(
     rt: &ID2D1HwndRenderTarget,
     f: &D2dFactorySet,
@@ -2350,9 +2353,7 @@ pub fn paint_drawer(
                                             String::new()
                                         };
                                         if tor.total_bytes > 0 {
-                                            let pct = ((tor.downloaded_bytes.min(tor.total_bytes) * 100)
-                                                / tor.total_bytes)
-                                                .min(100);
+                                            let pct = (tor.downloaded_bytes.min(tor.total_bytes) * 100).checked_div(tor.total_bytes).unwrap_or(0).min(100);
                                             format!(
                                                 "{} | {} / {} ({}%){}{}",
                                                 tor.profile_name,
@@ -2388,9 +2389,7 @@ pub fn paint_drawer(
                                     }
                                     TorrentState::Paused => {
                                         if tor.total_bytes > 0 {
-                                            let pct = ((tor.downloaded_bytes.min(tor.total_bytes) * 100)
-                                                / tor.total_bytes)
-                                                .min(100);
+                                            let pct = (tor.downloaded_bytes.min(tor.total_bytes) * 100).checked_div(tor.total_bytes).unwrap_or(0).min(100);
                                             format!(
                                                 "{} | {} / {} ({}%) | Dijeda",
                                                 tor.profile_name,
@@ -2912,7 +2911,7 @@ pub fn paint_drawer(
                     let fmt_limit = |kbps: u32| -> String {
                         if kbps == 0 {
                             "Bebas".to_string()
-                        } else if kbps >= 1024 && kbps % 1024 == 0 {
+                        } else if kbps >= 1024 && kbps.is_multiple_of(1024) {
                             format!("{} MB/s", kbps / 1024)
                         } else {
                             format!("{kbps} KB/s")
