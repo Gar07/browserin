@@ -182,17 +182,27 @@ const DRAWER_WIDTH_DIP: f32 = 390.0;
 pub const AI_TEXT_GENERATOR_URL: &str = "https://null.perchance.org/browserin-text-generator";
 pub const AI_IMAGE_GENERATOR_URL: &str = "https://null.perchance.org/browserin-img-generator";
 
-/// Hidden-controller URLs: the Perchance shell redirects top-level
-/// (non-iframe) generator views to the perchance.org parent page —
-/// where our shell poll (top frame only) cannot see the generator
-/// API in the iframe. Its headless escape hatch: with
-/// `navigator.webdriver === true` and `allow_direct_iframe_view`
-/// in the URL, the shell stays on the subdomain document instead
-/// of redirecting, so the generator runs as the top frame.
+/// Canonical generator hosts (`<publicId>.perchance.org`): the
+/// Perchance shell only fully enables a generator as the top
+/// frame on its canonical subdomain host. Its headless escape
+/// hatch — `navigator.webdriver === true` (spoofed by
+/// `AI_WEBDRIVER_SPOOF_JS`) plus `allow_direct_iframe_view` in
+/// the URL — keeps the shell document instead of redirecting
+/// to the perchance.org parent page, where the generator API
+/// lives in an iframe our shell poll cannot reach. Navigating
+/// the hidden controllers straight to the canonical hosts
+/// avoids the null.perchance.org redirector stub, whose poll
+/// state can stall before the generator ever becomes ready.
+/// The ids are the two AI generators' published public ids;
+/// if a generator is ever forked/republished (new id), the
+/// poll-reported `generatorPublicId` retry in the state
+/// handlers retargets navigation automatically.
+const AI_TEXT_PUBLIC_ID: &str = "b458126d0063e59d40236d84016ba3aa";
+const AI_IMAGE_PUBLIC_ID: &str = "f88012f55d02b4b173306034d96e3566";
 const AI_TEXT_HIDDEN_URL: &str =
-    "https://null.perchance.org/browserin-text-generator?allow_direct_iframe_view=1";
+    "https://b458126d0063e59d40236d84016ba3aa.perchance.org/browserin-text-generator?allow_direct_iframe_view=1";
 const AI_IMAGE_HIDDEN_URL: &str =
-    "https://null.perchance.org/browserin-img-generator?allow_direct_iframe_view=1";
+    "https://f88012f55d02b4b173306034d96e3566.perchance.org/browserin-img-generator?allow_direct_iframe_view=1";
 
 /// Document-created script for the hidden AI controllers: reports
 /// `navigator.webdriver === true` so the Perchance shell honors
@@ -251,21 +261,21 @@ fn build_ai_text_url(prompt: &str) -> String {
 
 /// Poller injected into the hidden text-generator controller: reports
 /// `browserinText` status/output changes back to the shell bridge.
-const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var bt=window.browserinText;var st=bt?bt.getStatus():'',out=bt?bt.getOutput():'';var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}var key=st+'|'+out+'|'+plugin;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out,ready:!!bt,plugin:plugin,href:location.href,publicId:window.generatorPublicId||''});}}}catch(e){}},400);})();"#;
+const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var bt=window.browserinText;var st=bt?bt.getStatus():'',out=bt?bt.getOutput():'';var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}var key=st+'|'+out+'|'+plugin;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out,ready:!!bt,plugin:plugin,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}}}catch(e){}},400);})();"#;
 
 /// Poller injected into the hidden image-generator controller: on a
 /// finished state it posts the generated data URLs to the shell.
-const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st,ready:!!window.imgGen,plugin:window.__imgGenReady===true,href:location.href,publicId:window.generatorPublicId||''});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
+const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st,ready:!!window.imgGen,plugin:window.__imgGenReady===true,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
 
 /// Shell-driven poll script for the hidden text controller. Returns
 /// a JSON string describing generator readiness + current status/
 /// output. Executed periodically by the shell (Win32 timer) via
 /// `execute_script_with_result`, so it does not depend on in-page
 /// timers, which Chromium throttles in hidden/occluded pages.
-const AI_TEXT_POLL_JS: &str = r#"(function(){try{if(!window.browserinText)return JSON.stringify({kind:'ai_text_poll',status:'',output:'',ready:false,plugin:false,href:location.href,publicId:window.generatorPublicId||''});var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}return JSON.stringify({kind:'ai_text_poll',status:window.browserinText.getStatus()||'',output:window.browserinText.getOutput()||'',ready:true,plugin:plugin,href:location.href,publicId:window.generatorPublicId||''});}catch(e){return JSON.stringify({kind:'ai_text_poll',status:'error',output:String(e&&e.message||e),ready:false,plugin:false,href:'',publicId:''});}})()"#;
+const AI_TEXT_POLL_JS: &str = r#"(function(){try{if(!window.browserinText)return JSON.stringify({kind:'ai_text_poll',status:'',output:'',ready:false,plugin:false,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}return JSON.stringify({kind:'ai_text_poll',status:window.browserinText.getStatus()||'',output:window.browserinText.getOutput()||'',ready:true,plugin:plugin,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}catch(e){return JSON.stringify({kind:'ai_text_poll',status:'error',output:String(e&&e.message||e),ready:false,plugin:false,href:'',publicId:''});}})()"#;
 
 /// Shell-driven poll script for the hidden image controller.
-const AI_IMAGE_POLL_JS: &str = r#"(function(){try{var api=window.imgGen;if(!api)return JSON.stringify({kind:'ai_image_poll',status:'',ready:false,plugin:false,images:[],href:location.href,publicId:window.generatorPublicId||''});var plugin=false;try{plugin=window.__imgGenReady===true;}catch(e){}var st='';try{var el=document.querySelector('[data-testid=status]');st=el?el.dataset.state:'';}catch(e){}if(!st){try{st=api.getState().state||'';}catch(e){}}var imgs=[];if(st==='done'||st==='stopped'){try{imgs=(api.getImages()||[]).map(function(i){return i.dataUrl||i.src||'';});}catch(e){}}return JSON.stringify({kind:'ai_image_poll',status:st||'',ready:true,plugin:plugin,images:imgs,href:location.href,publicId:window.generatorPublicId||''});}catch(e){return JSON.stringify({kind:'ai_image_poll',status:'error',ready:false,plugin:false,images:[],href:'',publicId:''});}})()"#;
+const AI_IMAGE_POLL_JS: &str = r#"(function(){try{var api=window.imgGen;if(!api)return JSON.stringify({kind:'ai_image_poll',status:'',ready:false,plugin:false,images:[],href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});var plugin=false;try{plugin=window.__imgGenReady===true;}catch(e){}var st='';try{var el=document.querySelector('[data-testid=status]');st=el?el.dataset.state:'';}catch(e){}if(!st){try{st=api.getState().state||'';}catch(e){}}var imgs=[];if(st==='done'||st==='stopped'){try{imgs=(api.getImages()||[]).map(function(i){return i.dataUrl||i.src||'';});}catch(e){}}return JSON.stringify({kind:'ai_image_poll',status:st||'',ready:true,plugin:plugin,images:imgs,href:location.href,publicId:window.generatorPublicId||'',webdriver:navigator.webdriver===true});}catch(e){return JSON.stringify({kind:'ai_image_poll',status:'error',ready:false,plugin:false,images:[],href:'',publicId:''});}})()"#;
 
 /// Script that sends `prompt` through the text generator's public
 /// `browserinText.sendPrompt` API. Executed by the shell once the
@@ -2192,6 +2202,7 @@ impl BrowserWindow {
         self.ai_pending_text_prompt = Some(prompt.to_string());
         if live {
             if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                 ctrl.navigate(AI_TEXT_HIDDEN_URL);
             } else {
                 eprintln!("AI chat: controller vanished before navigate");
@@ -2225,6 +2236,7 @@ impl BrowserWindow {
         self.ai_image_redirected = false;
         if self.ensure_ai_controller(true) {
             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
                 ctrl.navigate(AI_IMAGE_HIDDEN_URL);
             } else {
                 eprintln!("AI image: controller vanished before navigate");
@@ -2363,7 +2375,7 @@ impl BrowserWindow {
         self.sync_drawer(false);
     }
 
-    fn handle_ai_text_state(&mut self, status: &str, output: &str, ready: bool, plugin: bool, href: &str, public_id: &str) {
+    fn handle_ai_text_state(&mut self, status: &str, output: &str, ready: bool, plugin: bool, href: &str, public_id: &str, webdriver: bool) {
         let terminal = matches!(status, "done" | "error" | "stopped");
         if terminal {
             self.disarm_ai_watchdog();
@@ -2392,7 +2404,7 @@ impl BrowserWindow {
                         if host.is_empty() || host == "about:blank" {
                             "Memuat generator AI...".to_string()
                         } else {
-                            format!("Memuat generator AI… ({host})")
+                            format!("Memuat generator AI… ({host}, wd={})", if webdriver { "on" } else { "off" })
                         }
                     } else if !plugin {
                         "Menunggu plugin AI generator...".to_string()
@@ -2404,22 +2416,33 @@ impl BrowserWindow {
                 }
             }
         }
-        // One retry on the generator's canonical host: the shell
-        // script only fully enables generators on
-        // `<publicId>.perchance.org`, so when the poll (running on
-        // the null redirector host) reports that id, navigate there
-        // once with the same direct-view parameters.
+        // One retry: if the poll shows we are not on the canonical
+        // generator host top frame (the shell redirected us to the
+        // perchance.org parent page, or we are sitting on the null
+        // redirector stub), re-register the webdriver spoof and
+        // navigate to the canonical host once — with the
+        // poll-reported publicId when available, else the
+        // published id constant.
         if self.ai_chat_busy
             && !ready
             && !self.ai_text_redirected
-            && !public_id.is_empty()
-            && href.contains("null.perchance.org")
+            && !href.is_empty()
+            && !href.contains("about:blank")
         {
-            self.ai_text_redirected = true;
-            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                ctrl.navigate(&format!(
-                    "https://{public_id}.perchance.org/browserin-text-generator?allow_direct_iframe_view=1"
-                ));
+            let pid = if public_id.is_empty() {
+                AI_TEXT_PUBLIC_ID
+            } else {
+                public_id
+            };
+            let want_host = format!("{pid}.perchance.org");
+            if !href.contains(&want_host) {
+                self.ai_text_redirected = true;
+                if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                    ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                    ctrl.navigate(&format!(
+                        "https://{want_host}/browserin-text-generator?allow_direct_iframe_view=1"
+                    ));
+                }
             }
         }
         // Send-on-ready: the shell poll observed the generator's AI
@@ -2448,7 +2471,7 @@ impl BrowserWindow {
         }
     }
 
-    fn handle_ai_image_state(&mut self, status: &str, ready: bool, plugin: bool, images: &[String], href: &str, public_id: &str) {
+    fn handle_ai_image_state(&mut self, status: &str, ready: bool, plugin: bool, images: &[String], href: &str, public_id: &str, webdriver: bool) {
         match status {
             "done" => {
                 // `done` with no images yet: keep polling; the next
@@ -2473,7 +2496,7 @@ impl BrowserWindow {
                         if host.is_empty() || host == "about:blank" {
                             "Memuat generator AI...".to_string()
                         } else {
-                            format!("Memuat generator AI… ({host})")
+                            format!("Memuat generator AI… ({host}, wd={})", if webdriver { "on" } else { "off" })
                         }
                     } else if !plugin {
                         "Menunggu plugin AI generator...".to_string()
@@ -2485,19 +2508,27 @@ impl BrowserWindow {
                 }
             }
         }
-        // One retry on the canonical `<publicId>` host (see the
-        // text handler for why).
+        // One retry to the canonical host (see the text handler).
         if self.ai_image_busy
             && !ready
             && !self.ai_image_redirected
-            && !public_id.is_empty()
-            && href.contains("null.perchance.org")
+            && !href.is_empty()
+            && !href.contains("about:blank")
         {
-            self.ai_image_redirected = true;
-            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                ctrl.navigate(&format!(
-                    "https://{public_id}.perchance.org/browserin-img-generator?allow_direct_iframe_view=1"
-                ));
+            let pid = if public_id.is_empty() {
+                AI_IMAGE_PUBLIC_ID
+            } else {
+                public_id
+            };
+            let want_host = format!("{pid}.perchance.org");
+            if !href.contains(&want_host) {
+                self.ai_image_redirected = true;
+                if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                    ctrl.install_document_script(AI_WEBDRIVER_SPOOF_JS);
+                    ctrl.navigate(&format!(
+                        "https://{want_host}/browserin-img-generator?allow_direct_iframe_view=1"
+                    ));
+                }
             }
         }
         // Generate-on-ready (once per request).

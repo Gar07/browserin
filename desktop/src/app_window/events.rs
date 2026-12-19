@@ -322,11 +322,11 @@ impl BrowserWindow {
                 } => {
                     self.handle_ai_page_text(&tab_id, &title, &url, &text, has_selection);
                 }
-                AppEvent::AiTextState { status, output, ready, plugin, href, public_id } => {
-                    self.handle_ai_text_state(&status, &output, ready, plugin, &href, &public_id);
+                AppEvent::AiTextState { status, output, ready, plugin, href, public_id, webdriver } => {
+                    self.handle_ai_text_state(&status, &output, ready, plugin, &href, &public_id, webdriver);
                 }
-                AppEvent::AiImageState { status, ready, plugin, images, href, public_id } => {
-                    self.handle_ai_image_state(&status, ready, plugin, &images, &href, &public_id);
+                AppEvent::AiImageState { status, ready, plugin, images, href, public_id, webdriver } => {
+                    self.handle_ai_image_state(&status, ready, plugin, &images, &href, &public_id, webdriver);
                 }
                 AppEvent::AiImageDone { status, images } => {
                     self.handle_ai_image_done(&status, &images);

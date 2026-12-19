@@ -254,6 +254,9 @@ pub enum AppEvent {
         href: String,
         /// `window.generatorPublicId` in the AI controller.
         public_id: String,
+        /// `navigator.webdriver === true` in the AI controller (the
+        /// Perchance shell's direct-view escape hatch diagnostic).
+        webdriver: bool,
     },
     /// Image generation state reported by the hidden AI image
     /// controller's poller script (generator `#statusEl` data-state).
@@ -269,6 +272,8 @@ pub enum AppEvent {
         href: String,
         /// `window.generatorPublicId` in the AI controller.
         public_id: String,
+        /// `navigator.webdriver === true` in the AI controller.
+        webdriver: bool,
     },
     /// Finished image generation: data URLs from the image generator
     /// page (`window.imgGen.getImages()`), length-capped in the handler.
@@ -824,6 +829,7 @@ impl TabWebView {
                             plugin: inner["plugin"].as_bool().unwrap_or(false),
                             href: cap(inner["href"].as_str().unwrap_or(""), 300),
                             public_id: cap(inner["publicId"].as_str().unwrap_or(""), 64),
+                            webdriver: inner["webdriver"].as_bool().unwrap_or(false),
                         },
                     );
                 }
@@ -847,6 +853,7 @@ impl TabWebView {
                             images,
                             href: cap(inner["href"].as_str().unwrap_or(""), 300),
                             public_id: cap(inner["publicId"].as_str().unwrap_or(""), 64),
+                            webdriver: inner["webdriver"].as_bool().unwrap_or(false),
                         },
                     );
                 }
@@ -3206,6 +3213,7 @@ fn wire_events(
                             plugin: val["plugin"].as_bool().unwrap_or(false),
                             href: cap(val["href"].as_str().unwrap_or(""), 300),
                             public_id: cap(val["publicId"].as_str().unwrap_or(""), 64),
+                            webdriver: val["webdriver"].as_bool().unwrap_or(false),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_state") {
@@ -3220,6 +3228,7 @@ fn wire_events(
                             images: Vec::new(),
                             href: cap(val["href"].as_str().unwrap_or(""), 300),
                             public_id: cap(val["publicId"].as_str().unwrap_or(""), 64),
+                            webdriver: val["webdriver"].as_bool().unwrap_or(false),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_done") {
