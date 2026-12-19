@@ -106,7 +106,7 @@ pub(super) fn wire_web_resource_requested(
             Ok(())
         }));
         unsafe {
-            let _ = core.add_WebResourceRequested(&wr_h, &mut token);
+            let _ = core.add_WebResourceRequested(&wr_h, token);
         }
     }
 }
@@ -215,6 +215,6 @@ pub(super) fn wire_navigation_completed(
         Ok(())
     }));
     unsafe {
-        let _ = core.add_NavigationCompleted(&done_h, &mut token);
+        let _ = core.add_NavigationCompleted(&done_h, token);
     }
 }

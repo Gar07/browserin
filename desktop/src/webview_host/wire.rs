@@ -1,4 +1,5 @@
 use super::*;
+use super::helpers::classify_crash;
 use super::wire_adblock::{wire_navigation_completed, wire_web_resource_requested};
 use super::wire_bridge::wire_web_message;
 use super::wire_downloads::wire_download_starting;
@@ -190,7 +191,7 @@ pub(super) fn wire_events(
     unsafe {
         let _ = core.add_NavigationStarting(&start_h, &mut token);
     }
-    wire_web_resource_requested(parent_hwnd, core, env, token, tx, params, &current_top_url);
+    wire_web_resource_requested(parent_hwnd, core, env, &mut token, tx, params, &current_top_url);
 
     // SourceChanged (captures both standard navigations AND SPA pushState URL changes)
     let tx_src = tx.clone();
@@ -268,7 +269,7 @@ pub(super) fn wire_events(
     unsafe {
         let _ = core.add_ContainsFullScreenElementChanged(&fs_h, &mut token);
     }
-    wire_navigation_completed(parent_hwnd, core, token, tx, params);
+    wire_navigation_completed(parent_hwnd, core, &mut token, tx, params);
 
     // DocumentTitleChanged
     let tx_title = tx.clone();
@@ -469,10 +470,10 @@ pub(super) fn wire_events(
             let _ = wv15.add_FaviconChanged(&fav_h, &mut token);
         }
     }
-    wire_download_starting(parent_hwnd, core, token, tx, params, env_cache);
-    wire_new_window(parent_hwnd, core, env, token, tx, params, &current_top_url);
-    wire_context_menu(parent_hwnd, core, token, tx, profiles_provider);
-    wire_web_message(parent_hwnd, core, token, tx, params, &current_top_url, dev_hooks_installed, dual_view_active);
+    wire_download_starting(parent_hwnd, core, &mut token, tx, params, env_cache);
+    wire_new_window(parent_hwnd, core, env, &mut token, tx, params, &current_top_url);
+    wire_context_menu(parent_hwnd, core, &mut token, tx, profiles_provider);
+    wire_web_message(parent_hwnd, core, &mut token, tx, params, &current_top_url, dev_hooks_installed, dual_view_active);
 
     let _ = (E_FAIL, HWND_TOP, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW);
 }

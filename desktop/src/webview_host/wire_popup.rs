@@ -210,7 +210,7 @@ pub(super) fn wire_new_window(
         Ok(())
     }));
     unsafe {
-        let _ = core.add_NewWindowRequested(&nw_h, &mut token);
+        let _ = core.add_NewWindowRequested(&nw_h, token);
     }
 }
 
@@ -297,7 +297,7 @@ pub(super) fn wire_context_menu(
             Ok(())
         }));
         unsafe {
-            let _ = wv11.add_ContextMenuRequested(&ctx_h, &mut token);
+            let _ = wv11.add_ContextMenuRequested(&ctx_h, token);
         }
     }
 }

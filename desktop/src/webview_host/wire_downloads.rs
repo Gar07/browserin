@@ -1,6 +1,6 @@
 use super::*;
 use super::download_ops::{attach_webview_download_op, spawn_fetch_torrent_with_cookies};
-use super::helpers::read_webview_user_agent;
+use super::helpers::{cookie_header_from_list, read_webview_user_agent};
 
 pub(super) fn wire_download_starting(
     parent_hwnd: HWND,
@@ -189,7 +189,7 @@ pub(super) fn wire_download_starting(
     }));
     if let Ok(wv4) = core.cast::<ICoreWebView2_4>() {
         unsafe {
-            let _ = wv4.add_DownloadStarting(&dl_h, &mut token);
+            let _ = wv4.add_DownloadStarting(&dl_h, token);
         }
     }
 }

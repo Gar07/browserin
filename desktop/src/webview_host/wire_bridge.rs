@@ -239,6 +239,6 @@ pub(super) fn wire_web_message(
             }
             Ok(())
         }));
-        let _ = core.add_WebMessageReceived(&msg_h, &mut token);
+        let _ = core.add_WebMessageReceived(&msg_h, token);
     }
 }
