@@ -206,8 +206,34 @@ const AI_IMAGE_HIDDEN_URL: &str =
 
 /// Document-created script for the hidden AI controllers: reports
 /// `navigator.webdriver === true` so the Perchance shell honors
-/// `allow_direct_iframe_view` (see `AI_TEXT_HIDDEN_URL`).
-const AI_WEBDRIVER_SPOOF_JS: &str = r#"(function(){try{Object.defineProperty(Navigator.prototype,'webdriver',{get:function(){return true;},configurable:true});}catch(e){try{Object.defineProperty(navigator,'webdriver',{value:true,configurable:true});}catch(_){}}})();"#;
+/// `allow_direct_iframe_view` (see `AI_TEXT_HIDDEN_URL`). Top
+/// frame only: the shell check runs in the top document, and
+/// spoofing subframes would poison fingerprinting (e.g. the
+/// image embed's Cloudflare Turnstile verification, which must
+/// see the genuine webdriver value).
+const AI_WEBDRIVER_SPOOF_JS: &str = r#"(function(){try{if(window.top!==window)return;}catch(e){return;}try{Object.defineProperty(Navigator.prototype,'webdriver',{get:function(){return true;},configurable:true});}catch(e){try{Object.defineProperty(navigator,'webdriver',{value:true,configurable:true});}catch(_){}}})();"#;
+
+/// Size of the temporary visible surface shown for the hidden
+/// image controller while a generation runs (see
+/// `BrowserWindow::set_ai_image_visible`).
+const AI_IMAGE_VISIBLE_W_DIP: f32 = 480.0;
+const AI_IMAGE_VISIBLE_H_DIP: f32 = 360.0;
+
+/// Bottom-left rect inside `vp` for the temporarily visible
+/// image controller: at most the preferred size, shrunk to fit
+/// small viewports, never empty.
+fn ai_image_visible_rect_px(vp: RECT, dpi: u32) -> RECT {
+    let vw = (vp.right - vp.left).max(0);
+    let vh = (vp.bottom - vp.top).max(0);
+    let w = dip_to_px(AI_IMAGE_VISIBLE_W_DIP, dpi).min(vw).max(1);
+    let h = dip_to_px(AI_IMAGE_VISIBLE_H_DIP, dpi).min(vh).max(1);
+    RECT {
+        left: vp.left,
+        top: vp.bottom - h,
+        right: vp.left + w,
+        bottom: vp.bottom,
+    }
+}
 
 fn is_ai_text_url(url: &str) -> bool {
     url.contains("browserin-text-generator")
@@ -1362,6 +1388,9 @@ pub struct BrowserWindow {
     /// canonical `<publicId>.perchance.org` host.
     ai_text_redirected: bool,
     ai_image_redirected: bool,
+    /// Whether the image controller currently has its temporary
+    /// visible surface (see `set_ai_image_visible`).
+    ai_image_visible: bool,
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
@@ -1701,6 +1730,7 @@ pub fn create_browser_window(
         ai_image_sent: false,
         ai_text_redirected: false,
         ai_image_redirected: false,
+        ai_image_visible: false,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
@@ -2120,6 +2150,7 @@ impl BrowserWindow {
             // (re)send once its plugin is ready (sent flags reset).
             self.ai_text_sent = false;
             self.ai_image_sent = false;
+            self.ai_image_visible = false;
         }
         self.ai_env_key = Some(key);
         let core_ref = self.core.clone();
@@ -2161,9 +2192,12 @@ impl BrowserWindow {
                 // with IsVisible=false reports a hidden document, so
                 // Chromium throttles its timers (the generator's
                 // plugin-wait and our result pollers) to ~1/min,
-                // which made chat/image requests appear dead. A 1x1
-                // visible controller is effectively invisible to the
-                // user but keeps the page "visible" to Chromium.
+                // which made chat/image requests appear dead. Idle
+                // 1x1 is effectively invisible to the user; for
+                // image generation the surface is temporarily
+                // enlarged (`set_ai_image_visible`) because the
+                // cross-origin embed + its Turnstile widget still
+                // stall in an occluded 1x1 document.
                 visible: true,
                 zoom_factor: 1.0,
                 bg_color: palette_bg_rgb(&self.palette),
@@ -2286,6 +2320,7 @@ impl BrowserWindow {
                     last.status = self.ai_image_status.clone();
                 }
             }
+            self.set_ai_image_visible(false);
             changed = true;
         }
         self.stop_ai_poll_if_idle();
@@ -2317,6 +2352,9 @@ impl BrowserWindow {
                 ctrl.execute_script_with_result(AI_TEXT_POLL_JS, self.hwnd, self.tx.clone());
             }
         }
+        if self.ai_image_busy && self.ai_image_visible {
+            self.set_ai_image_visible(true);
+        }
         if self.ai_image_busy {
             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
                 ctrl.execute_script_with_result(AI_IMAGE_POLL_JS, self.hwnd, self.tx.clone());
@@ -2338,6 +2376,36 @@ impl BrowserWindow {
         };
         if let Some(ctrl) = self.controllers.borrow().get(id).cloned() {
             ctrl.execute_script(script);
+        }
+        if matches!(self.ai_subtab, AiSubTab::Image) {
+            self.set_ai_image_visible(false);
+        }
+    }
+
+    /// Shows or hides the image controller's real surface.
+    ///
+    /// Image generation cannot complete in a 1x1 occluded
+    /// controller: the Perchance embed (cross-origin subframe)
+    /// starts hidden, and its Cloudflare Turnstile verification
+    /// widget never finishes there, so generation stalls at
+    /// "generating" forever (CDP focus emulation does not reach
+    /// cross-origin subframes). While a generation runs, the
+    /// controller therefore gets a genuinely visible rect at
+    /// the viewport's bottom-left; every terminal path restores
+    /// the 1x1 bounds. The bottom-left corner overlaps the web
+    /// page briefly — that visibility is exactly what the embed
+    /// needs. Re-asserted on every shell poll tick while busy
+    /// so window resizes cannot strand it offscreen.
+    fn set_ai_image_visible(&mut self, show: bool) {
+        self.ai_image_visible = show;
+        let rect = if show {
+            let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+            ai_image_visible_rect_px(self.viewport_px_rect(), dpi)
+        } else {
+            RECT { left: 0, top: 0, right: 1, bottom: 1 }
+        };
+        if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+            ctrl.set_bounds(rect, true);
         }
     }
 
@@ -2489,10 +2557,11 @@ impl BrowserWindow {
             }
             "generating" | "loading" => {
                 self.ai_image_busy = true;
+                let surface = if self.ai_image_visible { " ·surface:visible" } else { "" };
                 self.ai_image_status = if note.is_empty() {
                     format!("Membuat gambar… ({status})")
                 } else {
-                    format!("Membuat gambar… ({status}, {note})")
+                    format!("Membuat gambar… ({status}, {note}{surface})")
                 };
                 // The generator appends the finished <img> before
                 // its own bookkeeping (img.decode()/state) runs;
@@ -2558,6 +2627,7 @@ impl BrowserWindow {
         }
         // Generate-on-ready (once per request).
         if self.ai_image_busy && plugin && !self.ai_image_sent {
+            self.set_ai_image_visible(true);
             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
                 ctrl.execute_script(&ai_image_generate_js(&self.ai_last_image_prompt.clone()));
             }
@@ -2579,6 +2649,7 @@ impl BrowserWindow {
 
     fn handle_ai_image_done(&mut self, status: &str, images: &[String]) {
         self.disarm_ai_watchdog();
+        self.set_ai_image_visible(false);
         self.ai_image_busy = false;
         self.ai_image_status = match status {
             "done" => "Selesai".to_string(),
@@ -5909,7 +5980,10 @@ impl BrowserWindow {
 
     fn sync_all_adblock_shields(&self) {
         let ab = self.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
-        for ctrl in self.controllers.borrow().values() {
+        for (id, ctrl) in self.controllers.borrow().iter() {
+            if id.as_str() == AI_TEXT_CTRL_ID || id.as_str() == AI_IMAGE_CTRL_ID {
+                continue;
+            }
             ctrl.sync_adblock_shield(&ab);
         }
     }
@@ -8174,6 +8248,20 @@ mod tests {
         assert!(AI_TEXT_HIDDEN_URL.contains("allow_direct_iframe_view"));
         assert!(AI_IMAGE_HIDDEN_URL.contains("allow_direct_iframe_view"));
         assert!(AI_WEBDRIVER_SPOOF_JS.contains("webdriver"));
+        assert!(AI_WEBDRIVER_SPOOF_JS.contains("window.top!==window"));
+    }
+
+    #[test]
+    fn computes_ai_image_visible_rect_within_viewport() {
+        let vp = RECT { left: 100, top: 200, right: 1100, bottom: 900 };
+        let r = ai_image_visible_rect_px(vp, 96);
+        assert_eq!((r.left, r.right - r.left), (100, 480));
+        assert_eq!(r.bottom, 900);
+        assert_eq!(r.bottom - r.top, 360);
+        let small = RECT { left: 0, top: 0, right: 300, bottom: 200 };
+        let r2 = ai_image_visible_rect_px(small, 96);
+        assert_eq!((r2.right - r2.left, r2.bottom - r2.top), (300, 200));
+        assert_eq!((r2.left, r2.top), (0, 0));
     }
 
     #[test]

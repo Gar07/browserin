@@ -43,6 +43,7 @@ impl BrowserWindow {
                     } else if tab_id == AI_IMAGE_CTRL_ID {
                         self.ai_image_busy = false;
                         self.ai_image_status = format!("Gagal memuat AI: {error}");
+                        self.ai_image_visible = false;
                         self.stop_ai_poll_if_idle();
                         if self.drawer.is_some() {
                             self.sync_drawer(false);

@@ -1740,7 +1740,14 @@ fn create_controller_with_env(
         );
 
         let init_ab_prefs = params.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
-        twv.sync_adblock_shield(&init_ab_prefs);
+        // Hidden AI helper controllers only ever load Perchance
+        // generator/embed origins; keep them entirely out of the
+        // adblock paths (network interception + cosmetic shield)
+        // so a filter rule can never break their generation flow.
+        if params.tab_id != AI_TEXT_CTRL_ID && params.tab_id != AI_IMAGE_CTRL_ID {
+            let init_ab_prefs = params.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
+            twv.sync_adblock_shield(&init_ab_prefs);
+        }
 
         let site_permissions = if params.is_ephemeral {
             Arc::new(Mutex::new(
@@ -2119,6 +2126,9 @@ fn wire_events(
         let last_emit = Rc::new(Cell::new(Instant::now()));
         let wr_h = WebResourceRequestedEventHandler::create(Box::new(move |wv, args| unsafe {
             let Some(args) = args else { return Ok(()) };
+            if tid_ab == AI_TEXT_CTRL_ID || tid_ab == AI_IMAGE_CTRL_ID {
+                return Ok(());
+            }
             let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
             if args.ResourceContext(&mut ctx).is_err()
                 || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
