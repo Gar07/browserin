@@ -2,6 +2,7 @@
 name = "browserin"
 version = "1.0.9"
 edition = "2021"
+license = "Apache-2.0"
 
 [dependencies]
 roletab_core = { path = "../core" }

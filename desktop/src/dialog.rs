@@ -636,6 +636,84 @@ pub fn show_disable_browser_lock_modal(
     .map(|r| r.name)
 }
 
+/// Two-field masked passphrase dialog for encrypted profile export
+/// (audit item 5). The caller validates length/match and re-shows with an
+/// error message, mirroring the browser-lock setup flow.
+pub fn show_export_profile_passphrase_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    error_msg: Option<&str>,
+) -> Option<(String, String)> {
+    run_modal(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Passphrase Ekspor Profil".into(),
+            message: None,
+            is_warning: false,
+            confirm_label: "Enkripsi & Simpan".into(),
+            secondary_label: None,
+            show_name_input: true,
+            single_input: false,
+            mask_inputs: true,
+            single_hint: None,
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: "Passphrase Ekspor (min. 10 karakter)".into(),
+            second_label: "Konfirmasi Passphrase".into(),
+            empty_error: "Passphrase ekspor tidak boleh kosong.".into(),
+            initial_name: String::new(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: error_msg.map(str::to_string),
+        },
+    )
+    .map(|r| (r.name, r.default_url))
+}
+
+/// Single-field masked passphrase dialog for importing an encrypted
+/// profile archive (audit item 5).
+pub fn show_import_profile_passphrase_modal(
+    owner: HWND,
+    factories: Rc<D2dFactorySet>,
+    palette: ThemePalette,
+    error_msg: Option<&str>,
+) -> Option<String> {
+    run_modal(
+        owner,
+        factories,
+        palette,
+        ModalSpec {
+            title: "Impor Profil Terenkripsi".into(),
+            message: None,
+            is_warning: false,
+            confirm_label: "Dekripsi & Impor".into(),
+            secondary_label: None,
+            show_name_input: true,
+            single_input: true,
+            mask_inputs: true,
+            single_hint: Some(
+                "Arsip ini terenkripsi. Tanpa passphrase yang benar, impor dibatalkan. Proxy/DNS arsip selalu direset."
+                    .into(),
+            ),
+            allow_torrent_file: false,
+            allow_empty_confirm: false,
+            first_label: "Passphrase Arsip Ekspor".into(),
+            second_label: String::new(),
+            empty_error: "Masukkan passphrase arsip ekspor.".into(),
+            initial_name: String::new(),
+            initial_default_url: String::new(),
+            presets: vec![],
+            selected_color: String::new(),
+            error_msg: error_msg.map(str::to_string),
+        },
+    )
+    .map(|r| r.name)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_profile_form_modal(
     owner: HWND,

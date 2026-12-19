@@ -14,12 +14,13 @@ use librqbit::dht::DhtPersistenceConfig;
 use librqbit::limits::LimitsConfig;
 use librqbit::{
     torrent_from_bytes, AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions,
-    DhtSessionConfig, Magnet, ManagedTorrent, Session, SessionOptions, TorrentStatsState,
+    DhtSessionConfig, ListenerMode, ListenerOptions, Magnet, ManagedTorrent, Session,
+    SessionOptions, TorrentStatsState,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::downloads::{apply_common_headers, build_http_agent};
+use crate::downloads::{apply_common_headers, build_http_agent, call_following_redirects, RedirectGuardError};
 use crate::profile::{build_profile_proxy_url, ProxyMode};
 use crate::state::TorrentPreferences;
 
@@ -193,10 +194,15 @@ pub fn fetch_torrent_url_bytes(
     proxy_url: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let agent = build_http_agent(proxy_url, Some(25))?;
-    let req = apply_common_headers(agent.get(url_str), cookie_header, user_agent);
-    let resp = req
-        .call()
-        .map_err(|e| format!("Gagal mengunduh metadata .torrent: {e}"))?;
+    let resp = match call_following_redirects(url_str, cookie_header, |u, ck| {
+        apply_common_headers(agent.get(u), ck, user_agent)
+    }) {
+        Ok(r) => r,
+        Err(RedirectGuardError::Ureq(e)) => {
+            return Err(format!("Gagal mengunduh metadata .torrent: {e}"))
+        }
+        Err(RedirectGuardError::Message(m)) => return Err(m),
+    };
     if resp.status() >= 400 {
         return Err(format!("Server mengembalikan HTTP {}", resp.status()));
     }
@@ -923,6 +929,15 @@ async fn create_librqbit_session(
         });
         // Disable UDP DHT when routing peer traffic via SOCKS5 to prevent UDP IP leaks.
         opts.dht = None;
+        // Audit item 11: also explicitly disable uTP (listener TcpOnly and
+        // no uTP socket options) while SOCKS5 is active, so no UDP peer
+        // traffic can bypass the proxy. (Verified at configuration level;
+        // no packet capture is performed in CI.)
+        opts.listen = Some(ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            utp_opts: None,
+            ..Default::default()
+        });
     } else {
         opts.dht = prefs.enable_dht.then(|| DhtSessionConfig {
             persistence: Some(DhtPersistenceConfig {
@@ -936,7 +951,8 @@ async fn create_librqbit_session(
     opts.fastresume = true;
     opts.concurrent_init_limit = Some(MAX_ACTIVE_CONCURRENT_INITS);
     opts.ratelimits = rate_limits_from_prefs(prefs);
-    opts.client_name_and_version = Some(format!("Browserin {}", env!("CARGO_PKG_VERSION")));
+    // Audit item 11: do not broadcast the exact app version to peers.
+    opts.client_name_and_version = Some("Browserin".to_string());
     Session::new_with_opts(default_dir.to_path_buf(), opts)
         .await
         .map_err(|e| format!("Gagal inisialisasi session torrent: {e}"))

@@ -121,6 +121,10 @@ pub struct HttpProbeInfo {
     pub total_bytes: Option<u64>,
     pub supports_range: bool,
     pub suggested_name: Option<String>,
+    /// `ETag` validator observed during probing (audit item 11).
+    pub etag: Option<String>,
+    /// `Last-Modified` validator observed during probing (audit item 11).
+    pub last_modified: Option<String>,
 }
 
 #[derive(Clone)]
@@ -156,6 +160,12 @@ struct SegmentedPartMeta {
     total_bytes: Option<u64>,
     supports_range: bool,
     segments: Vec<SegmentProgressState>,
+    /// Validators captured at probe time; resumed segments must keep
+    /// matching them or the download restarts single-stream (item 11).
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    last_modified: Option<String>,
 }
 
 struct DownloadControl {
@@ -394,6 +404,114 @@ pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
     total_str.parse::<u64>().ok()
 }
 
+/// Parses a `Content-Range: bytes <start>-<end>/<total>` header into
+/// `(start, end, total)`; `total` is `None` for `*`. Also accepts the
+/// unsatisfiable form `bytes */<total>`, reported as `(u64::MAX, 0, total)`.
+pub fn parse_content_range(header_val: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = header_val.trim().strip_prefix("bytes")?.trim();
+    let (range_part, total_part) = rest.split_once('/')?;
+    let total = parse_content_range_total(header_val);
+    if range_part.trim() == "*" {
+        return Some((u64::MAX, 0, total));
+    }
+    let (start_s, end_s) = range_part.split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    let end: u64 = end_s.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let _ = total_part;
+    Some((start, end, total))
+}
+
+/// True when both URLs parse and share scheme, host, and port (audit
+/// item 11 cookie scoping: cookies only ever go to the download origin).
+pub fn same_origin_str(a: &str, b: &str) -> bool {
+    let (Ok(ua), Ok(ub)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    ua.scheme() == ub.scheme()
+        && ua.host_str() == ub.host_str()
+        && ua.port_or_known_port() == ub.port_or_known_port()
+}
+
+/// True when navigating from `from` to `to` downgrades HTTPS to HTTP.
+pub fn is_https_downgrade(from: &str, to: &str) -> bool {
+    let parse = |s: &str| url::Url::parse(s).ok().map(|u| u.scheme().to_string());
+    matches!((parse(from), parse(to)), (Some(f), Some(t)) if f == "https" && t == "http")
+}
+
+fn resolve_redirect_url(current: &str, location: &str) -> Option<String> {
+    url::Url::parse(current).ok()?.join(location).ok().map(|u| u.to_string())
+}
+
+fn is_redirect_status(code: u16) -> bool {
+    matches!(code, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Errors from [`call_following_redirects`]: transport-level failures map
+/// back to the original `ureq::Error`; guard violations (HTTPS downgrade,
+/// redirect loops, bad locations) are terminal messages.
+#[derive(Debug)]
+pub(crate) enum RedirectGuardError {
+    Ureq(ureq::Error),
+    Message(String),
+}
+
+/// Executes a request built by `make_request(url, scoped_cookie)`, manually
+/// following up to 10 redirects (audit item 11): HTTPS→HTTP downgrades are
+/// rejected, and the `Cookie` header is dropped as soon as a redirect
+/// leaves the original download origin. The agent must be built with
+/// redirects disabled ([`build_http_agent`] does this).
+pub(crate) fn call_following_redirects<F>(
+    start_url: &str,
+    cookie_header: Option<&str>,
+    mut make_request: F,
+) -> Result<ureq::Response, RedirectGuardError>
+where
+    F: FnMut(&str, Option<&str>) -> ureq::Request,
+{
+    let mut current = start_url.to_string();
+    let mut cookie = cookie_header.map(str::to_string);
+    for hop in 0..=10_u32 {
+        let resp_result = make_request(&current, cookie.as_deref()).call();
+        let location = match &resp_result {
+            Ok(resp) if is_redirect_status(resp.status()) => {
+                resp.header("Location").map(str::to_string)
+            }
+            Err(ureq::Error::Status(code, resp)) if is_redirect_status(*code) => {
+                resp.header("Location").map(str::to_string)
+            }
+            _ => None,
+        };
+        let Some(location) = location else {
+            return resp_result.map_err(RedirectGuardError::Ureq);
+        };
+        if hop == 10 {
+            return Err(RedirectGuardError::Message(
+                "Terlalu banyak redirect unduhan (maks. 10).".to_string(),
+            ));
+        }
+        let Some(next) = resolve_redirect_url(&current, &location) else {
+            return Err(RedirectGuardError::Message(format!(
+                "Lokasi redirect tidak valid: {location}"
+            )));
+        };
+        if is_https_downgrade(&current, &next) {
+            return Err(RedirectGuardError::Message(
+                "Redirect HTTPS ke HTTP ditolak demi keamanan unduhan.".to_string(),
+            ));
+        }
+        if !same_origin_str(start_url, &next) {
+            cookie = None;
+        }
+        current = next;
+    }
+    Err(RedirectGuardError::Message(
+        "Terlalu banyak redirect unduhan (maks. 10).".to_string(),
+    ))
+}
+
 pub fn parse_content_disposition_filename(header_val: &str) -> Option<String> {
     for part in header_val.split(';') {
         let p = part.trim();
@@ -481,7 +599,9 @@ pub(crate) fn build_http_agent(proxy_url: Option<&str>, overall_timeout_secs: Op
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(20))
         .timeout_write(Duration::from_secs(20))
-        .redirects(10);
+        // Redirects are followed manually (see `call_following_redirects`)
+        // so cookie scoping + HTTPS-downgrade rejection apply per hop.
+        .redirects(0);
     if let Some(secs) = overall_timeout_secs {
         builder = builder.timeout(Duration::from_secs(secs));
     }
@@ -532,36 +652,54 @@ pub fn probe_http_download(
     proxy_url: Option<&str>,
 ) -> Result<HttpProbeInfo, String> {
     let agent = build_http_agent(proxy_url, Some(15))?;
-    let head_req = apply_common_headers(agent.head(url_str), cookie_header, user_agent);
-    let head_res = head_req.call();
-
-    let (status, final_url, content_len, accept_ranges, content_disp) = match head_res {
-        Ok(resp) => (
-            resp.status(),
-            resp.get_url().to_string(),
-            resp.header("Content-Length")
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .filter(|&v| v > 0),
-            resp.header("Accept-Ranges")
-                .is_some_and(|v| v.to_ascii_lowercase().contains("bytes")),
-            resp.header("Content-Disposition").and_then(parse_content_disposition_filename),
-        ),
-        Err(ureq::Error::Status(code, resp))
-            if matches!(code, 400 | 403 | 404 | 405 | 406 | 501) =>
-        {
-            (
-                code,
-                resp.get_url().to_string(),
-                None,
-                false,
-                resp.header("Content-Disposition").and_then(parse_content_disposition_filename),
-            )
-        }
-        Err(ureq::Error::Status(code, _)) => {
-            return Err(format!("HTTP {code}"));
-        }
-        Err(e) => return Err(format!("Gagal probe: {e}")),
+    let head_res = match call_following_redirects(url_str, cookie_header, |u, ck| {
+        apply_common_headers(agent.head(u), ck, user_agent)
+    }) {
+        Ok(r) => Ok(r),
+        Err(RedirectGuardError::Ureq(e)) => Err(e),
+        Err(RedirectGuardError::Message(m)) => return Err(m),
     };
+
+    let header_opt = |resp: &ureq::Response, name: &str| {
+        resp.header(name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let (status, final_url, content_len, accept_ranges, content_disp, etag_head, lm_head) =
+        match head_res {
+            Ok(resp) => (
+                resp.status(),
+                resp.get_url().to_string(),
+                resp.header("Content-Length")
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&v| v > 0),
+                resp.header("Accept-Ranges")
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("bytes")),
+                resp.header("Content-Disposition")
+                    .and_then(parse_content_disposition_filename),
+                header_opt(&resp, "ETag"),
+                header_opt(&resp, "Last-Modified"),
+            ),
+            Err(ureq::Error::Status(code, resp))
+                if matches!(code, 400 | 403 | 404 | 405 | 406 | 501) =>
+            {
+                (
+                    code,
+                    resp.get_url().to_string(),
+                    None,
+                    false,
+                    resp.header("Content-Disposition")
+                        .and_then(parse_content_disposition_filename),
+                    header_opt(&resp, "ETag"),
+                    header_opt(&resp, "Last-Modified"),
+                )
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(format!("HTTP {code}"));
+            }
+            Err(e) => return Err(format!("Gagal probe: {e}")),
+        };
 
     let head_ok = (status < 400).then(|| HttpProbeInfo {
         final_url: final_url.clone(),
@@ -569,15 +707,24 @@ pub fn probe_http_download(
         total_bytes: content_len,
         supports_range: accept_ranges,
         suggested_name: content_disp.clone(),
+        etag: etag_head.clone(),
+        last_modified: lm_head.clone(),
     });
 
     // Step 2: GET Range: bytes=0-0 verifies genuine 206 Range support & size even when HEAD omits/fakes it
-    let range_req = apply_common_headers(
-        agent.get(url_str).set("Range", "bytes=0-0"),
-        cookie_header,
-        user_agent,
-    );
-    match range_req.call() {
+    let range_res = match call_following_redirects(url_str, cookie_header, |u, ck| {
+        apply_common_headers(agent.get(u).set("Range", "bytes=0-0"), ck, user_agent)
+    }) {
+        Ok(r) => Ok(r),
+        Err(RedirectGuardError::Ureq(e)) => Err(e),
+        Err(RedirectGuardError::Message(m)) => {
+            if let Some(info) = head_ok {
+                return Ok(info);
+            }
+            return Err(m);
+        }
+    };
+    match range_res {
         Ok(resp) => {
             let st = resp.status();
             let f_url = resp.get_url().to_string();
@@ -610,6 +757,9 @@ pub fn probe_http_download(
                 total_bytes: total,
                 supports_range,
                 suggested_name: disp,
+                etag: header_opt(&resp, "ETag").or_else(|| etag_head.clone()),
+                last_modified: header_opt(&resp, "Last-Modified")
+                    .or_else(|| lm_head.clone()),
             });
         }
         Err(ureq::Error::Status(400 | 403 | 404 | 405 | 406 | 416 | 501, _)) =>
@@ -633,8 +783,14 @@ pub fn probe_http_download(
     }
 
     // Step 3: Plain GET (no Range) for servers that reject both HEAD and Range: bytes=0-0
-    let plain_req = apply_common_headers(agent.get(url_str), cookie_header, user_agent);
-    match plain_req.call() {
+    let plain_res = match call_following_redirects(url_str, cookie_header, |u, ck| {
+        apply_common_headers(agent.get(u), ck, user_agent)
+    }) {
+        Ok(r) => Ok(r),
+        Err(RedirectGuardError::Ureq(e)) => Err(e),
+        Err(RedirectGuardError::Message(m)) => return Err(m),
+    };
+    match plain_res {
         Ok(resp) => {
             let st = resp.status();
             let f_url = resp.get_url().to_string();
@@ -652,6 +808,9 @@ pub fn probe_http_download(
                 total_bytes: cl,
                 supports_range: false,
                 suggested_name: disp,
+                etag: header_opt(&resp, "ETag").or_else(|| etag_head.clone()),
+                last_modified: header_opt(&resp, "Last-Modified")
+                    .or_else(|| lm_head.clone()),
             })
         }
         Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
@@ -904,6 +1063,8 @@ impl DownloadManager {
             let mut total_bytes = req.total_bytes;
             let mut supports_range = req.supports_range;
             let mut final_dest = dest;
+            let mut expected_etag: Option<String> = None;
+            let mut expected_last_modified: Option<String> = None;
 
             if req.probe_before_start {
                 match probe_http_download(
@@ -916,6 +1077,8 @@ impl DownloadManager {
                         effective_url = info.final_url;
                         total_bytes = info.total_bytes;
                         supports_range = info.supports_range;
+                        expected_etag = info.etag.clone();
+                        expected_last_modified = info.last_modified.clone();
                         if req.file_name_override.is_none() {
                             if let Some(suggested) = info.suggested_name {
                                 final_dest = resolve_unique_download_path(&req.target_dir, &suggested);
@@ -1026,6 +1189,9 @@ impl DownloadManager {
                 controls,
                 ctrl,
                 on_update,
+                expected_etag,
+                expected_last_modified,
+                true,
             );
         });
 
@@ -1088,8 +1254,10 @@ impl DownloadManager {
         let id_bg = dl_id.to_string();
 
         std::thread::spawn(move || {
-            let (url, total_bytes, supports_range, seg_states) = if let Some(m) = meta.filter(|m| m.supports_range && !m.segments.is_empty()) {
-                (m.url, m.total_bytes, m.supports_range, m.segments)
+            let (url, total_bytes, supports_range, seg_states, expected_etag, expected_last_modified) = if let Some(m) = meta.filter(|m| m.supports_range && !m.segments.is_empty()) {
+                let etag_v = m.etag.clone();
+                let lm_v = m.last_modified.clone();
+                (m.url, m.total_bytes, m.supports_range, m.segments, etag_v, lm_v)
             } else {
                 let Ok(info) = probe_http_download(
                     &entry.url,
@@ -1130,7 +1298,9 @@ impl DownloadManager {
                 }
                 if let Err(e) = Self::persist_snapshot(&store_path, &entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
                 on_update();
-                (info.final_url, info.total_bytes, info.supports_range, segs)
+                let etag_v = info.etag.clone();
+                let lm_v = info.last_modified.clone();
+                (info.final_url, info.total_bytes, info.supports_range, segs, etag_v, lm_v)
             };
 
             if ctrl.purge.load(Ordering::Relaxed) {
@@ -1159,6 +1329,9 @@ impl DownloadManager {
                 controls,
                 ctrl,
                 on_update,
+                expected_etag,
+                expected_last_modified,
+                true,
             );
         });
 
@@ -1335,6 +1508,9 @@ fn run_segmented_workers(
     controls: Arc<Mutex<HashMap<String, Arc<DownloadControl>>>>,
     ctrl: Arc<DownloadControl>,
     on_update: Arc<dyn Fn() + Send + Sync>,
+    expected_etag: Option<String>,
+    expected_last_modified: Option<String>,
+    allow_integrity_fallback: bool,
 ) {
     let part_p = part_file_path(&dest);
     let meta_p = part_meta_path(&dest);
@@ -1392,6 +1568,8 @@ fn run_segmented_workers(
             total_bytes,
             supports_range,
             segments: segs,
+            etag: expected_etag.clone(),
+            last_modified: expected_last_modified.clone(),
         };
         if let Ok(raw) = serde_json::to_string(&meta) {
             if let Err(e) = crate::persist::write_atomic(&meta_p, raw.as_bytes()) {
@@ -1430,6 +1608,8 @@ fn run_segmented_workers(
         let entries_hdr = entries.clone();
         let dl_id_hdr = dl_id.clone();
         let notify_hdr = on_update.clone();
+        let expected_etag_seg = expected_etag.clone();
+        let expected_lm_seg = expected_last_modified.clone();
 
         handles.push(std::thread::spawn(move || {
             let mut attempt = 0_u8;
@@ -1453,22 +1633,75 @@ fn run_segmented_workers(
                 if ranged_mode && cur_offset > end {
                     return;
                 }
-                let mut req = apply_common_headers(
-                    agent.get(&u_c),
-                    ck_c.as_deref(),
-                    ua_c.as_deref(),
-                );
-                if ranged_mode {
-                    req = req.set("Range", &format!("bytes={cur_offset}-{end}"));
-                }
+                let resp_result = call_following_redirects(&u_c, ck_c.as_deref(), |u, ck| {
+                    let mut r = apply_common_headers(
+                        agent.get(u),
+                        ck,
+                        ua_c.as_deref(),
+                    );
+                    if ranged_mode {
+                        r = r.set("Range", &format!("bytes={cur_offset}-{end}"));
+                    }
+                    r
+                });
+                let resp_result = match resp_result {
+                    Ok(r) => Ok(r),
+                    Err(RedirectGuardError::Ureq(e)) => Err(e),
+                    Err(RedirectGuardError::Message(m)) => {
+                        *err_c.lock().unwrap() = Some(m);
+                        abort_c.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                };
 
-                match req.call() {
+                match resp_result {
                     Ok(resp) => {
                         let status = resp.status();
                         if ranged_mode && status != 206 {
                             *err_c.lock().unwrap() = Some(format!("Server mengabaikan Range (HTTP {status})"));
                             abort_c.store(true, Ordering::Relaxed);
                             return;
+                        }
+                        if ranged_mode {
+                            // Audit item 11: the segment must be exactly the
+                            // byte range requested, from the same resource
+                            // version the probe/promotion observed.
+                            let cr_ok = match resp
+                                .header("Content-Range")
+                                .and_then(parse_content_range)
+                            {
+                                Some((cs, ce, ct)) => {
+                                    cs == cur_offset
+                                        && ce == end
+                                        && match (ct, known_total) {
+                                            (Some(t), Some(k)) => t == k,
+                                            _ => true,
+                                        }
+                                }
+                                None => false,
+                            };
+                            let etag_ok = match &expected_etag_seg {
+                                None => true,
+                                Some(exp) => resp
+                                    .header("ETag")
+                                    .is_some_and(|got| got.trim() == exp.trim()),
+                            };
+                            let lm_ok = match &expected_lm_seg {
+                                None => true,
+                                Some(exp) => resp
+                                    .header("Last-Modified")
+                                    .is_some_and(|got| got.trim() == exp.trim()),
+                            };
+                            if !cr_ok || !etag_ok || !lm_ok {
+                                *err_c.lock().unwrap() = Some(format!(
+                                    "INTEGRITY: respons segmen tidak cocok (Content-Range={:?}, ETag={:?}, Last-Modified={:?})",
+                                    resp.header("Content-Range"),
+                                    resp.header("ETag"),
+                                    resp.header("Last-Modified"),
+                                ));
+                                abort_c.store(true, Ordering::Relaxed);
+                                return;
+                            }
                         }
                         if known_total.is_none() && !ranged_mode {
                             let cl = resp
@@ -1690,6 +1923,58 @@ fn run_segmented_workers(
     }
 
     if let Some(err) = err_slot.lock().unwrap().clone() {
+        if allow_integrity_fallback
+            && ranged_mode
+            && err.starts_with("INTEGRITY:")
+            && !ctrl.pause.load(Ordering::Relaxed)
+            && !ctrl.cancel.load(Ordering::Relaxed)
+        {
+            // Audit item 11: content changed (or lied) mid-download.
+            // Discard the partial segments and restart the whole download
+            // as a single sequential stream instead of splicing ranges
+            // from different resource versions together.
+            eprintln!(
+                "Integritas segmen unduhan gagal ({err}); memulai ulang single-stream"
+            );
+            let _ = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&part_p);
+            let _ = fs::remove_file(&meta_p);
+            {
+                let mut guard = entries.lock().unwrap();
+                if let Some(item) = guard.iter_mut().find(|d| d.id == dl_id) {
+                    item.segments = 1;
+                    item.supports_range = false;
+                    item.received_bytes = 0;
+                }
+            }
+            on_update();
+            run_segmented_workers(
+                dl_id,
+                url,
+                dest,
+                total_bytes,
+                false,
+                vec![SegmentProgressState {
+                    start: 0,
+                    end: u64::MAX,
+                    done: 0,
+                }],
+                cookie_header,
+                user_agent,
+                proxy_url,
+                store_path,
+                entries,
+                controls,
+                ctrl,
+                on_update,
+                None,
+                None,
+                false,
+            );
+            return;
+        }
         write_meta(&final_dones);
         {
             let mut guard = entries.lock().unwrap();
@@ -1858,10 +2143,150 @@ mod tests {
         assert_eq!(format_eta_human(125), "2m 5d");
         assert_eq!(compute_eta_secs(500, Some(1500), 250), Some(4));
         assert_eq!(parse_content_range_total("bytes 0-99/10240"), Some(10240));
+        assert_eq!(parse_content_range("bytes 0-99/10240"), Some((0, 99, Some(10240))));
+        assert_eq!(parse_content_range("bytes 10240-20479/*"), Some((10240, 20479, None)));
+        assert_eq!(parse_content_range("bytes */10240"), Some((u64::MAX, 0, Some(10240))));
+        assert_eq!(parse_content_range("items 0-99/10240"), None);
+        assert_eq!(parse_content_range("bytes 99-0/10240"), None);
+        assert_eq!(parse_content_range("garbage"), None);
+        // Audit item 11 guard predicates.
+        assert!(same_origin_str("https://example.com/a", "https://example.com/b"));
+        assert!(!same_origin_str("https://example.com/a", "https://cdn.example/a"));
+        assert!(!same_origin_str("https://example.com:8443/a", "https://example.com/a"));
+        assert!(!same_origin_str("https://example.com/a", "http://example.com/a"));
+        assert!(is_https_downgrade("https://example.com/a", "http://example.com/a"));
+        assert!(!is_https_downgrade("http://example.com/a", "https://example.com/a"));
+        assert!(!is_https_downgrade("https://example.com/a", "https://cdn.example/a"));
         assert_eq!(
             parse_content_disposition_filename("attachment; filename=\"installer-v1.zip\""),
             Some("installer-v1.zip".into())
         );
+    }
+
+    #[test]
+    fn segmented_integrity_failure_restarts_single_stream() {
+        // Audit item 11: the resource's ETag changes between probe and the
+        // segment request (content swapped mid-download). Segmented mode
+        // must refuse to splice, discard partials, and restart as one
+        // sequential stream that delivers the (new) full payload intact.
+        let payload: Vec<u8> = (0..(700 * 1024)).map(|i| ((i * 17 + 3) % 251) as u8).collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop_srv = Arc::new(AtomicBool::new(false));
+        let stop_c = stop_srv.clone();
+        let data_c = Arc::new(payload.clone());
+        let srv_thread = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_c.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let d = data_c.clone();
+                        std::thread::spawn(move || {
+                            let mut reader = BufReader::new(stream.try_clone().unwrap());
+                            let mut req_line = String::new();
+                            if reader.read_line(&mut req_line).is_err() {
+                                return;
+                            }
+                            let is_head = req_line.starts_with("HEAD ");
+                            let mut range_hdr: Option<String> = None;
+                            loop {
+                                let mut line = String::new();
+                                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                                    break;
+                                }
+                                if let Some(val) =
+                                    line.to_ascii_lowercase().strip_prefix("range:")
+                                {
+                                    range_hdr = Some(val.trim().to_string());
+                                }
+                            }
+                            if is_head {
+                                let hdr = format!(
+                                    "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nETag: \"v1\"\r\nContent-Length: {}\r\n\r\n",
+                                    d.len()
+                                );
+                                let _ = stream.write_all(hdr.as_bytes());
+                                return;
+                            }
+                            if let Some(r) = range_hdr
+                                .and_then(|s| s.strip_prefix("bytes=").map(str::to_string))
+                            {
+                                let mut parts = r.split('-');
+                                let st: usize =
+                                    parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                                let en: usize = parts
+                                    .next()
+                                    .and_then(|x| x.parse().ok())
+                                    .unwrap_or(d.len() - 1)
+                                    .min(d.len() - 1);
+                                let slice = &d[st..=en];
+                                // Probe (bytes=0-0) sees ETag v1; real segment
+                                // requests see a changed resource (v2).
+                                let etag = if st == 0 && en == 0 { "\"v1\"" } else { "\"v2\"" };
+                                let hdr = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: {etag}\r\nContent-Range: bytes {st}-{en}/{}\r\nContent-Length: {}\r\n\r\n",
+                                    d.len(),
+                                    slice.len()
+                                );
+                                let _ = stream.write_all(hdr.as_bytes());
+                                let _ = stream.write_all(slice);
+                                return;
+                            }
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nETag: \"v2\"\r\nContent-Length: {}\r\n\r\n",
+                                d.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(&d);
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "browserin_integrity_{}",
+            Uuid::new_v4().simple()
+        ));
+        let mgr = DownloadManager::new(root.join("downloads.json"));
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let dl_id = mgr.start_segmented_download(
+            SegmentedDownloadRequest {
+                dl_id: None,
+                tab_id: "tab-1".into(),
+                profile_id: "prof-1".into(),
+                profile_name: "Admin".into(),
+                profile_color: "#2563eb".into(),
+                is_ephemeral: false,
+                url: format!("http://{addr}/bundle.bin"),
+                target_dir: root.clone(),
+                file_name_override: None,
+                total_bytes: None,
+                supports_range: false,
+                threads: 4,
+                cookie_header: None,
+                user_agent: None,
+                proxy_url: None,
+                probe_before_start: true,
+            },
+            notify,
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while mgr.list()[0].status == DownloadStatus::InProgress && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let entries = mgr.list();
+        assert_eq!(entries[0].status, DownloadStatus::Completed, "{entries:?}");
+        assert_eq!(entries[0].segments, 1, "integrity fallback must run single-stream");
+        assert_eq!(fs::read(&entries[0].path).unwrap(), payload);
+
+        stop_srv.store(true, Ordering::Relaxed);
+        let _ = srv_thread.join();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

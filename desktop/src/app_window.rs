@@ -40,7 +40,9 @@ use roletab_core::profile::{
     update_profile_record, write_profile_local_state_dns, DnsMode, ProxyMode,
     EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
 };
-use roletab_core::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
+use roletab_core::profile_transfer::{
+    export_profile_dir_to_zip, import_profile_archive_to_dir, is_encrypted_profile_archive,
+};
 use roletab_core::responsive::{
     compute_split_layout, DesktopTargetPreset, MobilePreset, PaneRole, ResponsiveSplitConfig,
     SplitLayout, SplitRect, UrlSyncGuard,
@@ -52,6 +54,7 @@ use roletab_core::state::{
     CoreContext, DevFeature, DevToolId, DownloadEngineKind, DownloadEntry, DownloadStatus,
     ExternalLinkTarget, TabCrashKind, TabEntry, ThemeMode, UiDensity,
 };
+use roletab_core::profile::ProfileRecord;
 use roletab_core::torrent::{
     is_magnet_uri, normalize_torrent_socks5_proxy, parse_magnet_info, parse_torrent_file_info,
     resolve_torrent_open_path, TorrentState, TorrentTaskEntry,
@@ -72,7 +75,8 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TEXTMETRICW,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
@@ -120,7 +124,8 @@ use crate::dialog::{
     pick_folder, pick_open_html, pick_open_zip, pick_save_html, pick_save_zip,
     show_adblock_whitelist_modal, show_bookmark_modal, show_change_browser_lock_modal,
     show_confirm_modal, show_credential_modal, show_custom_sound_volume_modal,
-    show_disable_browser_lock_modal, show_download_url_modal, show_mobile_custom_coords_modal,
+    show_disable_browser_lock_modal, show_download_url_modal, show_export_profile_passphrase_modal,
+    show_import_profile_passphrase_modal, show_mobile_custom_coords_modal,
     show_mobile_custom_device_modal, show_profile_dns_modal, show_profile_form_modal,
     show_profile_proxy_modal, show_setup_browser_lock_modal, show_torrent_confirm_modal,
     show_torrent_prompt_modal, show_torrent_proxy_modal, show_warning_confirm_modal,
@@ -145,6 +150,13 @@ use crate::webview_host::{
 const TIMER_SUGGEST: usize = 101;
 const TIMER_HISTORY_FLUSH: usize = 102;
 const TIMER_SLEEP_TICK: usize = 103;
+const TIMER_PASSWORD_REVEAL: usize = 104;
+const TIMER_CLIPBOARD_CLEAR: usize = 105;
+/// How long a revealed vault password stays visible before auto-hiding.
+const PASSWORD_REVEAL_SECS: u64 = 15;
+/// How long a copied vault password stays on the clipboard before the
+/// auto-clear (only if the clipboard still holds that exact text).
+const CLIPBOARD_SECRET_SECS: u64 = 20;
 const DRAWER_WIDTH_DIP: f32 = 390.0;
 
 #[derive(Clone)]
@@ -1106,6 +1118,7 @@ pub struct BrowserWindow {
     update_percent: Option<u8>,
     monitor_dns_profile_id: Option<String>,
     revealed_password_id: Option<String>,
+    clipboard_secret: Option<String>,
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
@@ -1187,6 +1200,12 @@ enum PendingModal {
     },
     ConfirmSyncClick(String),
     ConfirmDefaultBrowserUnregister,
+    ConfirmDeletePassword {
+        profile_id: String,
+        entry_id: String,
+        origin: String,
+        username: String,
+    },
     MobileCustomDevice(String),
     MobileCustomCoords(String),
 }
@@ -1410,6 +1429,7 @@ pub fn create_browser_window(
         update_percent: None,
         monitor_dns_profile_id: None,
         revealed_password_id: None,
+        clipboard_secret: None,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
@@ -2663,13 +2683,35 @@ impl BrowserWindow {
         self.repaint();
     }
 
+    /// Hides any revealed vault password and cancels its auto-hide timer
+    /// (audit item 10).
+    fn hide_revealed_password(&mut self) {
+        self.revealed_password_id = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_PASSWORD_REVEAL);
+        }
+    }
+
+    /// Reveals a vault password and schedules its automatic re-hide.
+    fn show_revealed_password(&mut self, entry_id: String) {
+        self.revealed_password_id = Some(entry_id);
+        unsafe {
+            let _ = SetTimer(
+                Some(self.hwnd),
+                TIMER_PASSWORD_REVEAL,
+                (PASSWORD_REVEAL_SECS * 1000) as u32,
+                None,
+            );
+        }
+    }
+
     fn lock_browser_now(&mut self) {
         if !self.core.lock.lock() {
             return;
         }
         self.exit_fullscreen(true);
         self.core.passwords.clear_memory_cache();
-        self.revealed_password_id = None;
+        self.hide_revealed_password();
         self.lock_error = None;
         self.drawer = None;
         self.drawer_win.hide();
@@ -5477,7 +5519,7 @@ impl BrowserWindow {
             DropdownKind::NetworkProfile => {
                 if let Some(pid) = id.strip_prefix("netprof:") {
                     self.monitor_dns_profile_id = Some(pid.to_string());
-                    self.revealed_password_id = None;
+                    self.hide_revealed_password();
                     self.sync_drawer(false);
                 }
             }
@@ -6050,6 +6092,7 @@ impl BrowserWindow {
         if self.is_fullscreen() {
             self.exit_fullscreen(true);
         }
+        self.hide_revealed_password();
         if self.drawer == Some(dt) {
             self.drawer = None;
             self.drawer_win.hide();
@@ -6073,6 +6116,7 @@ impl BrowserWindow {
     fn handle_drawer_action(&mut self, da: DrawerAction) {
         match da {
             DrawerAction::Close => {
+                self.hide_revealed_password();
                 self.drawer = None;
                 self.drawer_win.hide();
                 self.layout_children();
@@ -6080,7 +6124,7 @@ impl BrowserWindow {
             }
             DrawerAction::SelectMonitorTab(sub) => {
                 self.monitor_subtab = sub;
-                self.revealed_password_id = None;
+                self.hide_revealed_password();
                 self.sync_drawer(true);
             }
             DrawerAction::BookmarkClearQuery => {
@@ -6356,9 +6400,9 @@ impl BrowserWindow {
             }
             DrawerAction::PasswordToggleReveal(entry_id) => {
                 if self.revealed_password_id.as_deref() == Some(entry_id.as_str()) {
-                    self.revealed_password_id = None;
+                    self.hide_revealed_password();
                 } else {
-                    self.revealed_password_id = Some(entry_id);
+                    self.show_revealed_password(entry_id);
                 }
                 self.sync_drawer(false);
             }
@@ -6372,20 +6416,41 @@ impl BrowserWindow {
                         .find(|e| e.id == entry_id)
                     {
                         copy_text_to_clipboard(self.hwnd, &entry.password);
+                        // Audit item 10: schedule auto-clear; the timer only
+                        // empties the clipboard if it still holds this text.
+                        self.clipboard_secret = Some(entry.password.clone());
+                        unsafe {
+                            let _ = SetTimer(
+                                Some(self.hwnd),
+                                TIMER_CLIPBOARD_CLEAR,
+                                (CLIPBOARD_SECRET_SECS * 1000) as u32,
+                                None,
+                            );
+                        }
                     }
                 }
             }
             DrawerAction::PasswordDelete(pid, entry_id) => {
-                let _ = self.core.passwords.delete_entry(&pid, &entry_id);
-                if self.revealed_password_id.as_deref() == Some(entry_id.as_str()) {
-                    self.revealed_password_id = None;
+                // Audit item 10: deletion requires explicit confirmation.
+                if let Some(entry) = self
+                    .core
+                    .passwords
+                    .list_for_profile(&pid)
+                    .into_iter()
+                    .find(|e| e.id == entry_id)
+                {
+                    self.pending_modal = Some(PendingModal::ConfirmDeletePassword {
+                        profile_id: pid,
+                        entry_id: entry.id.clone(),
+                        origin: entry.origin.clone(),
+                        username: entry.username.clone(),
+                    });
                 }
-                self.sync_drawer(false);
             }
             DrawerAction::PasswordVaultReset(pid) => {
                 match self.core.passwords.reset_vault(&pid) {
                     Ok(()) => {
-                        self.revealed_password_id = None;
+                        self.hide_revealed_password();
                     }
                     Err(e) => {
                         eprintln!("ERROR reset brankas sandi: {e}");
@@ -8532,12 +8597,58 @@ fn exec_pending_modal(bundle: &WindowBundle) {
         }
         PendingModal::ImportProfile => {
             if let Some(src) = pick_open_zip(hwnd) {
-                let _ = import_profile_zip_to_dir(
-                    &src,
-                    &core.profiles_dir,
-                    &core.profiles_store_path,
-                    &core.profile_names_path,
-                );
+                let encrypted = is_encrypted_profile_archive(&src).unwrap_or(false);
+                let mut result: Option<Result<ProfileRecord, String>> = None;
+                if encrypted {
+                    let mut cur_err: Option<String> = None;
+                    while let Some(pw) = show_import_profile_passphrase_modal(
+                        hwnd,
+                        factories.clone(),
+                        palette,
+                        cur_err.as_deref(),
+                    ) {
+                        match import_profile_archive_to_dir(
+                            &core.profiles_dir,
+                            &core.profiles_store_path,
+                            &core.profile_names_path,
+                            &src,
+                            Some(&pw),
+                        ) {
+                            Ok(rec) => {
+                                result = Some(Ok(rec));
+                                break;
+                            }
+                            Err(e) => {
+                                cur_err = Some(e);
+                            }
+                        }
+                    }
+                } else {
+                    result = Some(import_profile_archive_to_dir(
+                        &core.profiles_dir,
+                        &core.profiles_store_path,
+                        &core.profile_names_path,
+                        &src,
+                        None,
+                    ));
+                }
+                if let Some(res) = result {
+                    let msg = match res {
+                        Ok(rec) => format!(
+                            "Profil \"{}\" berhasil diimpor.\n\nProxy dan DNS profil hasil impor direset ke Direct/Sistem demi keamanan; atur ulang secara eksplisit bila diperlukan.",
+                            rec.name
+                        ),
+                        Err(e) => format!("Impor profil gagal:\n{e}"),
+                    };
+                    let _ = show_confirm_modal(
+                        hwnd,
+                        factories.clone(),
+                        palette,
+                        "Impor Profil",
+                        &msg,
+                        "Tutup",
+                    );
+                }
                 let bw = bundle.state.borrow();
                 bw.sync_drawer(false);
                 bw.repaint();
@@ -8550,12 +8661,59 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 &core.profile_names_path,
                 &pid,
             ) {
-                if let Some(dest) = pick_save_zip(hwnd, &rec.name) {
-                    let _ = export_profile_dir_to_zip(
-                        &rec,
-                        &profile_data_dir(&core.profiles_dir, &rec.id),
-                        &dest,
-                    );
+                let proceed = show_warning_confirm_modal(
+                    hwnd,
+                    factories.clone(),
+                    palette,
+                    "Enkripsi Ekspor Profil",
+                    "Arsip ekspor berisi manifest profil dan SELURUH data sesi di dalam folder profil (termasuk cookies dan LocalStorage) — direktori cache tidak ikut.\n\nArsip DIENKRIPSI dengan passphrase yang Anda buat berikutnya (Argon2id + ChaCha20-Poly1305). Tanpa passphrase tersebut arsip tidak dapat dibuka/diimpor kembali, dan passphrase TIDAK dapat dipulihkan.\n\nEkspor dari folder profil yang sedang dipakai browser dapat menangkap file sesi yang sedang berubah; tutup tab profil ini terlebih dahulu untuk snapshot paling bersih.",
+                    "Lanjutkan",
+                );
+                if proceed {
+                    let mut passphrase: Option<String> = None;
+                    let mut cur_err: Option<String> = None;
+                    while let Some((pw, confirm)) = show_export_profile_passphrase_modal(
+                        hwnd,
+                        factories.clone(),
+                        palette,
+                        cur_err.as_deref(),
+                    ) {
+                        if pw.chars().count() < 10 {
+                            cur_err = Some("Passphrase ekspor minimal 10 karakter.".into());
+                            continue;
+                        }
+                        if pw != confirm {
+                            cur_err = Some("Konfirmasi passphrase tidak sama.".into());
+                            continue;
+                        }
+                        passphrase = Some(pw);
+                        break;
+                    }
+                    if let Some(pw) = passphrase {
+                        if let Some(dest) = pick_save_zip(hwnd, &rec.name) {
+                            let msg = match export_profile_dir_to_zip(
+                                &rec,
+                                &profile_data_dir(&core.profiles_dir, &rec.id),
+                                &dest,
+                                &pw,
+                            ) {
+                                Ok(()) => format!(
+                                    "Profil \"{}\" berhasil diekspor terenkripsi ke:\n{}",
+                                    rec.name,
+                                    dest.display()
+                                ),
+                                Err(e) => format!("Ekspor profil gagal:\n{e}"),
+                            };
+                            let _ = show_confirm_modal(
+                                hwnd,
+                                factories.clone(),
+                                palette,
+                                "Ekspor Profil",
+                                &msg,
+                                "Tutup",
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -9356,6 +9514,32 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                 }
             }
         }
+        PendingModal::ConfirmDeletePassword {
+            profile_id,
+            entry_id,
+            origin,
+            username,
+        } => {
+            let msg = format!(
+                "Hapus kata sandi tersimpan untuk \"{username}\" di {origin}?\n\nTindakan ini tidak dapat dibatalkan."
+            );
+            if show_warning_confirm_modal(
+                hwnd,
+                factories,
+                palette,
+                "Hapus Kata Sandi?",
+                &msg,
+                "Hapus",
+            ) {
+                if let Err(e) = core.passwords.delete_entry(&profile_id, &entry_id) {
+                    eprintln!("ERROR menghapus kredensial: {e}");
+                }
+                let mut bw = bundle.state.borrow_mut();
+                bw.hide_revealed_password();
+                bw.sync_drawer(false);
+                bw.repaint();
+            }
+        }
         PendingModal::ConfirmDefaultBrowserUnregister => {
             let msg = concat!(
                 "Hapus registrasi Browserin dari daftar Default Apps Windows?\n\n",
@@ -9748,6 +9932,20 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
                     bw.run_sleep_tick();
                 }
+            } else if tid == TIMER_PASSWORD_REVEAL {
+                let _ = KillTimer(Some(hwnd), TIMER_PASSWORD_REVEAL);
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.hide_revealed_password();
+                    bw.sync_drawer(false);
+                    bw.repaint();
+                }
+            } else if tid == TIMER_CLIPBOARD_CLEAR {
+                let _ = KillTimer(Some(hwnd), TIMER_CLIPBOARD_CLEAR);
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    if let Some(expected) = bw.clipboard_secret.take() {
+                        clear_clipboard_if_matches(bw.hwnd, &expected);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -9987,6 +10185,30 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
             return;
         }
         let _ = EmptyClipboard();
+        // Audit item 10: keep copied vault passwords out of clipboard
+        // monitors/history. This helper's only caller copies vault
+        // passwords, so the exclusion applies to everything written here.
+        let excl_fmt = RegisterClipboardFormatW(
+            w!("ExcludeClipboardContentsFromMonitorProcessing"),
+        );
+        if excl_fmt != 0 {
+            let _ = SetClipboardData(u32::from(excl_fmt), None);
+        }
+        let no_hist_fmt = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        if no_hist_fmt != 0 {
+            if let Ok(hmem2) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) {
+                let ptr2 = GlobalLock(hmem2) as *mut u32;
+                if ptr2.is_null() {
+                    let _ = GlobalFree(Some(hmem2));
+                } else {
+                    *ptr2 = 0;
+                    let _ = GlobalUnlock(hmem2);
+                    if SetClipboardData(u32::from(no_hist_fmt), Some(hmem2)).is_err() {
+                        let _ = GlobalFree(Some(hmem2));
+                    }
+                }
+            }
+        }
         let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
             let _ = CloseClipboard();
             return;
@@ -10003,6 +10225,45 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
             let _ = GlobalFree(Some(hmem));
         }
         let _ = CloseClipboard();
+    }
+}
+
+fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return None;
+        }
+        let handle = GetClipboardData(13).ok();
+        let text = handle.and_then(|h| {
+            let ptr = GlobalLock(h) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0_usize;
+            while len < 8192 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(h);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+/// Empties the clipboard only when it still holds exactly `expected`
+/// (audit item 10 auto-clear); newer clipboard content is left untouched.
+fn clear_clipboard_if_matches(hwnd: HWND, expected: &str) {
+    if read_clipboard_text(hwnd).as_deref() != Some(expected) {
+        return;
+    }
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
     }
 }
 

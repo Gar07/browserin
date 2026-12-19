@@ -24,7 +24,9 @@ use crate::profile::{
     update_profile_dns_record, update_profile_record, DnsMode, EPHEMERAL_BADGE_COLOR,
     PROFILE_COLOR_PRESETS, ProxyMode,
 };
-use crate::profile_transfer::{export_profile_dir_to_zip, import_profile_zip_to_dir};
+use crate::profile_transfer::{
+    export_profile_dir_to_zip, import_profile_archive_to_dir,
+};
 use crate::runtime_check::{validate_webview2_version, MIN_WEBVIEW2_MAJOR};
 use crate::state::{
     compute_dedup_memory_mb, compute_idle_sleep_candidates, feature_allowed_in_mode,
@@ -390,6 +392,11 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
         "profile_export_zip" => {
             let pid = sanitize_profile_key(payload["profileId"].as_str().unwrap_or_default());
             let dest = PathBuf::from(payload["destZip"].as_str().unwrap_or_default());
+            // Audit item 5: exports are passphrase-encrypted; the caller
+            // must supply `passphrase` (min. 10 chars, enforced in core).
+            let passphrase = payload["passphrase"]
+                .as_str()
+                .ok_or_else(|| "Passphrase ekspor wajib diisi.".to_string())?;
             let rec = find_profile_record(
                 &core.profiles_dir,
                 &core.profiles_store_path,
@@ -397,16 +404,22 @@ pub fn dispatch_on_context(core: &CoreContext, op: &str, payload: Value) -> Resu
                 &pid,
             )
             .ok_or_else(|| "Profil tidak ditemukan".to_string())?;
-            export_profile_dir_to_zip(&rec, &profile_data_dir(&core.profiles_dir, &rec.id), &dest)?;
+            export_profile_dir_to_zip(
+                &rec,
+                &profile_data_dir(&core.profiles_dir, &rec.id),
+                &dest,
+                passphrase,
+            )?;
             Ok(json!({ "exported": true }))
         }
         "profile_import_zip" => {
             let src = PathBuf::from(payload["srcZip"].as_str().unwrap_or_default());
-            let rec = import_profile_zip_to_dir(
-                &src,
+            let rec = import_profile_archive_to_dir(
                 &core.profiles_dir,
                 &core.profiles_store_path,
                 &core.profile_names_path,
+                &src,
+                payload["passphrase"].as_str(),
             )?;
             Ok(serde_json::to_value(rec).map_err(|e| e.to_string())?)
         }
