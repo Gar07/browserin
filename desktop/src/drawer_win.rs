@@ -26,16 +26,17 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetWindowLongPtrW,
     GetWindowTextW, RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GWL_STYLE,
-    GWLP_USERDATA, HTCLIENT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT,
+    SetWindowTextW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+    GWLP_USERDATA, HTCLIENT, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WM_CHAR,
+    WM_COMMAND, WM_CTLCOLOREDIT,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
     WM_PARENTNOTIFY, WM_SETCURSOR, WM_SETFONT, WM_SIZE, HWND_TOP, WNDCLASSEXW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 
 use crate::d2d::{
-    arrow_cursor, dip_to_px, px_to_dip, set_pointer_cursor, D2dFactorySet, LogicalRect,
+    arrow_cursor, decode_png_bitmap, dip_to_px, px_to_dip, set_pointer_cursor, D2dFactorySet,
+    LogicalRect,
 };
 use crate::drawer::{
     clamp_drawer_scroll, has_pinned_subbar, paint_drawer, AiImageBitmapCache, DrawerAction,
@@ -55,6 +56,12 @@ struct DrawerInner {
     parent_hwnd: HWND,
     hwnd: HWND,
     edit_hwnd: HWND,
+    /// Dedicated multi-line EDIT for the AI prompt box. The search
+    /// EDIT above stays single-line; switching an EDIT between
+    /// single-/multi-line via GWL_STYLE after creation does not
+    /// reliably change its internal behavior, so each gets its own
+    /// control created with the right style from the start.
+    prompt_hwnd: HWND,
     edit_font: HFONT,
     edit_brush: Cell<HBRUSH>,
     tx: Sender<AppEvent>,
@@ -121,6 +128,7 @@ impl FloatingDrawer {
             parent_hwnd,
             hwnd: HWND::default(),
             edit_hwnd: HWND::default(),
+            prompt_hwnd: HWND::default(),
             edit_font,
             edit_brush: Cell::new(edit_brush),
             tx,
@@ -182,9 +190,34 @@ impl FloatingDrawer {
             ed
         };
 
+        let prompt_hwnd = unsafe {
+            let ed = CreateWindowExW(
+                Default::default(),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD
+                    | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+                        ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32,
+                    ),
+                12,
+                96,
+                220,
+                70,
+                Some(hwnd),
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap_or_default();
+            SendMessageW(ed, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+            let _ = SetWindowSubclass(ed, Some(drawer_edit_subclass_proc), 1, hwnd.0 as usize);
+            ed
+        };
+
         let inner_mut = unsafe { &mut *(Rc::as_ptr(&inner) as *mut DrawerInner) };
         inner_mut.hwnd = hwnd;
         inner_mut.edit_hwnd = edit_hwnd;
+        inner_mut.prompt_hwnd = prompt_hwnd;
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr);
         }
@@ -198,6 +231,7 @@ impl FloatingDrawer {
             let _ = DeleteObject(self.inner.edit_brush.get().into());
             self.inner.edit_brush.set(CreateSolidBrush(palette.omnibox_bg_ref));
             let _ = InvalidateRect(Some(self.inner.edit_hwnd), None, true);
+            let _ = InvalidateRect(Some(self.inner.prompt_hwnd), None, true);
         }
         if self.inner.visible.get() {
             unsafe {
@@ -210,12 +244,24 @@ impl FloatingDrawer {
         self.inner.suppress_edit.set(true);
         unsafe {
             let _ = SetWindowTextW(self.inner.edit_hwnd, w!(""));
+            let _ = SetWindowTextW(self.inner.prompt_hwnd, w!(""));
         }
         self.inner.suppress_edit.set(false);
     }
 
     pub fn read_edit_text(&self) -> String {
-        get_edit_text(self.inner.edit_hwnd)
+        let is_ai = self
+            .inner
+            .snapshot
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.active == DrawerTab::AiAssistant);
+        let hwnd = if is_ai {
+            self.inner.prompt_hwnd
+        } else {
+            self.inner.edit_hwnd
+        };
+        get_edit_text(hwnd)
     }
 
     pub fn hide(&self) {
@@ -271,9 +317,14 @@ impl FloatingDrawer {
                 _ => "",
             };
             let cue_w = HSTRING::from(cue);
+            let cue_target = if snapshot.active == DrawerTab::AiAssistant {
+                self.inner.prompt_hwnd
+            } else {
+                self.inner.edit_hwnd
+            };
             unsafe {
                 let _ = SendMessageW(
-                    self.inner.edit_hwnd,
+                    cue_target,
                     0x1501,
                     Some(WPARAM(1)),
                     Some(LPARAM(cue_w.as_ptr() as isize)),
@@ -324,25 +375,6 @@ impl DrawerInner {
         let w_dip = px_to_dip((rc.right - rc.left).max(1), dpi);
         let card_w = (w_dip - 28.0).max(120.0);
         let sub_y = 44.0 + 15.0;
-        // The shared EDIT is single-line (auto-hscroll) for the search
-        // tabs and multi-line for the AI prompt box; switch its style
-        // to match the active tab. Positions computed below pass
-        // SWP_FRAMECHANGED so the frame is recalculated on a switch.
-        let multi = matches!(tab, Some(DrawerTab::AiAssistant));
-        let cur_style = unsafe { GetWindowLongPtrW(self.edit_hwnd, GWL_STYLE) } as u32;
-        let scroll_bits =
-            ES_AUTOHSCROLL as u32 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32;
-        let want_bits = if multi {
-            ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32
-        } else {
-            ES_AUTOHSCROLL as u32
-        };
-        let new_style = (cur_style & !scroll_bits) | want_bits;
-        if new_style != cur_style {
-            unsafe {
-                SetWindowLongPtrW(self.edit_hwnd, GWL_STYLE, new_style as isize);
-            }
-        }
         unsafe {
             match tab {
                 Some(DrawerTab::Bookmarks)
@@ -350,6 +382,7 @@ impl DrawerInner {
                 | Some(DrawerTab::Profiles)
                 | Some(DrawerTab::Downloads)
                 | Some(DrawerTab::DeveloperToolbox) => {
+                    let _ = ShowWindow(self.prompt_hwnd, SW_HIDE);
                     let _ = SetWindowPos(
                         self.edit_hwnd,
                         None,
@@ -357,24 +390,26 @@ impl DrawerInner {
                         dip_to_px(sub_y, dpi),
                         dip_to_px((card_w - 64.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 Some(DrawerTab::AiAssistant) => {
                     // Multi-line prompt box below the Chat/Image subtab
                     // strip (header 44 + strip 36 + box top padding 9 +
                     // inset 7), sized to the backdrop in drawer.rs.
+                    let _ = ShowWindow(self.edit_hwnd, SW_HIDE);
                     let _ = SetWindowPos(
-                        self.edit_hwnd,
+                        self.prompt_hwnd,
                         None,
                         dip_to_px(20.0, dpi),
                         dip_to_px(96.0, dpi),
                         dip_to_px((card_w - 12.0).max(60.0), dpi),
                         dip_to_px((AI_PROMPT_BOX_H - 14.0).max(20.0), dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 Some(DrawerTab::Workspaces) => {
+                    let _ = ShowWindow(self.prompt_hwnd, SW_HIDE);
                     let _ = SetWindowPos(
                         self.edit_hwnd,
                         None,
@@ -382,11 +417,12 @@ impl DrawerInner {
                         dip_to_px(sub_y, dpi),
                         dip_to_px((card_w - 114.0).max(60.0), dpi),
                         dip_to_px(20.0, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 _ => {
                     let _ = ShowWindow(self.edit_hwnd, SW_HIDE);
+                    let _ = ShowWindow(self.prompt_hwnd, SW_HIDE);
                 }
             }
         }
@@ -425,6 +461,23 @@ impl DrawerInner {
         let prev_bmax = self.bottom_max_scroll.get();
         let clamped_bpre = self.bottom_scroll_y.get().clamp(0.0, prev_bmax.max(0.0));
         self.bottom_scroll_y.set(clamped_bpre);
+
+        // Decode AI result images before BeginDraw so the first
+        // paint that shows a new image does no file I/O or WIC
+        // work mid-draw; paint_drawer then only hits the cache.
+        if snap.active == DrawerTab::AiAssistant {
+            let mut cache = self.ai_image_cache.borrow_mut();
+            for img in &snap.ai_images {
+                if let Some(path) = &img.file_path {
+                    if !cache.contains_key(path) {
+                        let decoded = std::fs::read(path)
+                            .ok()
+                            .and_then(|bytes| decode_png_bitmap(&self.factories, &rt, &bytes));
+                        cache.insert(path.clone(), decoded);
+                    }
+                }
+            }
+        }
 
         unsafe {
             rt.SetDpi(dpi as f32, dpi as f32);
@@ -519,14 +572,10 @@ unsafe extern "system" fn drawer_edit_subclass_proc(
 ) -> LRESULT {
     let drawer_hwnd = HWND(ref_data as *mut _);
     let ptr = GetWindowLongPtrW(drawer_hwnd, GWLP_USERDATA) as *const DrawerInner;
-    let is_ai = !ptr.is_null()
-        && unsafe {
-            (*ptr)
-                .snapshot
-                .borrow()
-                .as_ref()
-                .is_some_and(|s| s.active == DrawerTab::AiAssistant)
-        };
+    // The dedicated multi-line EDIT is the AI prompt box; that
+    // alone (by window handle, no snapshot borrow) decides the
+    // Enter behavior in the subclass below.
+    let is_ai = !ptr.is_null() && unsafe { hwnd == (*ptr).prompt_hwnd };
     if msg == WM_CHAR && matches!(wparam.0, 0x09 | 0x1B) {
         return LRESULT(0);
     }
