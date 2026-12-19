@@ -195,4 +195,3 @@ pub(super) fn wrap_text_for_drawer(
     lines
 }
 
-#[allow(clippy::too_many_arguments)]

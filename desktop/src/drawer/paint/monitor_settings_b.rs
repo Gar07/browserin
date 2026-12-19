@@ -65,19 +65,6 @@ pub(super) fn paint_monitor_settings_b1(
             format!("{kbps} KB/s")
         }
     };
-    let (cur_vol, cur_eff_muted) = data.prefs.effective_audio_state();
-    let sound_status_val = if data.prefs.sound_muted { "Dibisukan" } else { "Aktif" };
-    let sound_vol_val = if cur_eff_muted && cur_vol == 0 {
-        "0% (Bisu)".to_string()
-    } else {
-        format!("{cur_vol}%")
-    };
-    let lock_status_val = if data.lock_enabled { "Aktif" } else { "Nonaktif" };
-    let auto_lock_val = if data.prefs.auto_lock_minutes == 0 {
-        "Mati".to_string()
-    } else {
-        format!("{} menit", data.prefs.auto_lock_minutes)
-    };
 
     // 2b. Ad Blocker & Whitelist Domain
     let h_ab = draw_setting_group_card(
@@ -409,6 +396,19 @@ pub(super) fn paint_monitor_settings_b2(
     mut y: f32,
     mut unscroll_h: f32,
 ) -> (f32, f32) {
+    let (cur_vol, cur_eff_muted) = data.prefs.effective_audio_state();
+    let sound_status_val = if data.prefs.sound_muted { "Dibisukan" } else { "Aktif" };
+    let sound_vol_val = if cur_eff_muted && cur_vol == 0 {
+        "0% (Bisu)".to_string()
+    } else {
+        format!("{cur_vol}%")
+    };
+    let lock_status_val = if data.lock_enabled { "Aktif" } else { "Nonaktif" };
+    let auto_lock_val = if data.prefs.auto_lock_minutes == 0 {
+        "Mati".to_string()
+    } else {
+        format!("{} menit", data.prefs.auto_lock_minutes)
+    };
     // 4. Suara Universal
     let h4 = draw_setting_group_card(
         rt,
