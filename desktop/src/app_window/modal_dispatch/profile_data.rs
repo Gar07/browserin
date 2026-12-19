@@ -142,15 +142,14 @@ pub(super) fn modal_profile_data(bundle: &WindowBundle, modal: PendingModal, hwn
             }
         }
 
-        PendingModal::DeleteProfile(pid) => {
-            if show_confirm_modal(
-                hwnd,
-                factories,
-                palette,
-                "Hapus Profil",
-                "Hapus permanen profil beserta seluruh data sesinya?",
-                "Hapus Profil",
-            ) {
+        PendingModal::DeleteProfile(pid) if show_confirm_modal(
+            hwnd,
+            factories,
+            palette,
+            "Hapus Profil",
+            "Hapus permanen profil beserta seluruh data sesinya?",
+            "Hapus Profil",
+        ) => {
                 let mut bw = bundle.state.borrow_mut();
                 let matching: Vec<String> = bw
                     .tabs
@@ -197,7 +196,6 @@ pub(super) fn modal_profile_data(bundle: &WindowBundle, modal: PendingModal, hwn
                 };
                 bw.sync_drawer(false);
                 bw.repaint();
-            }
         }
         _ => {}
     }
