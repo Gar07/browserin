@@ -222,7 +222,7 @@ pub(super) fn parse_svg_ops(d: &str) -> Vec<SvgOp> {
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_svg_path(
+pub(super) unsafe fn draw_svg_path(
     f: &D2dFactorySet,
     rt: &ID2D1HwndRenderTarget,
     brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
