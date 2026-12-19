@@ -784,11 +784,9 @@ impl TabWebView {
     pub fn execute_script_with_result(&self, src: &str, hwnd: HWND, tx: Sender<AppEvent>) {
         let script = windows::core::HSTRING::from(src);
         let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, result| {
-            let text = if result.is_null() {
-                String::new()
-            } else {
-                take_pwstr(result)
-            };
+            // webview2-com delivers the script result as a String
+            // (already converted from the native PWSTR).
+            let text = result;
             // ExecuteScript results are JSON: a returned string is a
             // quoted JSON string; a returned object is raw JSON text.
             let outer: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
