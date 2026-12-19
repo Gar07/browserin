@@ -10,17 +10,15 @@ impl BrowserWindow {
                     // Hidden AI controllers: kick off any queued
                     // navigation now that the controller exists.
                     if tab_id == AI_TEXT_CTRL_ID {
-                        if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                            if let Some(url) = self.ai_pending_text_url.take() {
-                                ctrl.navigate(&url);
-                            } else if self.ai_pending_text_prompt.is_some() {
+                        if self.ai_chat_busy {
+                            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
                                 ctrl.navigate(AI_TEXT_GENERATOR_URL);
                             }
                         }
                     } else if tab_id == AI_IMAGE_CTRL_ID {
-                        if let Some(url) = self.ai_pending_image_url.take() {
+                        if self.ai_image_busy {
                             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                                ctrl.navigate(&url);
+                                ctrl.navigate(AI_IMAGE_GENERATOR_URL);
                             }
                         }
                     }
@@ -40,14 +38,14 @@ impl BrowserWindow {
                         self.ai_chat_busy = false;
                         self.ai_chat_status = format!("Gagal memuat AI: {error}");
                         self.ai_pending_text_prompt = None;
-                        self.ai_pending_text_url = None;
+                        self.stop_ai_poll_if_idle();
                         if self.drawer.is_some() {
                             self.sync_drawer(false);
                         }
                     } else if tab_id == AI_IMAGE_CTRL_ID {
                         self.ai_image_busy = false;
                         self.ai_image_status = format!("Gagal memuat AI: {error}");
-                        self.ai_pending_image_url = None;
+                        self.stop_ai_poll_if_idle();
                         if self.drawer.is_some() {
                             self.sync_drawer(false);
                         }
@@ -163,14 +161,13 @@ impl BrowserWindow {
                         self.layout_children();
                     }
                     // AI assistant: on the hidden controllers, inject
-                    // the result poller and deliver any queued prompt.
+                    // the in-page poller (redundant with the shell
+                    // poll). Prompt delivery is shell-driven
+                    // (send-on-ready), so nothing is consumed here.
                     if success && pane == PaneRole::Desktop {
                         if base_id == AI_TEXT_CTRL_ID {
                             if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
                                 ctrl.execute_script(AI_TEXT_POLLER_JS);
-                                if let Some(prompt) = self.ai_pending_text_prompt.take() {
-                                    ctrl.execute_script(&ai_text_send_js(&prompt));
-                                }
                             }
                         } else if base_id == AI_IMAGE_CTRL_ID {
                             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
@@ -327,11 +324,11 @@ impl BrowserWindow {
                 } => {
                     self.handle_ai_page_text(&tab_id, &title, &url, &text, has_selection);
                 }
-                AppEvent::AiTextState { status, output } => {
-                    self.handle_ai_text_state(&status, &output);
+                AppEvent::AiTextState { status, output, ready, plugin } => {
+                    self.handle_ai_text_state(&status, &output, ready, plugin);
                 }
-                AppEvent::AiImageState { status } => {
-                    self.handle_ai_image_state(&status);
+                AppEvent::AiImageState { status, ready, plugin, images } => {
+                    self.handle_ai_image_state(&status, ready, plugin, &images);
                 }
                 AppEvent::AiImageDone { status, images } => {
                     self.handle_ai_image_done(&status, &images);

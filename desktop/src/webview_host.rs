@@ -60,7 +60,8 @@ use webview2_com::{
     ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler,
     FocusChangedEventHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
@@ -245,14 +246,24 @@ pub enum AppEvent {
     AiTextState {
         status: String,
         output: String,
+        /// Generator page API (`window.browserinText`) exists.
+        ready: bool,
+        /// Generator AI plugin (`root.generateText`) is callable.
+        plugin: bool,
     },
     /// Image generation state reported by the hidden AI image
     /// controller's poller script (generator `#statusEl` data-state).
     AiImageState {
         status: String,
+        /// Generator page API (`window.imgGen`) exists.
+        ready: bool,
+        /// Generator AI plugin (`root.generateImage`) is ready.
+        plugin: bool,
+        /// Finished data URLs, when the shell poll observed `done`.
+        images: Vec<String>,
     },
     /// Finished image generation: data URLs from the image generator
-    /// page (`window.imgGen.get()`), length-capped in the handler.
+    /// page (`window.imgGen.getImages()`), length-capped in the handler.
     AiImageDone {
         status: String,
         images: Vec<String>,
@@ -761,6 +772,71 @@ impl TabWebView {
         let script = windows::core::HSTRING::from(src);
         unsafe {
             let _ = self.core.ExecuteScript(&script, None);
+        }
+    }
+
+    /// Runs `src` and posts the parsed JSON result back as an
+    /// `AiTextState`/`AiImageState` event (selected by the result's
+    /// `kind` field). Used by the shell-side AI poller: driving the
+    /// poll from the shell (Win32 timer) instead of an in-page
+    /// `setInterval` keeps status flowing even when Chromium
+    /// throttles timers in the hidden 1x1 AI controllers.
+    pub fn execute_script_with_result(&self, src: &str, hwnd: HWND, tx: Sender<AppEvent>) {
+        let script = windows::core::HSTRING::from(src);
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, result| {
+            let text = if result.is_null() {
+                String::new()
+            } else {
+                take_pwstr(result)
+            };
+            // ExecuteScript results are JSON: a returned string is a
+            // quoted JSON string; a returned object is raw JSON text.
+            let outer: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            let inner = match outer.as_str() {
+                Some(s) => serde_json::from_str::<serde_json::Value>(s).unwrap_or(serde_json::Value::Null),
+                None => outer,
+            };
+            let cap = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+            match inner["kind"].as_str() {
+                Some("ai_text_poll") => {
+                    post_event(
+                        hwnd,
+                        &tx,
+                        AppEvent::AiTextState {
+                            status: cap(inner["status"].as_str().unwrap_or(""), 32),
+                            output: cap(inner["output"].as_str().unwrap_or(""), 100_000),
+                            ready: inner["ready"].as_bool().unwrap_or(false),
+                            plugin: inner["plugin"].as_bool().unwrap_or(false),
+                        },
+                    );
+                }
+                Some("ai_image_poll") => {
+                    let mut images: Vec<String> = Vec::new();
+                    if let Some(arr) = inner["images"].as_array() {
+                        for item in arr.iter().take(8) {
+                            let s = item.as_str().unwrap_or("");
+                            if !s.is_empty() {
+                                images.push(cap(s, 3_000_000));
+                            }
+                        }
+                    }
+                    post_event(
+                        hwnd,
+                        &tx,
+                        AppEvent::AiImageState {
+                            status: cap(inner["status"].as_str().unwrap_or(""), 32),
+                            ready: inner["ready"].as_bool().unwrap_or(false),
+                            plugin: inner["plugin"].as_bool().unwrap_or(false),
+                            images,
+                        },
+                    );
+                }
+                _ => {}
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = self.core.ExecuteScript(&script, Some(&handler));
         }
     }
 
@@ -3107,6 +3183,8 @@ fn wire_events(
                         AppEvent::AiTextState {
                             status: cap(val["status"].as_str().unwrap_or(""), 32),
                             output: cap(val["output"].as_str().unwrap_or(""), 100_000),
+                            ready: val["ready"].as_bool().unwrap_or(false),
+                            plugin: val["plugin"].as_bool().unwrap_or(false),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_state") {
@@ -3116,6 +3194,9 @@ fn wire_events(
                         &tx_msg,
                         AppEvent::AiImageState {
                             status: cap(val["status"].as_str().unwrap_or(""), 32),
+                            ready: val["ready"].as_bool().unwrap_or(false),
+                            plugin: val["plugin"].as_bool().unwrap_or(false),
+                            images: Vec::new(),
                         },
                     );
                 } else if val["kind"].as_str() == Some("roletab_ai_image_done") {

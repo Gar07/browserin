@@ -236,6 +236,7 @@ pub enum DrawerAction {
     SelectAiTab(AiSubTab),
     AiSendCurrent,
     AiStopCurrent,
+    AiOpenGeneratorTab,
     AiOpenImageFile(String),
 }
 
@@ -4546,12 +4547,14 @@ pub fn paint_drawer(
             y += 44.0;
             unscroll_h += 44.0;
 
-            if y - 44.0 + 30.0 >= scroll_top && y - 44.0 <= clip_bottom {
+            // Privacy note (below the context button; previously
+            // drawn on top of it due to a y-offset bug).
+            if y + 30.0 >= scroll_top && y <= clip_bottom {
                 draw_text(
                     rt,
                     &f.ui_11,
                     "Prompt & teks halaman yang dikirim ke AI keluar ke",
-                    LogicalRect::new(x, y - 44.0, card_w, 15.0),
+                    LogicalRect::new(x, y, card_w, 15.0),
                     pal.text_muted,
                     TextAlign::Left,
                 );
@@ -4559,11 +4562,22 @@ pub fn paint_drawer(
                     rt,
                     &f.ui_11,
                     "server Perchance (generator pihak ketiga).",
-                    LogicalRect::new(x, y - 29.0, card_w, 15.0),
+                    LogicalRect::new(x, y + 15.0, card_w, 15.0),
                     pal.text_muted,
                     TextAlign::Left,
                 );
             }
+            y += 30.0;
+            unscroll_h += 30.0;
+
+            // Manual fallback: open the generator as a visible tab.
+            let fb_r = LogicalRect::new(x, y, card_w, 32.0);
+            if y + 32.0 >= scroll_top && y <= clip_bottom {
+                draw_btn(rt, f, pal, fb_r, "Buka generator sebagai tab", false, false, body_hover);
+                push_clipped_hit(&mut hits, fb_r, DrawerAction::AiOpenGeneratorTab, scroll_top, clip_bottom);
+            }
+            y += 40.0;
+            unscroll_h += 40.0;
         }
     }
 

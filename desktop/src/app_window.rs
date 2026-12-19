@@ -167,6 +167,7 @@ const TIMER_PASSWORD_REVEAL: usize = 104;
 const TIMER_CLIPBOARD_CLEAR: usize = 105;
 const TIMER_SESSION_SAVE: usize = 106;
 const TIMER_AI_WATCHDOG: usize = 107;
+const TIMER_AI_POLL: usize = 108;
 /// How long a revealed vault password stays visible before auto-hiding.
 const PASSWORD_REVEAL_SECS: u64 = 15;
 /// How long a copied vault password stays on the clipboard before the
@@ -226,19 +227,35 @@ fn build_ai_text_url(prompt: &str) -> String {
 
 /// Poller injected into the hidden text-generator controller: reports
 /// `browserinText` status/output changes back to the shell bridge.
-const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var st=window.browserinText?window.browserinText.getStatus():'',out=window.browserinText?window.browserinText.getOutput():'';var key=st+'|'+out;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out});}}}catch(e){}},400);})();"#;
+const AI_TEXT_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';setInterval(function(){try{var bt=window.browserinText;var st=bt?bt.getStatus():'',out=bt?bt.getOutput():'';var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}var key=st+'|'+out+'|'+plugin;if(key!==last){last=key;if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_text_state',status:st,output:out,ready:!!bt,plugin:plugin});}}}catch(e){}},400);})();"#;
 
 /// Poller injected into the hidden image-generator controller: on a
 /// finished state it posts the generated data URLs to the shell.
-const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
+const AI_IMAGE_POLLER_JS: &str = r#"(function(){if(window.__brAiPoll)return;window.__brAiPoll=1;var last='';function grab(){try{if(window.imgGen&&typeof window.imgGen.getImages==='function')return window.imgGen.getImages()||[];}catch(e){}try{return Array.from(document.querySelectorAll('img.generated-image')).map(function(i){return{dataUrl:i.src,src:i.src};});}catch(e){return[];}}setInterval(async function(){try{var el=document.querySelector('[data-testid="status"]');var st=el?el.dataset.state:'';if(!st||st===last)return;last=st;var imgs=[];if(st==='done'||st==='stopped'||st==='error'){imgs=grab();var tries=0;while(!imgs.length&&tries<15){await new Promise(function(r){setTimeout(r,400);});imgs=grab();tries++;}}if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage({kind:'roletab_ai_image_state',status:st,ready:!!window.imgGen,plugin:window.__imgGenReady===true});if(st==='done'||st==='stopped'||st==='error'){window.chrome.webview.postMessage({kind:'roletab_ai_image_done',status:st,images:imgs.map(function(i){return i.dataUrl||i.src||'';})});}}}catch(e){}},600);})();"#;
 
-/// Script that waits for the text generator's AI plugin and then
-/// sends `prompt` through its public `browserinText.sendPrompt` API.
-fn ai_text_send_js(prompt: &str) -> String {
+/// Shell-driven poll script for the hidden text controller. Returns
+/// a JSON string describing generator readiness + current status/
+/// output. Executed periodically by the shell (Win32 timer) via
+/// `execute_script_with_result`, so it does not depend on in-page
+/// timers, which Chromium throttles in hidden/occluded pages.
+const AI_TEXT_POLL_JS: &str = r#"(function(){try{if(!window.browserinText)return JSON.stringify({kind:'ai_text_poll',status:'',output:'',ready:false,plugin:false});var plugin=false;try{plugin=typeof root!=='undefined'&&typeof root.generateText==='function';}catch(e){}return JSON.stringify({kind:'ai_text_poll',status:window.browserinText.getStatus()||'',output:window.browserinText.getOutput()||'',ready:true,plugin:plugin});}catch(e){return JSON.stringify({kind:'ai_text_poll',status:'error',output:String(e&&e.message||e),ready:false,plugin:false});}})()"#;
+
+/// Shell-driven poll script for the hidden image controller.
+const AI_IMAGE_POLL_JS: &str = r#"(function(){try{var api=window.imgGen;if(!api)return JSON.stringify({kind:'ai_image_poll',status:'',ready:false,plugin:false,images:[]});var plugin=false;try{plugin=window.__imgGenReady===true;}catch(e){}var st='';try{var el=document.querySelector('[data-testid=status]');st=el?el.dataset.state:'';}catch(e){}if(!st){try{st=api.getState().state||'';}catch(e){}}var imgs=[];if(st==='done'||st==='stopped'){try{imgs=(api.getImages()||[]).map(function(i){return i.dataUrl||i.src||'';});}catch(e){}}return JSON.stringify({kind:'ai_image_poll',status:st||'',ready:true,plugin:plugin,images:imgs});}catch(e){return JSON.stringify({kind:'ai_image_poll',status:'error',ready:false,plugin:false,images:[]});}})()"#;
+
+/// Script that sends `prompt` through the text generator's public
+/// `browserinText.sendPrompt` API. Executed by the shell once the
+/// shell poll reports the generator's AI plugin ready.
+fn ai_text_send_now_js(prompt: &str) -> String {
     let json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());
-    format!(
-        "(function(){{var p={json};var n=0;var iv=setInterval(function(){{n++;var ready=false;try{{ready=!!(window.browserinText&&typeof root!=='undefined'&&typeof root.generateText==='function');}}catch(e){{}}if(ready||n>150){{clearInterval(iv);if(window.browserinText){{window.browserinText.sendPrompt(p);}}}} }},200);}})();"
-    )
+    format!("(function(){{if(window.browserinText)window.browserinText.sendPrompt({json});}})();")
+}
+
+/// Script that starts one image generation through the image
+/// generator's public `imgGen.generate({prompt, count})` API.
+fn ai_image_generate_js(prompt: &str) -> String {
+    let json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());
+    format!("(function(){{if(window.imgGen)window.imgGen.generate({{prompt:{json},count:1}});}})();")
 }
 
 fn decode_base64(s: &str) -> Option<Vec<u8>> {
@@ -1300,14 +1317,13 @@ pub struct BrowserWindow {
     /// Env key (`data_dir|proxy`) the hidden AI controllers were
     /// spawned with; recreated when it no longer matches the profile.
     ai_env_key: Option<String>,
-    /// Chat prompt waiting for the hidden controller's NavCompleted.
+    /// Chat prompt waiting to be sent once the text generator's AI
+    /// plugin reports ready (shell-side send-on-ready poll).
     ai_pending_text_prompt: Option<String>,
-    /// Chat URL (`?prompt=&auto=1`) waiting for the hidden controller
-    /// to be created (short/medium prompts use the generator's own
-    /// URL auto-send, which waits for its AI plugin internally).
-    ai_pending_text_url: Option<String>,
-    /// Image URL waiting for the hidden controller to be created.
-    ai_pending_image_url: Option<String>,
+    /// Whether the current chat prompt has been sent to the page.
+    ai_text_sent: bool,
+    /// Whether the current image prompt has been sent to the page.
+    ai_image_sent: bool,
     pending_dns_profiles: HashSet<String>,
     pending_proxy_profiles: HashSet<String>,
     pending_dns_respawns: Vec<(String, String, String)>,
@@ -1643,8 +1659,8 @@ pub fn create_browser_window(
         ai_last_image_prompt: String::new(),
         ai_env_key: None,
         ai_pending_text_prompt: None,
-        ai_pending_text_url: None,
-        ai_pending_image_url: None,
+        ai_text_sent: false,
+        ai_image_sent: false,
         pending_dns_profiles: HashSet::new(),
         pending_proxy_profiles: HashSet::new(),
         pending_dns_respawns: Vec::new(),
@@ -2058,9 +2074,12 @@ impl BrowserWindow {
             ctrl.close();
             self.controllers.borrow_mut().remove(id);
             self.ai_env_key = None;
-            self.ai_pending_text_prompt = None;
-            self.ai_pending_text_url = None;
-            self.ai_pending_image_url = None;
+            // The pending chat prompt is intentionally kept: if a
+            // request was in flight, the recreated controller will
+            // navigate to the generator and the shell poll will
+            // (re)send once its plugin is ready (sent flags reset).
+            self.ai_text_sent = false;
+            self.ai_image_sent = false;
         }
         self.ai_env_key = Some(key);
         let core_ref = self.core.clone();
@@ -2118,9 +2137,10 @@ impl BrowserWindow {
     }
 
     /// Queues a chat prompt for the hidden text controller. The
-    /// prompt is delivered on that controller's NavCompleted via its
-    /// `browserinText.sendPrompt` API; streaming replies come back
-    /// through the injected poller (`roletab_ai_text_state`).
+    /// shell poller (Win32 timer + ExecuteScript results) watches
+    /// the generator page and sends the prompt via its public
+    /// `browserinText.sendPrompt` API once its AI plugin is ready;
+    /// streaming replies come back through the same poll.
     fn ai_send_chat(&mut self, prompt: &str) {
         if self.ai_chat_busy {
             eprintln!("AI chat: send ignored while busy");
@@ -2136,46 +2156,27 @@ impl BrowserWindow {
         });
         self.ai_chat_busy = true;
         self.ai_chat_status = "Memuat AI...".to_string();
-        self.ai_pending_text_prompt = None;
-        self.ai_pending_text_url = None;
-        // Short/medium prompts use the generator's own URL auto-send
-        // (`?prompt=&auto=1`), which waits for its AI plugin
-        // internally before sending. Long prompts (page context)
-        // are injected on NavCompleted to avoid URL length limits.
-        // Pending state is stored only after `ensure_ai_controller`
-        // returns: its env-mismatch cleanup clears pending fields,
-        // so storing before the call could drop the queued request.
-        if prompt.chars().count() <= 3000 {
-            let url = build_ai_text_url(prompt);
-            if self.ensure_ai_controller(false) {
-                if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
-                    ctrl.navigate(&url);
-                } else {
-                    eprintln!("AI chat: controller vanished before navigate");
-                    self.ai_pending_text_url = Some(url);
-                }
-            } else {
-                self.ai_pending_text_url = Some(url);
-            }
-        } else if self.ensure_ai_controller(false) {
+        self.ai_text_sent = false;
+        let live = self.ensure_ai_controller(false);
+        self.ai_pending_text_prompt = Some(prompt.to_string());
+        if live {
             if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
                 ctrl.navigate(AI_TEXT_GENERATOR_URL);
             } else {
                 eprintln!("AI chat: controller vanished before navigate");
-                self.ai_pending_text_prompt = Some(prompt.to_string());
             }
-        } else {
-            self.ai_pending_text_prompt = Some(prompt.to_string());
         }
         self.arm_ai_watchdog();
+        self.arm_ai_poll();
         if self.drawer.is_some() {
             self.sync_drawer(false);
         }
     }
 
-    /// Queues an image prompt for the hidden image controller, which
-    /// auto-generates from its `?prompt=&auto=1` URL; the finished
-    /// data URLs are posted back by the injected poller.
+    /// Queues an image prompt for the hidden image controller. The
+    /// shell poller waits for the generator's `imgGen` plugin and
+    /// then starts generation via `imgGen.generate({prompt, count})`;
+    /// finished data URLs are read back by the same poll.
     fn ai_send_image(&mut self, prompt: &str) {
         if self.ai_image_busy {
             eprintln!("AI image: send ignored while busy");
@@ -2189,17 +2190,16 @@ impl BrowserWindow {
         });
         self.ai_image_busy = true;
         self.ai_image_status = "Memuat AI...".to_string();
-        let url = build_ai_image_url(prompt);
+        self.ai_image_sent = false;
         if self.ensure_ai_controller(true) {
             if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
-                ctrl.navigate(&url);
+                ctrl.navigate(AI_IMAGE_GENERATOR_URL);
             } else {
                 eprintln!("AI image: controller vanished before navigate");
             }
-        } else {
-            self.ai_pending_image_url = Some(url);
         }
         self.arm_ai_watchdog();
+        self.arm_ai_poll();
         if self.drawer.is_some() {
             self.sync_drawer(false);
         }
@@ -2244,9 +2244,41 @@ impl BrowserWindow {
             }
             changed = true;
         }
+        self.stop_ai_poll_if_idle();
         if changed && self.drawer.is_some() {
             self.sync_drawer(false);
         }
+    }
+
+    /// Arms the shell-side AI poll (700 ms): each tick executes a
+    /// small status script in the busy hidden controller(s) and the
+    /// JSON result returns as an `AiTextState`/`AiImageState` event.
+    fn arm_ai_poll(&mut self) {
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_AI_POLL, 700, None);
+        }
+    }
+
+    fn stop_ai_poll_if_idle(&mut self) {
+        if !self.ai_chat_busy && !self.ai_image_busy {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_AI_POLL);
+            }
+        }
+    }
+
+    fn ai_poll_tick(&mut self) {
+        if self.ai_chat_busy {
+            if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                ctrl.execute_script_with_result(AI_TEXT_POLL_JS, self.hwnd, self.tx.clone());
+            }
+        }
+        if self.ai_image_busy {
+            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                ctrl.execute_script_with_result(AI_IMAGE_POLL_JS, self.hwnd, self.tx.clone());
+            }
+        }
+        self.stop_ai_poll_if_idle();
     }
 
     fn ai_stop_current(&mut self) {
@@ -2299,8 +2331,9 @@ impl BrowserWindow {
         self.sync_drawer(false);
     }
 
-    fn handle_ai_text_state(&mut self, status: &str, output: &str) {
-        if matches!(status, "done" | "error" | "stopped") {
+    fn handle_ai_text_state(&mut self, status: &str, output: &str, ready: bool, plugin: bool) {
+        let terminal = matches!(status, "done" | "error" | "stopped");
+        if terminal {
             self.disarm_ai_watchdog();
         }
         match status {
@@ -2320,39 +2353,81 @@ impl BrowserWindow {
                 self.ai_chat_busy = false;
                 self.ai_chat_status = "Dihentikan".to_string();
             }
-            _ => {}
+            _ => {
+                if self.ai_chat_busy {
+                    self.ai_chat_status = if !ready {
+                        "Memuat generator AI...".to_string()
+                    } else if !plugin {
+                        "Menunggu plugin AI generator...".to_string()
+                    } else if self.ai_text_sent {
+                        "AI sedang menulis...".to_string()
+                    } else {
+                        "Mengirim ke AI...".to_string()
+                    };
+                }
+            }
+        }
+        // Send-on-ready: the shell poll observed the generator's AI
+        // plugin callable, so deliver the queued prompt now (once).
+        if self.ai_chat_busy && plugin && !self.ai_text_sent {
+            if let Some(prompt) = self.ai_pending_text_prompt.take() {
+                if let Some(ctrl) = self.controllers.borrow().get(AI_TEXT_CTRL_ID).cloned() {
+                    ctrl.execute_script(&ai_text_send_now_js(&prompt));
+                }
+                self.ai_text_sent = true;
+            }
         }
         if !output.is_empty() {
             if let Some(last) = self.ai_chat.iter_mut().rev().find(|e| !e.user) {
                 last.text = output.to_string();
             }
         }
+        if terminal {
+            self.stop_ai_poll_if_idle();
+        }
         if self.drawer.is_some() {
             self.sync_drawer(false);
         }
     }
 
-    fn handle_ai_image_state(&mut self, status: &str) {
-        if matches!(status, "error" | "stopped") {
-            self.disarm_ai_watchdog();
-        }
+    fn handle_ai_image_state(&mut self, status: &str, ready: bool, plugin: bool, images: &[String]) {
         match status {
+            "done" => {
+                // `done` with no images yet: keep polling; the next
+                // shell poll tick will fetch the finished <img>s.
+                if !images.is_empty() {
+                    self.handle_ai_image_done("done", images);
+                }
+                return;
+            }
+            "error" | "stopped" => {
+                self.handle_ai_image_done(status, &[]);
+                return;
+            }
             "generating" | "loading" => {
                 self.ai_image_busy = true;
                 self.ai_image_status = "Membuat gambar...".to_string();
             }
-            "done" => {
-                self.ai_image_status = "Selesai".to_string();
+            _ => {
+                if self.ai_image_busy {
+                    self.ai_image_status = if !ready {
+                        "Memuat generator AI...".to_string()
+                    } else if !plugin {
+                        "Menunggu plugin AI generator...".to_string()
+                    } else if self.ai_image_sent {
+                        "Membuat gambar...".to_string()
+                    } else {
+                        "Mengirim ke AI...".to_string()
+                    };
+                }
             }
-            "error" => {
-                self.ai_image_busy = false;
-                self.ai_image_status = "Gagal".to_string();
+        }
+        // Generate-on-ready (once per request).
+        if self.ai_image_busy && plugin && !self.ai_image_sent {
+            if let Some(ctrl) = self.controllers.borrow().get(AI_IMAGE_CTRL_ID).cloned() {
+                ctrl.execute_script(&ai_image_generate_js(&self.ai_last_image_prompt.clone()));
             }
-            "stopped" => {
-                self.ai_image_busy = false;
-                self.ai_image_status = "Dihentikan".to_string();
-            }
-            _ => {}
+            self.ai_image_sent = true;
         }
         if self.drawer.is_some() {
             self.sync_drawer(false);
@@ -2412,6 +2487,7 @@ impl BrowserWindow {
                 }
             }
         }
+        self.stop_ai_poll_if_idle();
         if self.drawer.is_some() {
             self.sync_drawer(false);
         }
@@ -6738,6 +6814,32 @@ impl BrowserWindow {
                 self.ai_stop_current();
                 self.sync_drawer(false);
             }
+            DrawerAction::AiOpenGeneratorTab => {
+                // Manual fallback: open the generator as a visible
+                // tab (e.g. when the hidden controller path fails),
+                // carrying the last prompt when it fits in a URL.
+                let (pid, eph) = self.ai_profile_pair();
+                let url = match self.ai_subtab {
+                    AiSubTab::Chat => {
+                        let last = self.ai_chat.iter().rev().find(|e| e.user).map(|e| e.text.clone());
+                        match last {
+                            Some(p) if p.chars().count() <= 3000 => build_ai_text_url(&p),
+                            _ => AI_TEXT_GENERATOR_URL.to_string(),
+                        }
+                    }
+                    AiSubTab::Image => {
+                        if self.ai_last_image_prompt.is_empty() {
+                            AI_IMAGE_GENERATOR_URL.to_string()
+                        } else {
+                            build_ai_image_url(&self.ai_last_image_prompt.clone())
+                        }
+                    }
+                };
+                self.drawer = None;
+                self.drawer_win.hide();
+                self.layout_children();
+                self.open_tab(pid, eph, Some(&url));
+            }
             DrawerAction::AiOpenImageFile(path) => {
                 let p = PathBuf::from(&path);
                 match local_path_to_file_url(&p) {
@@ -7546,6 +7648,10 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(mut bw) = bundle.state.try_borrow_mut() {
                     bw.ai_watchdog_tick();
                 }
+            } else if tid == TIMER_AI_POLL {
+                if let Ok(mut bw) = bundle.state.try_borrow_mut() {
+                    bw.ai_poll_tick();
+                }
             }
             LRESULT(0)
         }
@@ -7915,16 +8021,18 @@ mod tests {
         assert_eq!(bytes, b"hello");
         assert_eq!(ext, "jpg");
         assert!(decode_image_data_url("bukan-url").is_none());
-        // Send-prompt script embeds the prompt as a JSON string.
-        let js = ai_text_send_js("halo \"dunia\"");
+        // Send-on-ready scripts embed prompts as JSON strings, and
+        // the shell poll scripts must use the real generator APIs
+        // (`imgGen.getImages()` — there is no `imgGen.get()`).
+        let js = ai_text_send_now_js("halo \"dunia\"");
         assert!(js.contains("browserinText.sendPrompt"));
         assert!(js.contains("halo \\\"dunia\\\""));
-        // Text URL auto-send + image poller must use the real
-        // `imgGen.getImages()` API (there is no `imgGen.get()`).
-        assert_eq!(
-            build_ai_text_url("halo dunia"),
-            "https://null.perchance.org/browserin-text-generator?prompt=halo%20dunia&auto=1"
-        );
+        let gjs = ai_image_generate_js("kucing oren");
+        assert!(gjs.contains("imgGen.generate"));
+        assert!(gjs.contains("kucing oren"));
+        assert!(AI_TEXT_POLL_JS.contains("browserinText"));
+        assert!(AI_IMAGE_POLL_JS.contains("getImages"));
+        assert!(!AI_IMAGE_POLL_JS.contains("imgGen.get()"));
         assert!(AI_IMAGE_POLLER_JS.contains("getImages"));
         assert!(!AI_IMAGE_POLLER_JS.contains("imgGen.get()"));
     }
