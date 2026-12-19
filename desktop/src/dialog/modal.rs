@@ -58,7 +58,7 @@ pub(super) struct ModalState {
 
 static REG_MODAL: OnceLock<()> = OnceLock::new();
 
-struct ModalOutcome {
+pub(super) struct ModalOutcome {
     pub(super) secondary: bool,
     pub(super) form: Option<ProfileFormResult>,
 }
