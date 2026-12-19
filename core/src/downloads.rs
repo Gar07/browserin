@@ -454,7 +454,7 @@ fn is_redirect_status(code: u16) -> bool {
 /// redirect loops, bad locations) are terminal messages.
 #[derive(Debug)]
 pub(crate) enum RedirectGuardError {
-    Ureq(ureq::Error),
+    Ureq(Box<ureq::Error>),
     Message(String),
 }
 
@@ -485,7 +485,7 @@ where
             _ => None,
         };
         let Some(location) = location else {
-            return resp_result.map_err(RedirectGuardError::Ureq);
+            return resp_result.map_err(|e| RedirectGuardError::Ureq(Box::new(e)));
         };
         if hop == 10 {
             return Err(RedirectGuardError::Message(
@@ -656,7 +656,7 @@ pub fn probe_http_download(
         apply_common_headers(agent.head(u), ck, user_agent)
     }) {
         Ok(r) => Ok(r),
-        Err(RedirectGuardError::Ureq(e)) => Err(e),
+        Err(RedirectGuardError::Ureq(e)) => Err(*e),
         Err(RedirectGuardError::Message(m)) => return Err(m),
     };
 
@@ -716,7 +716,7 @@ pub fn probe_http_download(
         apply_common_headers(agent.get(u).set("Range", "bytes=0-0"), ck, user_agent)
     }) {
         Ok(r) => Ok(r),
-        Err(RedirectGuardError::Ureq(e)) => Err(e),
+        Err(RedirectGuardError::Ureq(e)) => Err(*e),
         Err(RedirectGuardError::Message(m)) => {
             if let Some(info) = head_ok {
                 return Ok(info);
@@ -787,7 +787,7 @@ pub fn probe_http_download(
         apply_common_headers(agent.get(u), ck, user_agent)
     }) {
         Ok(r) => Ok(r),
-        Err(RedirectGuardError::Ureq(e)) => Err(e),
+        Err(RedirectGuardError::Ureq(e)) => Err(*e),
         Err(RedirectGuardError::Message(m)) => return Err(m),
     };
     match plain_res {
@@ -1646,7 +1646,7 @@ fn run_segmented_workers(
                 });
                 let resp_result = match resp_result {
                     Ok(r) => Ok(r),
-                    Err(RedirectGuardError::Ureq(e)) => Err(e),
+                    Err(RedirectGuardError::Ureq(e)) => Err(*e),
                     Err(RedirectGuardError::Message(m)) => {
                         *err_c.lock().unwrap() = Some(m);
                         abort_c.store(true, Ordering::Relaxed);
