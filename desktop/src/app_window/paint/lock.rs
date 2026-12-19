@@ -14,18 +14,18 @@ impl BrowserWindow {
         let cls_r = LogicalRect::new(w_dip - 44.0, 0.0, 44.0, tab_h);
 
         if hover.is_some_and(|(hx, hy)| min_r.contains(hx, hy)) {
-            fill_rect(&rt, min_r, pal.hover_overlay);
+            fill_rect(rt, min_r, pal.hover_overlay);
         }
-        draw_icon(f, &rt, IconKind::Minimize, min_r, 11.0, pal.text_main);
+        draw_icon(f, rt, IconKind::Minimize, min_r, 11.0, pal.text_main);
         if hover.is_some_and(|(hx, hy)| max_r.contains(hx, hy)) {
-            fill_rect(&rt, max_r, pal.hover_overlay);
+            fill_rect(rt, max_r, pal.hover_overlay);
         }
         let max_ico = if unsafe { IsZoomed(self.hwnd).as_bool() } { IconKind::Restore } else { IconKind::Maximize };
-        draw_icon(f, &rt, max_ico, max_r, 11.0, pal.text_main);
+        draw_icon(f, rt, max_ico, max_r, 11.0, pal.text_main);
         if hover.is_some_and(|(hx, hy)| cls_r.contains(hx, hy)) {
-            fill_rect(&rt, cls_r, d2d_rgb(196, 43, 28));
+            fill_rect(rt, cls_r, d2d_rgb(196, 43, 28));
         }
-        draw_icon(f, &rt, IconKind::Xmark, cls_r, 12.0, pal.text_main);
+        draw_icon(f, rt, IconKind::Xmark, cls_r, 12.0, pal.text_main);
         hits.push(HitZone { rect: min_r, action: HitAction::WinMin, in_caption_bar: true });
         hits.push(HitZone { rect: max_r, action: HitAction::WinMax, in_caption_bar: true });
         hits.push(HitZone { rect: cls_r, action: HitAction::WinClose, in_caption_bar: true });
@@ -35,19 +35,19 @@ impl BrowserWindow {
         let card_x = (w_dip - card_w) * 0.5;
         let card_y = tab_h + ((h_dip - tab_h - card_h) * 0.5).max(16.0);
         let card_r = LogicalRect::new(card_x, card_y, card_w, card_h);
-        fill_rounded(&rt, card_r, 12.0, pal.surface_bg);
-        draw_rounded(&rt, card_r, 12.0, 1.0, pal.border);
+        fill_rounded(rt, card_r, 12.0, pal.surface_bg);
+        draw_rounded(rt, card_r, 12.0, 1.0, pal.border);
 
         draw_icon(
             f,
-            &rt,
+            rt,
             IconKind::Lock,
             LogicalRect::new(card_x + (card_w - 36.0) * 0.5, card_y + 18.0, 36.0, 36.0),
             24.0,
             pal.accent,
         );
         draw_text(
-            &rt,
+            rt,
             &f.ui_14_bold,
             "Browserin Terkunci",
             LogicalRect::new(card_x + 20.0, card_y + 60.0, card_w - 40.0, 24.0),
@@ -55,7 +55,7 @@ impl BrowserWindow {
             TextAlign::Center,
         );
         draw_text(
-            &rt,
+            rt,
             &f.ui_11,
             "Masukkan sandi browser untuk membuka sesi dan kata sandi.",
             LogicalRect::new(card_x + 20.0, card_y + 84.0, card_w - 40.0, 20.0),
@@ -64,10 +64,10 @@ impl BrowserWindow {
         );
 
         let box_r = LogicalRect::new(card_x + 20.0, card_y + 116.0, card_w - 40.0, 34.0);
-        fill_rounded(&rt, box_r, 8.0, pal.omnibox_bg);
+        fill_rounded(rt, box_r, 8.0, pal.omnibox_bg);
         let lock_focused = unsafe { GetFocus() == self.lock_edit };
         draw_rounded(
-            &rt,
+            rt,
             box_r,
             8.0,
             1.0,
@@ -76,7 +76,7 @@ impl BrowserWindow {
 
         if let Some(err) = self.lock_error.as_deref() {
             draw_text(
-                &rt,
+                rt,
                 &f.ui_11,
                 err,
                 LogicalRect::new(card_x + 20.0, card_y + 156.0, card_w - 40.0, 22.0),
@@ -86,9 +86,9 @@ impl BrowserWindow {
         }
 
         let btn_r = LogicalRect::new(card_x + (card_w - 136.0) * 0.5, card_y + 190.0, 136.0, 34.0);
-        fill_rounded(&rt, btn_r, 8.0, pal.accent);
+        fill_rounded(rt, btn_r, 8.0, pal.accent);
         draw_text(
-            &rt,
+            rt,
             &f.ui_12_bold,
             "Buka Kunci",
             btn_r,

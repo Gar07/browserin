@@ -16,23 +16,23 @@ impl BrowserWindow {
         let bm_active = self.drawer == Some(DrawerTab::Bookmarks);
         let bm_hovered = hover.is_some_and(|(hx, hy)| bm_r.contains(hx, hy));
         if bm_active {
-            fill_rounded(&rt, LogicalRect::new(bm_r.x, bm_r.y, bm_r.w, bm_r.h + 8.0), 8.0, pal.toolbar_bg);
+            fill_rounded(rt, LogicalRect::new(bm_r.x, bm_r.y, bm_r.w, bm_r.h + 8.0), 8.0, pal.toolbar_bg);
         } else if bm_hovered {
             fill_rounded(
-                &rt,
+                rt,
                 LogicalRect::new(bm_r.x + 1.0, bm_r.y + 1.0, bm_r.w - 2.0, (bm_r.h - 4.0).max(16.0)),
                 7.0,
                 pal.tab_hover_bg,
             );
         }
         if self.app_icon.borrow().is_none() {
-            *self.app_icon.borrow_mut() = decode_png_bitmap(f, &rt, APP_ICON_PNG);
+            *self.app_icon.borrow_mut() = decode_png_bitmap(f, rt, APP_ICON_PNG);
         }
         let bm_ico_r = LogicalRect::new(bm_r.x + (bm_r.w - 16.0) * 0.5, bm_r.y + (bm_r.h - 16.0) * 0.5, 16.0, 16.0);
         if let Some(icon_bmp) = &*self.app_icon.borrow() {
-            draw_bitmap_rect(&rt, icon_bmp, bm_ico_r);
+            draw_bitmap_rect(rt, icon_bmp, bm_ico_r);
         } else {
-            draw_icon(f, &rt, IconKind::Bookmark, bm_r, 14.0, if bm_active { pal.accent } else { pal.text_main });
+            draw_icon(f, rt, IconKind::Bookmark, bm_r, 14.0, if bm_active { pal.accent } else { pal.text_main });
         }
         hits.push(HitZone {
             rect: bm_r,
@@ -66,12 +66,12 @@ impl BrowserWindow {
             let hovered = hover.is_some_and(|(hx, hy)| tr.contains(hx, hy));
 
             if is_active {
-                fill_rounded(&rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), 8.0, pal.toolbar_bg);
+                fill_rounded(rt, LogicalRect::new(tr.x, tr.y, tr.w, tr.h + 8.0), 8.0, pal.toolbar_bg);
                 // Audit item 14: visible keyboard-focus ring on the active
                 // tab while the shell window itself holds focus.
                 if unsafe { GetFocus() == self.hwnd } {
                     draw_rounded(
-                        &rt,
+                        rt,
                         LogicalRect::new(tr.x - 1.0, tr.y - 1.0, tr.w + 2.0, tr.h + 10.0),
                         8.0,
                         2.0,
@@ -80,7 +80,7 @@ impl BrowserWindow {
                 }
             } else if hovered {
                 fill_rounded(
-                    &rt,
+                    rt,
                     LogicalRect::new(tr.x + 1.0, tr.y + 1.0, (tr.w - 2.0).max(8.0), (tr.h - 5.0).max(16.0)),
                     7.0,
                     pal.tab_hover_bg,
@@ -93,7 +93,7 @@ impl BrowserWindow {
                     let div_x = tr.x + tr.w + 0.5;
                     let div_h = 16.0_f32;
                     let div_y = tr.y + (tr.h - div_h) * 0.5;
-                    draw_line(&rt, div_x, div_y, div_x, div_y + div_h, 1.0, sep_col);
+                    draw_line(rt, div_x, div_y, div_x, div_y + div_h, 1.0, sep_col);
                 }
             }
 
@@ -102,11 +102,11 @@ impl BrowserWindow {
             let media_kind = local_media_tab_kind(&t.entry.url);
             if let Some(mk) = media_kind {
                 let ico_col = if is_active { pal.accent } else { pal.text_main };
-                draw_icon(f, &rt, media_tab_icon(mk), fav_r, 13.0, ico_col);
+                draw_icon(f, rt, media_tab_icon(mk), fav_r, 13.0, ico_col);
             } else if let Some(bmp) = &t.favicon {
-                draw_bitmap_rect(&rt, bmp, fav_r);
+                draw_bitmap_rect(rt, bmp, fav_r);
             } else {
-                draw_icon(f, &rt, IconKind::Globe, fav_r, 12.5, pal.text_muted);
+                draw_icon(f, rt, IconKind::Globe, fav_r, 12.5, pal.text_muted);
             }
 
             // Compact Solid Role Badge (hidden for Ephemeral local media tabs)
@@ -122,8 +122,8 @@ impl BrowserWindow {
                 let bw = (measure_text_width(&f.dwrite, &f.ui_10_bold, &badge_txt) + 8.0)
                     .clamp(24.0, 54.0);
                 let br = LogicalRect::new(tr.x + 28.0, tr.y + (tr.h - 15.0) * 0.5, bw, 15.0);
-                fill_rounded(&rt, br, 4.0, parse_hex_color(&t.entry.profile_color, pal.accent));
-                draw_text(&rt, &f.ui_10_bold, &badge_txt, br, d2d_rgb(255, 255, 255), TextAlign::Center);
+                fill_rounded(rt, br, 4.0, parse_hex_color(&t.entry.profile_color, pal.accent));
+                draw_text(rt, &f.ui_10_bold, &badge_txt, br, d2d_rgb(255, 255, 255), TextAlign::Center);
                 br.x + br.w + 6.0
             };
 
@@ -133,15 +133,15 @@ impl BrowserWindow {
             let mut right_edge = if show_close { close_r.x - 3.0 } else { tr.x + tr.w - 8.0 };
             if t.entry.is_sleeping {
                 right_edge -= 14.0;
-                draw_icon(f, &rt, IconKind::Moon, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.text_muted);
+                draw_icon(f, rt, IconKind::Moon, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.text_muted);
             }
             if t.entry.is_playing_audio {
                 right_edge -= 14.0;
-                draw_icon(f, &rt, IconKind::Volume, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
+                draw_icon(f, rt, IconKind::Volume, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
             }
             if t.entry.is_pinned {
                 right_edge -= 14.0;
-                draw_icon(f, &rt, IconKind::Pin, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
+                draw_icon(f, rt, IconKind::Pin, LogicalRect::new(right_edge, tr.y, 13.0, tr.h), 10.5, pal.accent);
             }
             let title_w = (right_edge - title_x - 3.0).max(8.0);
             let title_str = if t.entry.title.trim().is_empty() || t.entry.url == "about:blank" {
@@ -159,13 +159,13 @@ impl BrowserWindow {
                     ..pal.text_main
                 }
             };
-            draw_text(&rt, &f.ui_tab, title_str, LogicalRect::new(title_x, tr.y, title_w, tr.h), title_col, TextAlign::Left);
+            draw_text(rt, &f.ui_tab, title_str, LogicalRect::new(title_x, tr.y, title_w, tr.h), title_col, TextAlign::Left);
 
             if show_close {
                 if hover.is_some_and(|(hx, hy)| close_r.contains(hx, hy)) {
-                    fill_rounded(&rt, close_r, 8.0, pal.hover_overlay);
+                    fill_rounded(rt, close_r, 8.0, pal.hover_overlay);
                 }
-                draw_icon(f, &rt, IconKind::Xmark, close_r, 9.5, pal.text_main);
+                draw_icon(f, rt, IconKind::Xmark, close_r, 9.5, pal.text_main);
                 hits.push(HitZone { rect: close_r, action: HitAction::TabClose(i), in_caption_bar: true });
             }
             hits.push(HitZone { rect: tr, action: HitAction::TabSelect(i), in_caption_bar: true });
@@ -180,9 +180,9 @@ impl BrowserWindow {
         let add_x = strip.add_x;
         let new_tab_r = LogicalRect::new(add_x, (tab_h - 26.0) * 0.5 + 2.0, 26.0, 26.0);
         if hover.is_some_and(|(hx, hy)| new_tab_r.contains(hx, hy)) {
-            fill_rounded(&rt, new_tab_r, 6.0, pal.hover_overlay);
+            fill_rounded(rt, new_tab_r, 6.0, pal.hover_overlay);
         }
-        draw_icon(f, &rt, IconKind::Plus, new_tab_r, 12.0, pal.text_main);
+        draw_icon(f, rt, IconKind::Plus, new_tab_r, 12.0, pal.text_main);
         hits.push(HitZone { rect: new_tab_r, action: HitAction::NewTab, in_caption_bar: true });
         tooltips.push(TooltipZone {
             rect: new_tab_r,
@@ -198,25 +198,25 @@ impl BrowserWindow {
         let cls_r = LogicalRect::new(w_dip - 44.0, 0.0, 44.0, tab_h);
 
         if hover.is_some_and(|(hx, hy)| ovf_r.contains(hx, hy)) {
-            fill_rounded(&rt, ovf_r, 6.0, pal.hover_overlay);
+            fill_rounded(rt, ovf_r, 6.0, pal.hover_overlay);
         }
-        draw_icon(f, &rt, IconKind::ChevronDown, ovf_r, 11.0, pal.text_main);
+        draw_icon(f, rt, IconKind::ChevronDown, ovf_r, 11.0, pal.text_main);
 
         if hover.is_some_and(|(hx, hy)| min_r.contains(hx, hy)) {
-            fill_rect(&rt, min_r, pal.hover_overlay);
+            fill_rect(rt, min_r, pal.hover_overlay);
         }
-        draw_icon(f, &rt, IconKind::Minimize, min_r, 11.0, pal.text_main);
+        draw_icon(f, rt, IconKind::Minimize, min_r, 11.0, pal.text_main);
 
         if hover.is_some_and(|(hx, hy)| max_r.contains(hx, hy)) {
-            fill_rect(&rt, max_r, pal.hover_overlay);
+            fill_rect(rt, max_r, pal.hover_overlay);
         }
         let max_ico = if unsafe { IsZoomed(self.hwnd).as_bool() } { IconKind::Restore } else { IconKind::Maximize };
-        draw_icon(f, &rt, max_ico, max_r, 11.0, pal.text_main);
+        draw_icon(f, rt, max_ico, max_r, 11.0, pal.text_main);
 
         if hover.is_some_and(|(hx, hy)| cls_r.contains(hx, hy)) {
-            fill_rect(&rt, cls_r, d2d_rgb(196, 43, 28));
+            fill_rect(rt, cls_r, d2d_rgb(196, 43, 28));
         }
-        draw_icon(f, &rt, IconKind::Xmark, cls_r, 12.0, pal.text_main);
+        draw_icon(f, rt, IconKind::Xmark, cls_r, 12.0, pal.text_main);
 
         hits.push(HitZone { rect: ovf_r, action: HitAction::OverflowTabs, in_caption_bar: true });
         hits.push(HitZone { rect: min_r, action: HitAction::WinMin, in_caption_bar: true });
