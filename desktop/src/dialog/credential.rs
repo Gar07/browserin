@@ -1,5 +1,6 @@
 use super::*;
 use super::modal::*;
+use super::credential_state::*;
 
 pub struct CredentialModalResult {
     pub origin: String,

@@ -26,9 +26,9 @@ pub fn estimate_confirm_modal_size(msg: &str) -> (f32, f32) {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ConfirmMessageLayout {
-    icon_box: LogicalRect,
-    text_box: LogicalRect,
+pub(super) struct ConfirmMessageLayout {
+    pub(super) icon_box: LogicalRect,
+    pub(super) text_box: LogicalRect,
 }
 
 pub(super) fn compute_confirm_message_layout(w_dip: f32, h_dip: f32, text_h: f32) -> ConfirmMessageLayout {

@@ -1,5 +1,6 @@
 use super::*;
 use super::confirm::*;
+use super::modal_state::*;
 
 pub(super) fn dialog_outer_size_px(client_w_dip: f32, client_h_dip: f32, dpi: u32) -> (i32, i32) {
     let mut rc = RECT {
@@ -71,7 +72,7 @@ pub(super) fn run_modal(
     run_modal_inner(owner, factories, palette, spec).form
 }
 
-fn run_modal_inner(
+pub(super) fn run_modal_inner(
     owner: HWND,
     factories: Rc<D2dFactorySet>,
     palette: ThemePalette,

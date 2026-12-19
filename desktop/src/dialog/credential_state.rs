@@ -212,7 +212,7 @@ impl CredModalState {
     }
 }
 
-unsafe extern "system" fn cred_modal_wnd_proc(
+pub(super) unsafe extern "system" fn cred_modal_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
