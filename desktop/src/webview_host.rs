@@ -1739,7 +1739,6 @@ fn create_controller_with_env(
             },
         );
 
-        let init_ab_prefs = params.core.preferences.lock().unwrap_or_else(|e| e.into_inner()).adblock.clone();
         // Hidden AI helper controllers only ever load Perchance
         // generator/embed origins; keep them entirely out of the
         // adblock paths (network interception + cosmetic shield)
