@@ -11,6 +11,7 @@ pub mod media_viewer;
 pub mod mobile_sim;
 pub mod omnibox;
 pub mod passwords;
+pub mod persist;
 pub mod profile;
 pub mod profile_transfer;
 pub mod responsive;

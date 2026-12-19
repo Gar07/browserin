@@ -180,6 +180,7 @@ pub enum DrawerAction {
     PasswordToggleReveal(String),
     PasswordCopy(String),
     PasswordDelete(String, String),
+    PasswordVaultReset(String),
     PasswordResetNever(String),
     ToggleSoundMuted,
     SetSoundVolume(u8),
@@ -229,6 +230,7 @@ pub struct DrawerSnapshot {
     pub pending_proxy_profiles: HashSet<String>,
     pub passwords: Vec<SavedPasswordEntry>,
     pub password_never_count: usize,
+    pub password_load_error: Option<String>,
     pub revealed_password_id: Option<String>,
     pub history: Vec<HistoryEntry>,
     pub history_query: String,
@@ -3506,7 +3508,9 @@ pub fn paint_drawer(
                 }
                 MonitorSubTab::Passwords => {
                     let vault_h = if profile_target.is_some() {
-                        let list_h = if data.passwords.is_empty() {
+                        let list_h = if data.password_load_error.is_some() {
+                            84.0
+                        } else if data.passwords.is_empty() {
                             26.0
                         } else {
                             (data.passwords.len() as f32) * 58.0
@@ -3561,7 +3565,38 @@ pub fn paint_drawer(
                             }
 
                             let mut py_row = vault_card.y + 38.0;
-                            if data.passwords.is_empty() {
+                            if let Some(load_err) = data.password_load_error.as_deref() {
+                                draw_text(
+                                    rt,
+                                    &f.ui_11,
+                                    "Brankas sandi tidak dapat dibuka. File aslinya dikarantina agar tidak tertimpa.",
+                                    LogicalRect::new(vault_card.x + 12.0, py_row, card_w - 24.0, 20.0),
+                                    pal.danger,
+                                    TextAlign::Left,
+                                );
+                                draw_text(
+                                    rt,
+                                    &f.ui_11,
+                                    load_err,
+                                    LogicalRect::new(vault_card.x + 12.0, py_row + 20.0, card_w - 24.0, 20.0),
+                                    pal.text_muted,
+                                    TextAlign::Left,
+                                );
+                                let reset_r = LogicalRect::new(
+                                    vault_card.x + 12.0,
+                                    py_row + 46.0,
+                                    132.0,
+                                    24.0,
+                                );
+                                draw_btn(rt, f, pal, reset_r, "Reset Brankas", false, false, body_hover);
+                                push_clipped_hit(
+                                    &mut hits,
+                                    reset_r,
+                                    DrawerAction::PasswordVaultReset(prof.id.clone()),
+                                    scroll_top,
+                                    clip_bottom,
+                                );
+                            } else if data.passwords.is_empty() {
                                 draw_text(
                                     rt,
                                     &f.ui_11,

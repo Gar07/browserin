@@ -229,23 +229,17 @@ fn decrypt_vault_v2(key: &VaultKeyGuard, blob: &[u8]) -> Result<Vec<u8>, String>
         .map_err(|_| "Gagal membuka atau memverifikasi integritas brankas kata sandi.".to_string())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    if std::fs::rename(&tmp, path).is_err() {
-        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(())
-}
 
 fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
     let key_path = dir.join("vault.key");
-    if let Ok(sealed) = std::fs::read(&key_path) {
-        return unseal_os_vault_key(&sealed);
+    match std::fs::read(&key_path) {
+        Ok(sealed) => return unseal_os_vault_key(&sealed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            // Fail closed: kunci yang ada tapi tidak terbaca tidak boleh
+            // diam-diam diganti kunci baru (vault lama jadi tak terbuka).
+            return Err(format!("Gagal membaca kunci master vault: {e}"));
+        }
     }
     let mut raw = [0_u8; 32];
     getrandom::getrandom(&mut raw)
@@ -254,43 +248,59 @@ fn load_or_create_vault_key(dir: &Path) -> Result<VaultKeyGuard, String> {
     let guard = VaultKeyGuard(raw);
     raw.zeroize();
     let sealed = sealed_res?;
-    write_atomic(&key_path, &sealed)?;
+    crate::persist::write_atomic(&key_path, &sealed).map_err(|e| e.to_string())?;
     Ok(guard)
 }
 
-fn load_vault(path: &Path, key: Option<&VaultKeyGuard>) -> ProfilePasswordVault {
-    let Ok(cipher) = std::fs::read(path) else {
-        return ProfilePasswordVault::default();
+fn load_vault(path: &Path, key: Option<&VaultKeyGuard>) -> Result<ProfilePasswordVault, String> {
+    let cipher = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ProfilePasswordVault::default());
+        }
+        Err(e) => return Err(format!("Gagal membaca berkas brankas sandi: {e}")),
     };
     if cipher.starts_with(VAULT_V2_MAGIC) {
         let Some(k) = key else {
-            return ProfilePasswordVault::default();
+            return Err(
+                "Kunci master vault tidak tersedia untuk membuka brankas sandi.".to_string(),
+            );
         };
-        let Ok(mut plain) = decrypt_vault_v2(k, &cipher) else {
-            return ProfilePasswordVault::default();
-        };
-        let parsed = serde_json::from_slice(&plain).unwrap_or_default();
+        let mut plain = decrypt_vault_v2(k, &cipher).map_err(|e| {
+            let _ = crate::persist::quarantine_corrupt(path);
+            format!("{e} Berkas vault dikarantina agar tidak tertimpa.")
+        })?;
+        let parsed = serde_json::from_slice(&plain);
         plain.zeroize();
-        return parsed;
+        return parsed.map_err(|e| {
+            let _ = crate::persist::quarantine_corrupt(path);
+            format!("Isi brankas sandi korup ({e}); berkas dikarantina agar tidak tertimpa.")
+        });
     }
     // Legacy v1 (DPAPI-wrapped JSON): decrypt and auto-upgrade in place to AEAD BRV2.
-    let Ok(mut plain) = dpapi_unprotect(&cipher) else {
-        return ProfilePasswordVault::default();
-    };
-    let parsed: ProfilePasswordVault = serde_json::from_slice(&plain).unwrap_or_default();
+    let mut plain = dpapi_unprotect(&cipher).map_err(|e| {
+        let _ = crate::persist::quarantine_corrupt(path);
+        format!("{e} Berkas vault lama dikarantina agar tidak tertimpa.")
+    })?;
+    let parsed = serde_json::from_slice(&plain);
     plain.zeroize();
+    let parsed = parsed.map_err(|e| {
+        let _ = crate::persist::quarantine_corrupt(path);
+        format!("Isi brankas sandi lama korup ({e}); berkas dikarantina agar tidak tertimpa.")
+    })?;
     if let Some(k) = key {
-        let _ = save_vault(path, k, &parsed);
+        if let Err(e) = save_vault(path, k, &parsed) {
+            eprintln!("ERROR memperbarui format vault lama: {e}");
+        }
     }
-    parsed
+    Ok(parsed)
 }
-
 fn save_vault(path: &Path, key: &VaultKeyGuard, vault: &ProfilePasswordVault) -> Result<(), String> {
     let mut json = serde_json::to_vec(vault).map_err(|e| e.to_string())?;
     let cipher_res = encrypt_vault_v2(key, &json);
     json.zeroize();
     let cipher = cipher_res?;
-    write_atomic(path, &cipher)
+    crate::persist::write_atomic_with_backup(path, &cipher).map_err(|e| e.to_string())
 }
 
 /// Manages AEAD-encrypted (`ChaCha20-Poly1305`) per-profile credential vaults (`<dir>/<profile_id>.vault`).
@@ -298,6 +308,7 @@ pub struct PasswordVaultManager {
     dir: PathBuf,
     vault_key: Mutex<Option<VaultKeyGuard>>,
     vaults: Mutex<HashMap<String, ProfilePasswordVault>>,
+    load_errors: Mutex<HashMap<String, String>>,
 }
 
 impl PasswordVaultManager {
@@ -306,6 +317,7 @@ impl PasswordVaultManager {
             dir,
             vault_key: Mutex::new(None),
             vaults: Mutex::new(HashMap::new()),
+            load_errors: Mutex::new(HashMap::new()),
         }
     }
 
@@ -344,6 +356,34 @@ impl PasswordVaultManager {
         self.dir.join(format!("{safe}.vault"))
     }
 
+    fn record_load_error(&self, profile_id: &str, error: String) {
+        self.load_errors
+            .lock()
+            .unwrap()
+            .insert(profile_id.to_string(), error);
+    }
+
+    /// Last vault load failure for a profile, if any. While present, the
+    /// profile vault is treated as unavailable (read methods return empty
+    /// transiently, mutating methods fail) until `reset_vault` is called.
+    pub fn vault_load_error(&self, profile_id: &str) -> Option<String> {
+        self.load_errors.lock().unwrap().get(profile_id).cloned()
+    }
+
+    /// Explicit manual reset after a corrupt vault was quarantined: moves
+    /// any remaining vault file aside and clears the sticky load error so
+    /// a fresh empty vault can be created. Quarantined copies are kept.
+    pub fn reset_vault(&self, profile_id: &str) -> Result<(), String> {
+        let path = self.file_for(profile_id);
+        if path.exists() {
+            crate::persist::quarantine_corrupt(&path)
+                .map_err(|e| format!("Gagal mengkarantina brankas lama: {e}"))?;
+        }
+        self.vaults.lock().unwrap().remove(profile_id);
+        self.load_errors.lock().unwrap().remove(profile_id);
+        Ok(())
+    }
+
     fn with_vault<T>(
         &self,
         profile_id: &str,
@@ -352,12 +392,50 @@ impl PasswordVaultManager {
         let path = self.file_for(profile_id);
         let key_opt = self.get_or_load_key().ok();
         let mut guard = self.vaults.lock().unwrap();
-        let vault = guard
-            .entry(profile_id.to_string())
-            .or_insert_with(|| load_vault(&path, key_opt.as_ref()));
+        if !guard.contains_key(profile_id) {
+            match load_vault(&path, key_opt.as_ref()) {
+                Ok(loaded) => {
+                    guard.insert(profile_id.to_string(), loaded);
+                }
+                Err(e) => {
+                    // Read path stays available but NEVER caches an empty
+                    // vault and never writes: the error stays sticky for
+                    // mutating calls until an explicit reset.
+                    self.record_load_error(profile_id, e);
+                    let mut empty = ProfilePasswordVault::default();
+                    return f(&mut empty, &path, key_opt.as_ref());
+                }
+            }
+        }
+        let vault = guard.get_mut(profile_id).unwrap();
         f(vault, &path, key_opt.as_ref())
     }
 
+    fn with_vault_mut<T>(
+        &self,
+        profile_id: &str,
+        f: impl FnOnce(&mut ProfilePasswordVault, &Path, Option<&VaultKeyGuard>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(e) = self.vault_load_error(profile_id) {
+            return Err(e);
+        }
+        let path = self.file_for(profile_id);
+        let key_opt = self.get_or_load_key().ok();
+        let mut guard = self.vaults.lock().unwrap();
+        if !guard.contains_key(profile_id) {
+            match load_vault(&path, key_opt.as_ref()) {
+                Ok(loaded) => {
+                    guard.insert(profile_id.to_string(), loaded);
+                }
+                Err(e) => {
+                    self.record_load_error(profile_id, e.clone());
+                    return Err(e);
+                }
+            }
+        }
+        let vault = guard.get_mut(profile_id).unwrap();
+        f(vault, &path, key_opt.as_ref())
+    }
     pub fn list_for_profile(&self, profile_id: &str) -> Vec<SavedPasswordEntry> {
         self.with_vault(profile_id, |v, _, _| {
             let mut out = v.entries.clone();
@@ -419,7 +497,7 @@ impl PasswordVaultManager {
         let Some(origin) = normalize_password_origin(url_or_origin) else {
             return Ok(());
         };
-        self.with_vault(profile_id, |v, path, key| {
+        self.with_vault_mut(profile_id, |v, path, key| {
             let k = key.ok_or_else(|| "Kunci vault tidak tersedia.".to_string())?;
             if !v.never_origins.contains(&origin) {
                 v.never_origins.push(origin);
@@ -430,7 +508,7 @@ impl PasswordVaultManager {
     }
 
     pub fn clear_never_origins(&self, profile_id: &str) -> Result<(), String> {
-        self.with_vault(profile_id, |v, path, key| {
+        self.with_vault_mut(profile_id, |v, path, key| {
             let k = key.ok_or_else(|| "Kunci vault tidak tersedia.".to_string())?;
             if !v.never_origins.is_empty() {
                 v.never_origins.clear();
@@ -456,7 +534,7 @@ impl PasswordVaultManager {
         if password.is_empty() {
             return Err("Kata sandi wajib diisi".to_string());
         }
-        self.with_vault(profile_id, |v, path, key| {
+        self.with_vault_mut(profile_id, |v, path, key| {
             let k = key.ok_or_else(|| "Kunci vault tidak tersedia.".to_string())?;
             v.never_origins.retain(|o| o != &origin);
             let entry = if let Some(existing) = v
@@ -485,7 +563,7 @@ impl PasswordVaultManager {
     }
 
     pub fn delete_entry(&self, profile_id: &str, entry_id: &str) -> Result<(), String> {
-        self.with_vault(profile_id, |v, path, key| {
+        self.with_vault_mut(profile_id, |v, path, key| {
             let k = key.ok_or_else(|| "Kunci vault tidak tersedia.".to_string())?;
             let before = v.entries.len();
             v.entries.retain(|e| e.id != entry_id);
@@ -497,7 +575,7 @@ impl PasswordVaultManager {
     }
 
     pub fn clear_profile(&self, profile_id: &str) -> Result<(), String> {
-        self.with_vault(profile_id, |v, path, key| {
+        self.with_vault_mut(profile_id, |v, path, key| {
             let k = key.ok_or_else(|| "Kunci vault tidak tersedia.".to_string())?;
             v.entries.clear();
             v.never_origins.clear();
@@ -507,9 +585,14 @@ impl PasswordVaultManager {
 
     pub fn remove_profile(&self, profile_id: &str) {
         self.vaults.lock().unwrap().remove(profile_id);
+        self.load_errors.lock().unwrap().remove(profile_id);
         let p = self.file_for(profile_id);
         if p.exists() {
-            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(&p);
+        }
+        let bak = crate::persist::backup_path(&p);
+        if bak.exists() {
+            let _ = std::fs::remove_file(bak);
         }
     }
 }
@@ -852,4 +935,59 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn corrupt_vault_is_quarantined_and_blocks_writes_until_reset() {
+        let base = std::env::temp_dir().join(format!(
+            "roletab_vault_corrupt_{}",
+            Uuid::new_v4().simple()
+        ));
+        let mgr = PasswordVaultManager::new(base.clone());
+        mgr.upsert_credential(
+            "pid1",
+            "https://example.com/login",
+            "user@x",
+            "secret123",
+            100,
+        )
+        .unwrap();
+        let vault_path = base.join("pid1.vault");
+        assert!(vault_path.exists());
+        std::fs::write(&vault_path, b"garbage-not-a-vault").unwrap();
+
+        // Fresh manager: corrupt file must quarantine + sticky error.
+        let mgr2 = PasswordVaultManager::new(base.clone());
+        assert!(mgr2.list_for_profile("pid1").is_empty());
+        assert!(mgr2.vault_load_error("pid1").is_some());
+        assert!(!vault_path.exists(), "corrupt vault must be moved aside");
+        let quarantined = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(quarantined);
+
+        // Mutations blocked (no empty-vault overwrite) until reset.
+        assert!(mgr2
+            .upsert_credential(
+                "pid1",
+                "https://example.com/login",
+                "user@x",
+                "secret123",
+                200,
+            )
+            .is_err());
+        mgr2.reset_vault("pid1").unwrap();
+        assert!(mgr2.vault_load_error("pid1").is_none());
+        mgr2.upsert_credential(
+            "pid1",
+            "https://example.com/login",
+            "user@x",
+            "secret123",
+            300,
+        )
+        .unwrap();
+        assert_eq!(mgr2.list_for_profile("pid1").len(), 1);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
 }

@@ -2100,7 +2100,7 @@ impl BrowserWindow {
                 return;
             }
             p.app_mode = next_mode;
-            let _ = save_preferences(&self.core.prefs_path, &p);
+            if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
             old
         };
         if prev_mode == AppMode::Developer && next_mode == AppMode::Casual {
@@ -3048,6 +3048,9 @@ impl BrowserWindow {
             .as_deref()
             .map(|pid| self.core.passwords.never_count(pid))
             .unwrap_or(0);
+        let password_load_error = monitor_dns_profile_id
+            .as_deref()
+            .and_then(|pid| self.core.passwords.vault_load_error(pid));
 
         let bm_filter_pid = match self.bookmark_filter {
             BookmarkScopeFilter::All => None,
@@ -3070,6 +3073,7 @@ impl BrowserWindow {
             pending_proxy_profiles: self.pending_proxy_profiles.clone(),
             passwords,
             password_never_count,
+            password_load_error,
             revealed_password_id: self.revealed_password_id.clone(),
             history: self.history_rows.clone(),
             history_query: self.history_filter.clone(),
@@ -5149,7 +5153,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.theme = theme;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         self.palette = palette_for(&p.theme, p.accent_color.as_deref());
                     }
                     self.apply_theme_to_controls();
@@ -5167,7 +5171,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.ui_density = dens;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.layout_children();
                     self.sync_drawer(false);
@@ -5179,7 +5183,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.sleep_idle_minutes = m;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.sync_drawer(false);
                 }
@@ -5189,7 +5193,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.save_history = on;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_drawer(false);
             }
@@ -5198,7 +5202,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.history_retention_days = days;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.core.history.set_retention_days(u64::from(days), unix_now_ms());
                     self.reload_history_rows();
@@ -5210,7 +5214,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.save_passwords = on;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_drawer(false);
             }
@@ -5220,7 +5224,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.cache_limit_mb = next;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.auto_cache_cleared_at.clear();
                     self.enforce_cache_limit_now(true);
@@ -5232,7 +5236,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.adblock.enabled = on;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_all_adblock_shields();
                 self.layout_children();
@@ -5249,7 +5253,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.adblock.level = next;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_all_adblock_shields();
                 self.reload_active_if_web();
@@ -5261,7 +5265,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.adblock.cosmetic_enabled = on;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_all_adblock_shields();
                 self.reload_active_if_web();
@@ -5278,7 +5282,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.group_downloads_by_profile = on;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_drawer(false);
             }
@@ -5287,7 +5291,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.segmented_downloads_enabled = on;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_drawer(false);
             }
@@ -5296,7 +5300,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.download_threads = t.clamp(1, 8);
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.sync_drawer(false);
                 }
@@ -5305,7 +5309,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.open_downloaded_media_in_tab = id == "openmedia:tab";
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_drawer(false);
             }
@@ -5313,7 +5317,7 @@ impl BrowserWindow {
                 let tor_prefs = {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.torrent.enabled = id == "toren:on";
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     p.torrent.clone()
                 };
                 self.core.torrents.apply_preferences(tor_prefs);
@@ -5323,7 +5327,7 @@ impl BrowserWindow {
                 let tor_prefs = {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.torrent.auto_stop_seed = id == "torstop:on";
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     p.torrent.clone()
                 };
                 self.core.torrents.apply_preferences(tor_prefs);
@@ -5333,7 +5337,7 @@ impl BrowserWindow {
                 let tor_prefs = {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.torrent.enable_dht = id == "tordht:on";
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     p.torrent.clone()
                 };
                 self.core.torrents.apply_preferences(tor_prefs);
@@ -5344,7 +5348,7 @@ impl BrowserWindow {
                     let tor_prefs = {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.torrent.max_download_kbps = k;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         p.torrent.clone()
                     };
                     self.core.torrents.apply_preferences(tor_prefs);
@@ -5356,7 +5360,7 @@ impl BrowserWindow {
                     let tor_prefs = {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.torrent.max_upload_kbps = k;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         p.torrent.clone()
                     };
                     self.core.torrents.apply_preferences(tor_prefs);
@@ -5369,7 +5373,7 @@ impl BrowserWindow {
                     let tor_prefs = {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.torrent.socks5_proxy = None;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                         p.torrent.clone()
                     };
                     self.core.torrents.apply_preferences(tor_prefs);
@@ -5381,7 +5385,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.sound_muted = id == "sndmute:on";
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_universal_audio();
                 self.layout_children();
@@ -5411,7 +5415,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.auto_lock_minutes = m;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.sync_drawer(false);
                 }
@@ -5427,7 +5431,7 @@ impl BrowserWindow {
                     {
                         let mut p = self.core.preferences.lock().unwrap();
                         p.external_link_target = target;
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     self.sync_drawer(false);
                 }
@@ -6237,7 +6241,7 @@ impl BrowserWindow {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.downloads_dir = None;
                     p.group_downloads_by_profile = false;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_drawer(false);
             }
@@ -6340,6 +6344,17 @@ impl BrowserWindow {
                 }
                 self.sync_drawer(false);
             }
+            DrawerAction::PasswordVaultReset(pid) => {
+                match self.core.passwords.reset_vault(&pid) {
+                    Ok(()) => {
+                        self.revealed_password_id = None;
+                    }
+                    Err(e) => {
+                        eprintln!("ERROR reset brankas sandi: {e}");
+                    }
+                }
+                self.sync_drawer(false);
+            }
             DrawerAction::PasswordResetNever(pid) => {
                 let _ = self.core.passwords.clear_never_origins(&pid);
                 self.sync_drawer(false);
@@ -6348,7 +6363,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     p.sound_muted = !p.sound_muted;
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_universal_audio();
                 self.layout_children();
@@ -6362,7 +6377,7 @@ impl BrowserWindow {
                     if vol > 0 && p.sound_muted {
                         p.sound_muted = false;
                     }
-                    let _ = save_preferences(&self.core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 self.sync_universal_audio();
                 self.layout_children();
@@ -6405,7 +6420,7 @@ impl BrowserWindow {
                 {
                     let mut p = self.core.preferences.lock().unwrap();
                     if remove_whitelist(&mut p.adblock.whitelist, &dom) {
-                        let _ = save_preferences(&self.core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                 }
                 self.sync_all_adblock_shields();
@@ -7260,7 +7275,7 @@ impl BrowserWindow {
                                 {
                                     let mut prefs = self.core.preferences.lock().unwrap();
                                     prefs.default_profile = next;
-                                    let _ = save_preferences(&self.core.prefs_path, &prefs);
+                                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &prefs) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                                 }
                                 self.sync_drawer(false);
                                 self.repaint();
@@ -7519,7 +7534,7 @@ impl BrowserWindow {
                                         let mut p = self.core.preferences.lock().unwrap();
                                         let res = toggle_site_whitelist(&mut p.adblock.whitelist, &url);
                                         if res.is_ok() {
-                                            let _ = save_preferences(&self.core.prefs_path, &p);
+                                            if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                                         }
                                         res.is_ok()
                                     };
@@ -7536,7 +7551,7 @@ impl BrowserWindow {
                                 {
                                     let mut p = self.core.preferences.lock().unwrap();
                                     p.adblock.enabled = !p.adblock.enabled;
-                                    let _ = save_preferences(&self.core.prefs_path, &p);
+                                    if let Err(persist_err) = save_preferences(&self.core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                                 }
                                 self.sync_all_adblock_shields();
                                 self.layout_children();
@@ -8354,7 +8369,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                         let tor_prefs = {
                             let mut p = core.preferences.lock().unwrap();
                             p.torrent.socks5_proxy = norm;
-                            let _ = save_preferences(&core.prefs_path, &p);
+                            if let Err(persist_err) = save_preferences(&core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                             p.torrent.clone()
                         };
                         core.torrents.apply_preferences(tor_prefs);
@@ -8423,7 +8438,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                     let mut p = core.preferences.lock().unwrap();
                     p.downloads_dir = Some(dir.display().to_string());
                     p.group_downloads_by_profile = false;
-                    let _ = save_preferences(&core.prefs_path, &p);
+                    if let Err(persist_err) = save_preferences(&core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                 }
                 bundle.state.borrow().sync_drawer(false);
             }
@@ -9159,7 +9174,7 @@ fn exec_pending_modal(bundle: &WindowBundle) {
                     let mut p = core.preferences.lock().unwrap();
                     let r = add_whitelist(&mut p.adblock.whitelist, &raw_dom);
                     if r.is_ok() {
-                        let _ = save_preferences(&core.prefs_path, &p);
+                        if let Err(persist_err) = save_preferences(&core.prefs_path, &p) { eprintln!("Gagal menyimpan preferensi: {persist_err}"); }
                     }
                     r
                 };

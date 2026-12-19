@@ -191,13 +191,8 @@ pub fn write_profile_local_state_dns(
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let existing = std::fs::read_to_string(&local_state_path).ok();
     let updated = apply_doh_to_local_state_json(existing.as_deref(), template)?;
-    let tmp = parent.join("Local State.tmp");
-    std::fs::write(&tmp, updated).map_err(|e| e.to_string())?;
-    if std::fs::rename(&tmp, &local_state_path).is_err() {
-        std::fs::write(&local_state_path, std::fs::read(&tmp).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&tmp);
-    }
+    crate::persist::write_atomic(&local_state_path, updated.as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -337,18 +332,36 @@ pub fn profile_data_dir(base_profiles_dir: &Path, profile_id: &str) -> PathBuf {
 
 /// Loads legacy `sanitized_key -> display_name` map if present for smooth migration.
 pub fn load_profile_names(path: &Path) -> HashMap<String, String> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    // Recovery semantics: corrupt file is quarantined and the last-good
+    // backup restored when available; never silently overwritten.
+    match crate::persist::load_json_with_recovery(path) {
+        Ok(Some(map)) => map,
+        Ok(None) => HashMap::new(),
+        Err(e) => {
+            eprintln!("ERROR memuat nama profil: {e}");
+            HashMap::new()
+        }
+    }
 }
 
-/// Loads `profiles.json` from disk, returning empty vec if missing or unreadable.
+/// Loads profiles.json from disk, returning empty vec if missing.
+/// A corrupt file is quarantined and the last-good backup restored when
+/// available; on unrecoverable corruption the error is logged (the
+/// quarantined file is preserved, never silently overwritten).
 pub fn load_profiles_store(path: &Path) -> Vec<ProfileRecord> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    match load_profiles_store_result(path) {
+        Ok(records) => records,
+        Err(e) => {
+            eprintln!("ERROR memuat profiles.json: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Fallible variant: missing file is an empty store, corrupt/unreadable
+/// file (without a valid backup) is an error after quarantine.
+pub fn load_profiles_store_result(path: &Path) -> Result<Vec<ProfileRecord>, String> {
+    Ok(crate::persist::load_json_with_recovery(path)?.unwrap_or_default())
 }
 
 /// Persists `profiles.json` atomically-cleanly to disk.
@@ -357,7 +370,8 @@ pub fn save_profiles_store(path: &Path, records: &[ProfileRecord]) -> Result<(),
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(records).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    crate::persist::write_atomic_with_backup(path, json.as_bytes())
+        .map_err(|e| format!("Gagal menyimpan profiles.json: {e}"))
 }
 
 /// Synchronizes `profiles.json` with real directories in `profiles_dir` (auto-importing any
@@ -408,7 +422,9 @@ pub fn sync_profiles_store(
 
     records.sort_by_key(|r| r.name.to_ascii_lowercase());
     if changed {
-        let _ = save_profiles_store(profiles_store_path, &records);
+        if let Err(e) = save_profiles_store(profiles_store_path, &records) {
+            eprintln!("ERROR menyimpan profiles.json hasil sinkronisasi: {e}");
+        }
     }
     records
 }
@@ -577,7 +593,9 @@ pub fn touch_profile_last_used(profiles_store_path: &Path, profile_id: &str) {
     let mut records = load_profiles_store(profiles_store_path);
     if let Some(rec) = records.iter_mut().find(|r| r.id == profile_id) {
         rec.last_used_at = unix_now_secs();
-        let _ = save_profiles_store(profiles_store_path, &records);
+        if let Err(e) = save_profiles_store(profiles_store_path, &records) {
+            eprintln!("ERROR menyimpan profiles.json hasil sinkronisasi: {e}");
+        }
     }
 }
 

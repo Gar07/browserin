@@ -672,13 +672,17 @@ impl DownloadManager {
     }
 
     fn load_from_disk(path: &Path) -> Vec<DownloadEntry> {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Vec::new();
-        };
-        serde_json::from_str::<Vec<DownloadEntry>>(&raw).unwrap_or_default()
+        match crate::persist::load_json_with_recovery(path) {
+            Ok(Some(entries)) => entries,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                eprintln!("ERROR memuat riwayat unduhan: {e}");
+                Vec::new()
+            }
+        }
     }
 
-    fn persist_entries(&self) {
+    fn persist_entries(&self) -> Result<(), String> {
         let list: Vec<DownloadEntry> = {
             let guard = self.entries.lock().unwrap();
             guard
@@ -688,15 +692,9 @@ impl DownloadManager {
                 .cloned()
                 .collect()
         };
-        if let Some(parent) = self.store_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = self.store_path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(&list) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, &self.store_path);
-            }
-        }
+        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+        crate::persist::write_atomic_with_backup(&self.store_path, json.as_bytes())
+            .map_err(|e| format!("Gagal menyimpan riwayat unduhan: {e}"))
     }
 
     pub fn list(&self) -> Vec<DownloadEntry> {
@@ -717,7 +715,7 @@ impl DownloadManager {
         entry.segments = 1;
         entry.active_threads = if entry.status == DownloadStatus::InProgress { 1 } else { 0 };
         self.entries.lock().unwrap().insert(0, entry);
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
     pub fn update_webview_progress(&self, dl_id: &str, received: u64, total: Option<u64>) {
@@ -769,7 +767,7 @@ impl DownloadManager {
                 }
             }
         }
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
     /// Writes already-fetched bytes directly to `target_dir` and records a completed download entry.
@@ -818,7 +816,7 @@ impl DownloadManager {
             finished_at: Some(now),
         };
         self.entries.lock().unwrap().insert(0, entry.clone());
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         Ok(entry)
     }
 
@@ -874,7 +872,7 @@ impl DownloadManager {
             guard.retain(|d| d.id != dl_id);
             guard.insert(0, entry);
         }
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         on_update();
 
         let ctrl = Arc::new(DownloadControl::new());
@@ -943,7 +941,7 @@ impl DownloadManager {
                         item.active_threads = 0;
                     }
                 }
-                Self::persist_snapshot(&store_path, &entries);
+                if let Err(e) = Self::persist_snapshot(&store_path, &entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
                 on_update();
                 return;
             }
@@ -994,7 +992,7 @@ impl DownloadManager {
                         .to_string();
                 }
             }
-            Self::persist_snapshot(&store_path, &entries);
+            if let Err(e) = Self::persist_snapshot(&store_path, &entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
             on_update();
 
             run_segmented_workers(
@@ -1051,7 +1049,7 @@ impl DownloadManager {
             item.speed_bps = 0;
             item.clone()
         };
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         on_update();
 
         let dest = PathBuf::from(&entry.path);
@@ -1114,7 +1112,7 @@ impl DownloadManager {
                         item.segments = seg_cnt;
                     }
                 }
-                Self::persist_snapshot(&store_path, &entries);
+                if let Err(e) = Self::persist_snapshot(&store_path, &entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
                 on_update();
                 (info.final_url, info.total_bytes, info.supports_range, segs)
             };
@@ -1200,7 +1198,7 @@ impl DownloadManager {
             }
         }
         self.speed_tracker.lock().unwrap().remove(dl_id);
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         Ok(())
     }
 
@@ -1222,23 +1220,20 @@ impl DownloadManager {
             let _ = fs::remove_file(part_file_path(p));
             let _ = fs::remove_file(part_meta_path(p));
         }
-        self.persist_entries();
+        if let Err(e) = self.persist_entries() { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
-    fn persist_snapshot(store_path: &Path, entries: &Arc<Mutex<Vec<DownloadEntry>>>) {
+    fn persist_snapshot(
+        store_path: &Path,
+        entries: &Arc<Mutex<Vec<DownloadEntry>>>,
+    ) -> Result<(), String> {
         let list: Vec<DownloadEntry> = {
             let guard = entries.lock().unwrap();
             guard.iter().filter(|d| !d.is_ephemeral).take(200).cloned().collect()
         };
-        if let Some(parent) = store_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = store_path.with_extension("json.tmp");
-        if let Ok(json) = serde_json::to_string_pretty(&list) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, store_path);
-            }
-        }
+        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+        crate::persist::write_atomic_with_backup(store_path, json.as_bytes())
+            .map_err(|e| format!("Gagal menyimpan riwayat unduhan: {e}"))
     }
 
     fn finish_entry_completed(
@@ -1266,7 +1261,7 @@ impl DownloadManager {
                 item.finished_at = Some(unix_now_secs());
             }
         }
-        Self::persist_snapshot(store_path, entries);
+        if let Err(e) = Self::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
     fn finish_entry_cancelled(
@@ -1284,7 +1279,7 @@ impl DownloadManager {
                 item.finished_at = Some(unix_now_secs());
             }
         }
-        Self::persist_snapshot(store_path, entries);
+        if let Err(e) = Self::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 
     fn finish_entry_error(
@@ -1303,7 +1298,7 @@ impl DownloadManager {
                 item.finished_at = Some(unix_now_secs());
             }
         }
-        Self::persist_snapshot(store_path, entries);
+        if let Err(e) = Self::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
     }
 }
 
@@ -1381,7 +1376,9 @@ fn run_segmented_workers(
             segments: segs,
         };
         if let Ok(raw) = serde_json::to_string(&meta) {
-            let _ = fs::write(&meta_p, raw);
+            if let Err(e) = crate::persist::write_atomic(&meta_p, raw.as_bytes()) {
+                eprintln!("ERROR menyimpan metadata segmen unduhan: {e}");
+            }
         }
     };
     let initial_dones: Vec<u64> = counters.iter().map(|c| c.load(Ordering::Relaxed)).collect();
@@ -1669,7 +1666,7 @@ fn run_segmented_workers(
                 item.active_threads = 0;
             }
         }
-        DownloadManager::persist_snapshot(&store_path, &entries);
+        if let Err(e) = DownloadManager::persist_snapshot(&store_path, &entries) { eprintln!("ERROR menyimpan riwayat unduhan: {e}"); }
         on_update();
         return;
     }

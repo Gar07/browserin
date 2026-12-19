@@ -550,6 +550,11 @@ pub struct CoreContext {
     pub bookmarks: crate::bookmarks::BookmarkManager,
     pub passwords: crate::passwords::PasswordVaultManager,
     pub lock: crate::security::BrowserLockManager,
+    /// Set when lock.json was corrupt/unreadable at startup (the file is
+    /// quarantined by the loader). The manager then starts disabled so the
+    /// user can explicitly set a new browser password; the desktop shell
+    /// surfaces this message at startup.
+    pub lock_load_error: Option<String>,
     pub downloads: crate::downloads::DownloadManager,
     pub torrents: crate::torrent::TorrentManager,
     pub adblock: crate::adblock::AdblockManager,
@@ -572,9 +577,15 @@ impl CoreContext {
         let passwords = crate::passwords::PasswordVaultManager::new(
             profiles_store_path.with_file_name("passwords"),
         );
-        let lock = crate::security::BrowserLockManager::new(
-            profiles_store_path.with_file_name("lock.json"),
-        );
+        let lock_path = profiles_store_path.with_file_name("lock.json");
+        let (lock, lock_load_error) =
+            match crate::security::BrowserLockManager::new(lock_path.clone()) {
+                Ok(mgr) => (mgr, None),
+                Err(e) => (
+                    crate::security::BrowserLockManager::disabled(lock_path),
+                    Some(e),
+                ),
+            };
         let downloads = crate::downloads::DownloadManager::new(
             profiles_store_path.with_file_name("downloads.json"),
         );
@@ -607,6 +618,7 @@ impl CoreContext {
             bookmarks,
             passwords,
             lock,
+            lock_load_error,
             downloads,
             torrents,
             adblock,
@@ -654,12 +666,18 @@ pub fn compute_dedup_memory_mb(tabs: &[TabEntry]) -> u64 {
     total
 }
 
-/// Loads saved preferences from disk, falling back to defaults if missing or invalid.
+/// Loads saved preferences from disk, falling back to defaults only when
+/// the file is missing. A corrupt file is quarantined and the last-good
+/// backup restored when available (see crate::persist).
 pub fn load_preferences(path: &PathBuf) -> AppPreferences {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return AppPreferences::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    match crate::persist::load_json_with_recovery(path) {
+        Ok(Some(prefs)) => prefs,
+        Ok(None) => AppPreferences::default(),
+        Err(e) => {
+            eprintln!("ERROR memuat preferensi: {e}");
+            AppPreferences::default()
+        }
+    }
 }
 
 /// Persists preferences to disk.
@@ -668,7 +686,8 @@ pub fn save_preferences(path: &PathBuf, prefs: &AppPreferences) -> Result<(), St
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    crate::persist::write_atomic_with_backup(path, json.as_bytes())
+        .map_err(|e| format!("Gagal menyimpan preferensi: {e}"))
 }
 
 /// Extracts the first `http://` or `https://` URL argument passed on launch.

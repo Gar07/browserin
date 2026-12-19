@@ -92,7 +92,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 - **Kontrol Suara Universal & Per Tab:** Atur volume master, mute global, serta pantau atau bisukan suara langsung pada tiap tab (termasuk proses audio turunan WebView2).
 - **Riwayat per Profil & Saran Omnibox:** Riwayat kunjungan dipisah per profil, dapat dicari langsung dari Address Bar, dan mendukung pengaturan masa simpan (`7` / `30` / `90` hari atau selamanya).
 - **Password Vault Terenkripsi:** Penyimpanan dan *autofill* kata sandi terisolasi per profil di luar folder sesi browsing biasa.
-- **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi utama lokal, dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif, dan pintasan cepat `Ctrl + Shift + L`.
+- **Kunci Browser (App Lock):** Perlindungan aplikasi dengan kata sandi utama lokal (minimal 10 karakter), dukungan *Auto-Lock Idle* otomatis, jeda proteksi percobaan gagal progresif yang tetap berlaku setelah aplikasi di-restart, dan pintasan cepat `Ctrl + Shift + L`.
 
 ### Download Manager, Torrent & Produktivitas
 - **Download Manager & Built-in Torrent Engine:** Unduhan HTTP multi-thread dan torrent paralel (`magnet:` maupun `.torrent`) terpadu dalam satu kartu sidebar **Unduhan** yang ringkas dengan menu aksi (`...`), konfirmasi **Hapus dari Disk** ke Recycle Bin, opsi folder `Downloads\Browserin\<NamaProfil>\`, batas kecepatan, *Auto-Stop Seeding*, dan **Proxy Torrent (`SOCKS5`)**.

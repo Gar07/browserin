@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use roletab_core::profile::sync_profiles_store;
+use roletab_core::profile::{load_profiles_store_result, sync_profiles_store};
 use roletab_core::state::{
     extract_cli_launch_target, resolve_external_link_profile, CoreContext,
 };
@@ -198,6 +198,35 @@ fn main() {
         store_path,
         names_path,
     ));
+
+    // Fail-closed startup notices: corrupt state files are quarantined by
+    // the loaders in roletab_core, never silently reset to empty defaults.
+    if let Some(lock_err) = &core.lock_load_error {
+        let body = HSTRING::from(format!(
+            "File pengunci sandi browser rusak dan sudah dikarantina, sehingga kunci sandi untuk sementara dinonaktifkan.\n\n{lock_err}\n\nAtur ulang sandi browser di Pengaturan bila perlu."
+        ));
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                &body,
+                w!("Browserin - Pengunci Sandi"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    if let Err(profiles_err) = load_profiles_store_result(&core.profiles_store_path) {
+        let body = HSTRING::from(format!(
+            "File daftar profil (profiles.json) rusak dan sudah dikarantina agar tidak tertimpa.\n\n{profiles_err}\n\nDaftar profil akan dibangun ulang dari folder profil yang ada."
+        ));
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                &body,
+                w!("Browserin - Profil"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
 
     let def = core.preferences.lock().unwrap().default_profile.clone();
     let profiles = sync_profiles_store(

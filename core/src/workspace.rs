@@ -37,12 +37,18 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Loads saved Workspace presets from disk, returning empty list if missing or invalid.
+/// Loads saved Workspace presets from disk, returning empty list if
+/// missing. A corrupt file is quarantined and the last-good backup
+/// restored when available (see crate::persist).
 pub fn load_workspaces(path: &Path) -> Vec<WorkspacePreset> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    match crate::persist::load_json_with_recovery(path) {
+        Ok(Some(presets)) => presets,
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("ERROR memuat workspace: {e}");
+            Vec::new()
+        }
+    }
 }
 
 /// Persists Workspace presets cleanly to disk.
@@ -51,7 +57,8 @@ pub fn save_workspaces(path: &Path, presets: &[WorkspacePreset]) -> Result<(), S
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(presets).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    crate::persist::write_atomic_with_backup(path, json.as_bytes())
+        .map_err(|e| format!("Gagal menyimpan workspace: {e}"))
 }
 
 /// Converts currently open `TabEntry` items into normalized `WorkspaceTabSpec` entries.

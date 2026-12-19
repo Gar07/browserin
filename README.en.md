@@ -92,7 +92,7 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 - **Universal & Per-Tab Sound Control:** Set master volume, global mute, and monitor or mute sound per tab (including child WebView2 audio processes).
 - **Per-Profile History & Omnibox Suggestions:** History is separated per profile, searchable directly from the Address Bar, and supports retention settings (`7` / `30` / `90` days or forever).
 - **Encrypted Password Vault:** Isolated per-profile password storage and *autofill* outside the regular browsing session folder.
-- **Browser Lock (App Lock):** App protection with a local master password, automatic *Auto-Lock Idle* support, progressive failed-attempt delays, and the `Ctrl + Shift + L` shortcut.
+- **Browser Lock (App Lock):** App protection with a local master password (minimum 10 characters), automatic *Auto-Lock Idle* support, progressive failed-attempt delays that survive an app restart, and the `Ctrl + Shift + L` shortcut.
 
 ### Download Manager, Torrent & Productivity
 - **Download Manager & Built-in Torrent Engine:** Multi-threaded HTTP downloads and parallel torrents (`magnet:` and `.torrent`) unified in one compact **Downloads** sidebar card with an action menu (`...`), **Delete from Disk** confirmation to the Recycle Bin, a `Downloads\Browserin\<ProfileName>\` folder option, speed limits, *Auto-Stop Seeding*, and **Torrent Proxy (`SOCKS5`)**.

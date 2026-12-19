@@ -135,7 +135,7 @@ fn build_engine_from_bundled(cache_path: Option<&PathBuf>) -> Engine {
         blob.extend_from_slice(CACHE_MAGIC);
         blob.extend_from_slice(&fp);
         blob.extend_from_slice(&serialized);
-        let _ = std::fs::write(cp, blob);
+        let _ = crate::persist::write_atomic(cp, &blob);
     }
     engine
 }

@@ -1,4 +1,4 @@
-﻿//! Per-profile browsing history: real visits recorded from WebView navigation,
+//! Per-profile browsing history: real visits recorded from WebView navigation,
 //! stored as one JSON file per profile outside the WebView2 data folder.
 
 use serde::{Deserialize, Serialize};
@@ -317,19 +317,19 @@ impl HistoryStore {
 }
 
 fn load_file(path: &Path) -> Vec<HistoryEntry> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    match crate::persist::load_json_with_recovery(path) {
+        Ok(Some(entries)) => entries,
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("ERROR memuat riwayat: {e}");
+            Vec::new()
+        }
+    }
 }
 
 fn save_atomic(path: &Path, entries: &[HistoryEntry]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(entries).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, path)
+    let data = serde_json::to_vec(entries).map_err(std::io::Error::other)?;
+    crate::persist::write_atomic(path, &data)
 }
 
 /// Owns all per-profile stores; lazily loads from `dir` and tracks which need flushing.

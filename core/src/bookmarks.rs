@@ -323,25 +323,21 @@ impl BookmarkManager {
 }
 
 fn load_bookmarks_from_disk(path: &Path) -> Vec<BookmarkEntry> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<BookmarkEntry>>(&raw).unwrap_or_default()
+    match crate::persist::load_json_with_recovery(path) {
+        Ok(Some(entries)) => entries,
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("ERROR memuat bookmark: {e}");
+            Vec::new()
+        }
+    }
 }
 
 fn save_bookmarks_to_disk(path: &Path, items: &[BookmarkEntry]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Gagal membuat folder bookmark: {e}"))?;
-    }
     let data = serde_json::to_string_pretty(items)
         .map_err(|e| format!("Gagal serialisasi bookmark: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("Gagal menulis file bookmark: {e}"))?;
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("Gagal menyimpan bookmark: {e}"))?;
-    Ok(())
+    crate::persist::write_atomic_with_backup(path, data.as_bytes())
+        .map_err(|e| format!("Gagal menyimpan bookmark: {e}"))
 }
 
 fn escape_html(raw: &str) -> String {

@@ -376,10 +376,15 @@ impl TorrentManager {
     }
 
     fn load_persisted_entries(path: &Path) -> Vec<TorrentTaskEntry> {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Vec::new();
-        };
-        let mut parsed: Vec<TorrentTaskEntry> = serde_json::from_str(&raw).unwrap_or_default();
+        let mut parsed: Vec<TorrentTaskEntry> =
+            match crate::persist::load_json_with_recovery(path) {
+                Ok(Some(entries)) => entries,
+                Ok(None) => Vec::new(),
+                Err(e) => {
+                    eprintln!("ERROR memuat daftar torrent: {e}");
+                    Vec::new()
+                }
+            };
         parsed.retain(|t| !t.is_ephemeral);
         for item in &mut parsed {
             if matches!(
@@ -396,7 +401,10 @@ impl TorrentManager {
         parsed
     }
 
-    fn persist_snapshot(store_path: &Path, entries: &Arc<Mutex<Vec<TorrentTaskEntry>>>) {
+    fn persist_snapshot(
+        store_path: &Path,
+        entries: &Arc<Mutex<Vec<TorrentTaskEntry>>>,
+    ) -> Result<(), String> {
         let snapshot: Vec<TorrentTaskEntry> = entries
             .lock()
             .unwrap()
@@ -404,19 +412,16 @@ impl TorrentManager {
             .filter(|t| !t.is_ephemeral)
             .cloned()
             .collect();
-        if let Some(parent) = store_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
-            let _ = fs::write(store_path, json);
-        }
+        let json = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
+        crate::persist::write_atomic_with_backup(store_path, json.as_bytes())
+            .map_err(|e| format!("Gagal menyimpan daftar torrent: {e}"))
     }
 
     fn save_meta_bytes(&self, task_id: &str, bytes: &[u8]) -> Option<String> {
         let _ = fs::create_dir_all(&self.meta_dir);
         let file_name = format!("{task_id}.torrent");
         let path = self.meta_dir.join(&file_name);
-        fs::write(&path, bytes).ok()?;
+        crate::persist::write_atomic(&path, bytes).ok()?;
         Some(file_name)
     }
 
@@ -536,7 +541,7 @@ impl TorrentManager {
             let mut guard = self.entries.lock().unwrap();
             guard.insert(0, entry.clone());
         }
-        Self::persist_snapshot(&self.store_path, &self.entries);
+        if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
         let tx = self.ensure_worker_tx()?;
         let _ = tx.send(WorkerCmd::StartMagnet {
             task_id: id,
@@ -600,7 +605,7 @@ impl TorrentManager {
             let mut guard = self.entries.lock().unwrap();
             guard.insert(0, entry.clone());
         }
-        Self::persist_snapshot(&self.store_path, &self.entries);
+        if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
         let tx = self.ensure_worker_tx()?;
         let _ = tx.send(WorkerCmd::StartBytes {
             task_id: id,
@@ -636,7 +641,7 @@ impl TorrentManager {
                     task_id: id.to_string(),
                 });
             }
-            Self::persist_snapshot(&self.store_path, &self.entries);
+            if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
             self.emit_notify();
         }
         updated
@@ -658,7 +663,7 @@ impl TorrentManager {
             )
         };
         let bytes = meta_file.and_then(|f| fs::read(self.meta_dir.join(f)).ok());
-        Self::persist_snapshot(&self.store_path, &self.entries);
+        if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
         let tx = self.ensure_worker_tx()?;
         let _ = tx.send(WorkerCmd::Resume {
             task_id: id.to_string(),
@@ -708,7 +713,7 @@ impl TorrentManager {
         if !sent_to_worker && delete_files && !shared_by_other {
             delete_torrent_payload_from_disk(&removed, meta_bytes.as_deref(), None, None, &[]);
         }
-        Self::persist_snapshot(&self.store_path, &self.entries);
+        if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
         self.emit_notify();
         true
     }
@@ -771,7 +776,7 @@ impl TorrentManager {
                 }
             }
         }
-        Self::persist_snapshot(&self.store_path, &self.entries);
+        if let Err(e) = Self::persist_snapshot(&self.store_path, &self.entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
     }
 }
 
@@ -1201,7 +1206,7 @@ fn handle_worker_cmd(
             for h in handles.values() {
                 let _ = rt.block_on(session.pause(h));
             }
-            TorrentManager::persist_snapshot(store_path, entries);
+            if let Err(e) = TorrentManager::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
             rt.block_on(session.stop());
             let _ = ack.send(());
             return true;
@@ -1324,7 +1329,7 @@ fn mark_task_error(
             item.error = Some(err);
         }
     }
-    TorrentManager::persist_snapshot(store_path, entries);
+    if let Err(e) = TorrentManager::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
 }
 
 fn poll_handles(
@@ -1443,7 +1448,7 @@ fn poll_handles(
     }
 
     if dirty_persist || last_persist.elapsed() >= Duration::from_secs(3) {
-        TorrentManager::persist_snapshot(store_path, entries);
+        if let Err(e) = TorrentManager::persist_snapshot(store_path, entries) { eprintln!("ERROR menyimpan daftar torrent: {e}"); }
         *last_persist = std::time::Instant::now();
     }
     changed
