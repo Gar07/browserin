@@ -2,6 +2,11 @@
 
 Release versions use Semantic Versioning. See [GitHub Releases](https://github.com/insansimple/browserin/releases) for historical binaries and published notes.
 
+## Unreleased
+
+- Project license changed from MIT to **Apache-2.0** (`LICENSE`, new `NOTICE`, and the `license` fields of all workspace `Cargo.toml` files).
+- Completed the GitHub community docs with Indonesian translations: `CONTRIBUTING.id.md`, `CODE_OF_CONDUCT.id.md`, and `docs/id/ARSITEKTUR.md`.
+
 ## 2.0.0
 
 - Unified the desktop application across Windows x64, Ubuntu Linux x64, and macOS Apple Silicon (`ports/desktop-cef`) over the shared `roletab_core` engine with full feature parity in both Casual and Developer modes.

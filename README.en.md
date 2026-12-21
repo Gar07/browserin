@@ -50,3 +50,7 @@ See the [release guide](docs/RELEASE.md) for cross-OS packaging and lifecycle ve
 ## Project and community
 
 [Development roadmap](docs/ROADMAP.en.md) | [Contributors](https://github.com/insansimple/browserin/graphs/contributors) | [Star history](https://www.star-history.com/#insansimple/browserin&Date)
+
+## License
+
+Browserin is licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party components (CEF/Chromium, the system WebView2/WebKit, Inno Setup) remain under their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
