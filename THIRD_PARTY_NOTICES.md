@@ -20,8 +20,9 @@ cargo metadata --locked --format-version 1
 Run that command in a checkout of this repository (Rust toolchain required)
 to reproduce the full license inventory, e.g. to confirm that copyleft
 (MPL-2.0 / GPL / LGPL) components are limited to the ones noted here.
-Dependency vulnerability auditing is done separately with `cargo audit`
-(see `.cargo/audit.toml` for documented ignores).
+Run `cargo audit` to check the locked dependency graph. Browserin pins
+[librqbit-utp](https://github.com/ikatson/librqbit-utp/commit/f119a999657d66fe2c2322613428241ce8a69f23)
+to use a fixed version of ringbuf without ignoring RUSTSEC-2026-0293.
 
 ## Direct dependencies (licenses as declared by their crates)
 
@@ -65,7 +66,7 @@ members are this project itself.
 
 | Package | Version |
 |---|---|
-| adblock | 0.13.6 |
+| adblock | 0.13.7 |
 | addr | 0.15.6 |
 | adler2 | 2.0.1 |
 | aead | 0.5.2 |
@@ -319,7 +320,7 @@ members are this project itself.
 | regex-syntax | 0.8.12 |
 | reqwest | 0.13.5 |
 | ring | 0.17.14 |
-| ringbuf | 0.4.8 |
+| ringbuf | 0.5.3 |
 | rlimit | 0.11.0 |
 | roletab_core | 1.0.9 |
 | rustc_version | 0.4.1 |
