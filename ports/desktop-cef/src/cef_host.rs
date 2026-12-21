@@ -522,7 +522,6 @@ fn apply_doh_to_context(ctx: &RequestContext, mode: &DnsMode, tpl: Option<&str>)
 wrap_request_context_handler! {
     struct ShellProfileContextHandler {
         profile_id: String,
-        sync_ready: Rc<RefCell<bool>>,
     }
 
     impl RequestContextHandler {
@@ -530,9 +529,6 @@ wrap_request_context_handler! {
             let Some(ctx) = request_context else {
                 return;
             };
-            if *self.sync_ready.borrow() {
-                return;
-            }
             push_ui_event(UiEvent::ProfileContextReady {
                 profile_id: self.profile_id.clone(),
                 ctx: ctx.clone(),
@@ -547,22 +543,20 @@ fn make_ephemeral_request_context() -> RequestContext {
         .expect("gagal membuat RequestContext ephemeral CEF")
 }
 
-fn make_profile_request_context_async(data_root: &Path, profile_id: &str) -> (RequestContext, bool) {
-    let dir = cef_profile_dir_under(data_root, profile_id)
-        .unwrap_or_else(|_| data_root.join("profiles").join(profile_id));
-    let _ = std::fs::create_dir_all(&dir);
+fn make_profile_request_context_async(
+    data_root: &Path,
+    profile_id: &str,
+) -> Result<RequestContext, String> {
+    let dir = cef_profile_dir_under(data_root, profile_id)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let settings = RequestContextSettings {
         cache_path: CefString::from(dir.to_string_lossy().as_ref()),
         persist_session_cookies: 1,
         ..Default::default()
     };
-    let sync_ready = Rc::new(RefCell::new(false));
-    let mut handler =
-        ShellProfileContextHandler::new(profile_id.to_owned(), Rc::clone(&sync_ready));
-    let ctx = request_context_create_context(Some(&settings), Some(&mut handler))
-        .expect("gagal membuat RequestContext profil CEF");
-    let is_ready = *sync_ready.borrow();
-    (ctx, is_ready)
+    let mut handler = ShellProfileContextHandler::new(profile_id.to_owned());
+    request_context_create_context(Some(&settings), Some(&mut handler))
+        .ok_or_else(|| "Gagal membuat konteks profil CEF.".to_owned())
 }
 
 wrap_task! {
@@ -1238,18 +1232,15 @@ impl ShellHost {
                 .or_default()
                 .push((tab_id, url.to_owned()));
             if !self.initializing_contexts.contains_key(profile_id) {
-                let (ctx, ready) =
-                    make_profile_request_context_async(&self.state.data_root, profile_id);
-                if ready {
-                    self.apply_context_network_prefs(profile_id, &ctx);
-                    self.profile_contexts.insert(profile_id.to_owned(), ctx.clone());
-                    if let Some(queued) = self.pending_profile_tabs.remove(profile_id) {
-                        for (qid, qurl) in queued {
-                            self.attach_tab_browser_view(qid, &qurl, ctx.clone());
-                        }
+                match make_profile_request_context_async(&self.state.data_root, profile_id) {
+                    Ok(ctx) => {
+                        self.initializing_contexts.insert(profile_id.to_owned(), ctx);
                     }
-                } else {
-                    self.initializing_contexts.insert(profile_id.to_owned(), ctx);
+                    Err(error) => {
+                        self.pending_profile_tabs.remove(profile_id);
+                        self.state.profile_error = Some(error);
+                        self.push_snapshot();
+                    }
                 }
             }
         }
@@ -3349,7 +3340,13 @@ impl ShellHost {
                 self.shell_rendered_tabs = Some(count);
                 self.maybe_open_smoke_drawer();
             }
-            UiEvent::ProfileContextReady { profile_id, ctx } => {
+            UiEvent::ProfileContextReady { profile_id, mut ctx } => {
+                // A deleted profile or a newer initialization can outlive this callback.
+                if !self.initializing_contexts.get(&profile_id)
+                    .is_some_and(|current| current.is_same(Some(&mut ctx)) != 0)
+                {
+                    return;
+                }
                 self.initializing_contexts.remove(&profile_id);
                 self.apply_context_network_prefs(&profile_id, &ctx);
                 self.profile_contexts.insert(profile_id.clone(), ctx.clone());
@@ -5045,7 +5042,13 @@ wrap_browser_process_handler! {
 }
 
 fn start_shell_window(data_root: PathBuf, initial_url: String, shell_smoke: bool) {
-    let mut state = ShellState::load(data_root).expect("gagal memuat ShellState");
+    let mut state = match ShellState::load(data_root) {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("Browserin: gagal memuat data aplikasi: {error}");
+            std::process::exit(1);
+        }
+    };
     state.engine_version = format!("CEF {}", cef_version_label());
     let (cmd_tx, cmd_rx) = mpsc::channel::<ShellCommand>();
 
@@ -7075,9 +7078,8 @@ fn start_probe_context(
     url: &str,
     is_primary_a: bool,
 ) -> RequestContext {
-    let cache_dir = cef_profile_dir_under(data_root, profile_id)
-        .unwrap_or_else(|_| data_root.join("profiles").join(profile_id));
-    let _ = std::fs::create_dir_all(&cache_dir);
+    let cache_dir = cef_profile_dir_under(data_root, profile_id).expect("ID profil probe tidak valid");
+    std::fs::create_dir_all(&cache_dir).expect("gagal membuat direktori probe");
     let settings = RequestContextSettings {
         cache_path: CefString::from(cache_dir.to_string_lossy().as_ref()),
         persist_session_cookies: 1,

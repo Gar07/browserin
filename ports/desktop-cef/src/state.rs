@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,8 +36,7 @@ use roletab_core::passwords::{
 };
 use roletab_core::profile::{
     build_profile_proxy_url, clear_profile_cache_dirs, create_profile_record, default_color_for_name,
-    delete_dir_with_retry, dir_size_bytes, load_profiles_store, profile_data_dir,
-    remove_profile_record, resolve_profile_dns_template, save_profiles_store,
+    delete_dir_with_retry, dir_size_bytes, resolve_profile_dns_template, save_profiles_store,
     set_default_profile_record, update_profile_dns_record, update_profile_record, DnsMode,
     ProfileRecord, ProxyMode, EPHEMERAL_BADGE_COLOR, PROFILE_COLOR_PRESETS,
 };
@@ -902,17 +901,27 @@ pub fn is_allowed_site_url(raw: &str) -> bool {
     }
 }
 
-pub fn load_and_prune_profiles(profiles_path: &Path) -> Vec<ProfileRecord> {
-    let loaded = load_profiles_store(profiles_path);
+fn load_and_prune_profiles(profiles_path: &Path) -> Result<Vec<ProfileRecord>, String> {
+    let data_root = profiles_path.parent().ok_or("Lokasi profil tidak valid.")?;
+    let raw = std::fs::read(profiles_path).map_err(|e| format!("Gagal membaca profiles.json: {e}"))?;
+    let loaded: Vec<ProfileRecord> = serde_json::from_slice(&raw)
+        .map_err(|e| format!("Format profiles.json tidak valid: {e}"))?;
     let before = loaded.len();
     let cleaned: Vec<ProfileRecord> = loaded
         .into_iter()
         .filter(|p| !is_chromium_internal_dir_id(&p.id))
         .collect();
-    if cleaned.len() != before {
-        let _ = save_profiles_store(profiles_path, &cleaned);
+    let mut ids = HashSet::new();
+    for profile in &cleaned {
+        cef_profile_dir_under(data_root, &profile.id)?;
+        if !ids.insert(&profile.id) {
+            return Err("ID profil ganda di profiles.json.".to_owned());
+        }
     }
-    cleaned
+    if cleaned.len() != before {
+        save_profiles_store(profiles_path, &cleaned)?;
+    }
+    Ok(cleaned)
 }
 
 pub fn is_chromium_internal_dir_id(id: &str) -> bool {
@@ -1039,7 +1048,14 @@ impl ShellState {
         let workspaces_path = data_root.join("workspaces.json");
         let vault_dir = data_root.join("vault");
 
-        let mut profiles = load_and_prune_profiles(&profiles_path);
+        if profiles_dir.is_symlink() || profiles_path.is_symlink() {
+            return Err("Penyimpanan profil berupa tautan simbolis.".to_owned());
+        }
+        let mut profiles = if profiles_path.try_exists().map_err(|e| e.to_string())? {
+            load_and_prune_profiles(&profiles_path)?
+        } else {
+            Vec::new()
+        };
         if profiles.is_empty() {
             let now = now_secs();
             let def = ProfileRecord {
@@ -1056,12 +1072,12 @@ impl ShellState {
                 dns_mode: DnsMode::System,
                 dns_template: None,
             };
-            let _ = std::fs::create_dir_all(profiles_dir.join(&def.id));
+            std::fs::create_dir_all(profiles_dir.join(&def.id)).map_err(|e| e.to_string())?;
             profiles.push(def);
-            let _ = save_profiles_store(&profiles_path, &profiles);
+            save_profiles_store(&profiles_path, &profiles)?;
         } else if !profiles.iter().any(|p| p.is_default) {
             profiles[0].is_default = true;
-            let _ = save_profiles_store(&profiles_path, &profiles);
+            save_profiles_store(&profiles_path, &profiles)?;
         }
 
         let prefs = roletab_core::state::load_preferences(&prefs_path);
@@ -1433,12 +1449,15 @@ impl ShellState {
         let tab_key = id.to_string();
         self.adblock.remove_tab_stats(&tab_key);
 
-        if !removed.is_ephemeral && removed.url.starts_with("http") {
+        if !removed.is_ephemeral
+            && self.find_profile(&removed.profile_id).is_some()
+            && (removed.url.starts_with("https://") || removed.url.starts_with("http://"))
+        {
             self.closed_tabs.push(ClosedTabSpec {
                 profile_id: removed.profile_id.clone(),
                 url: removed.url.clone(),
             });
-            if self.closed_tabs.len() > 24 {
+            if self.closed_tabs.len() > 20 {
                 self.closed_tabs.remove(0);
             }
         }
@@ -1630,7 +1649,7 @@ impl ShellState {
                 def_url_opt,
             )?
         };
-        self.profiles = load_and_prune_profiles(&self.profiles_path);
+        self.profiles = load_and_prune_profiles(&self.profiles_path)?;
         self.refresh_profile_sizes();
         self.profile_error = None;
         self.modal = None;
@@ -1664,7 +1683,7 @@ impl ShellState {
             Some(mode),
             addr_opt,
         )?;
-        self.profiles = load_and_prune_profiles(&self.profiles_path);
+        self.profiles = load_and_prune_profiles(&self.profiles_path)?;
         self.modal = None;
         Ok(updated)
     }
@@ -1689,7 +1708,7 @@ impl ShellState {
             mode,
             tpl_opt.as_deref(),
         )?;
-        self.profiles = load_and_prune_profiles(&self.profiles_path);
+        self.profiles = load_and_prune_profiles(&self.profiles_path)?;
         self.modal = None;
         Ok(updated)
     }
@@ -1701,7 +1720,7 @@ impl ShellState {
             &self.names_path,
             Some(id),
         )?;
-        self.profiles = load_and_prune_profiles(&self.profiles_path);
+        self.profiles = load_and_prune_profiles(&self.profiles_path)?;
         self.prefs.default_profile = Some(id.to_owned());
         self.persist_prefs();
         Ok(())
@@ -1727,8 +1746,9 @@ impl ShellState {
     pub fn clear_all_profile_caches(&mut self) -> String {
         let mut freed = 0_u64;
         for prof in &self.profiles {
-            let dir = cef_profile_dir_under(&self.data_root, &prof.id)
-                .unwrap_or_else(|_| profile_data_dir(&self.profiles_dir, &prof.id));
+            let Ok(dir) = cef_profile_dir_under(&self.data_root, &prof.id) else {
+                continue;
+            };
             freed = freed.saturating_add(clear_profile_cache_dirs(&dir).freed_bytes);
         }
         self.refresh_profile_sizes();
@@ -1752,25 +1772,31 @@ impl ShellState {
             &self.names_path,
             src_zip,
         )?;
-        // Salin ke lokasi cache CEF jika berbeda konvensi penamaan folder.
-        let src_dir = profile_data_dir(&self.profiles_dir, &imported.id);
-        let dst_dir = cef_profile_dir_under(&self.data_root, &imported.id)
-            .unwrap_or_else(|_| profile_data_dir(&self.profiles_dir, &imported.id));
-        if src_dir != dst_dir && src_dir.exists() && !dst_dir.exists() {
-            let _ = std::fs::rename(&src_dir, &dst_dir);
-        }
-        self.profiles = load_and_prune_profiles(&self.profiles_path);
+        self.profiles = load_and_prune_profiles(&self.profiles_path)?;
         self.refresh_profile_sizes();
         self.profile_notice = Some(format!("Profil \"{}\" berhasil diimpor.", imported.name));
         Ok(imported)
     }
 
     pub fn delete_profile(&mut self, id: &str) -> Result<Vec<u64>, String> {
-        if self.profiles.len() <= 1 {
+        let dir = cef_profile_dir_under(&self.data_root, id)?;
+        let mut profiles = load_and_prune_profiles(&self.profiles_path)?;
+        if self.find_profile(id).is_none() || !profiles.iter().any(|p| p.id == id) {
+            return Err("Profil tidak ditemukan.".to_owned());
+        }
+        if self.profiles.len() <= 1 || profiles.len() <= 1 {
             return Err("Minimal harus tersisa satu profil aktif.".to_owned());
         }
-        remove_profile_record(&self.profiles_path, id)?;
-        self.profiles = load_and_prune_profiles(&self.profiles_path);
+        profiles.retain(|p| p.id != id);
+        if !profiles.iter().any(|p| p.is_default) {
+            profiles[0].is_default = true;
+        }
+        save_profiles_store(&self.profiles_path, &profiles)?;
+        self.profiles = profiles;
+        if self.prefs.default_profile.as_deref() == Some(id) {
+            self.prefs.default_profile = Some(self.default_profile().id.clone());
+            self.persist_prefs();
+        }
         let _ = self.bookmarks.clear_deleted_profile_bindings(id);
         self.torrents.remove_profile_tasks(id);
         if let Some(v) = &self.vault {
@@ -1779,20 +1805,21 @@ impl ShellState {
         if self.selected_network_profile_id == id {
             self.selected_network_profile_id = self.default_profile().id.clone();
         }
-        let dir = profile_data_dir(&self.profiles_dir, id);
-        let _ = delete_dir_with_retry(&dir, 4, Duration::from_millis(80));
-        if let Ok(cef_dir) = cef_profile_dir_under(&self.data_root, id) {
-            let _ = delete_dir_with_retry(&cef_dir, 4, Duration::from_millis(80));
-        }
-
+        self.closed_tabs.retain(|tab| tab.profile_id != id);
         let closed_ids: Vec<u64> = self
             .tabs
-            .iter()
+            .iter_mut()
             .filter(|t| !t.is_ephemeral && t.profile_id == id)
-            .map(|t| t.id)
+            .map(|t| {
+                t.is_pinned = false;
+                t.id
+            })
             .collect();
         for tid in &closed_ids {
             self.close_tab(*tid);
+        }
+        if let Err(error) = delete_dir_with_retry(&dir, 4, Duration::from_millis(80)) {
+            self.profile_notice = Some(format!("Direktori profil belum terhapus: {error}"));
         }
         self.refresh_profile_sizes();
         Ok(closed_ids)
@@ -1801,9 +1828,9 @@ impl ShellState {
     pub fn refresh_profile_sizes(&mut self) {
         self.profile_sizes.clear();
         for p in &self.profiles {
-            let dir = cef_profile_dir_under(&self.data_root, &p.id)
-                .unwrap_or_else(|_| profile_data_dir(&self.profiles_dir, &p.id));
-            self.profile_sizes.insert(p.id.clone(), dir_size_bytes(&dir));
+            if let Ok(dir) = cef_profile_dir_under(&self.data_root, &p.id) {
+                self.profile_sizes.insert(p.id.clone(), dir_size_bytes(&dir));
+            }
         }
     }
 
@@ -3005,6 +3032,64 @@ mod tests {
     fn temp_root() -> PathBuf {
         let base = std::env::temp_dir().join(format!("browserin-cef-state-{}", uuid::Uuid::new_v4()));
         base.join(crate::config::DATA_DIR_ID)
+    }
+
+    #[test]
+    fn damaged_or_ambiguous_profile_store_is_not_overwritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("profiles.json");
+        for input in [
+            r#"[{"id":"broken""#,
+            r#"[{"id":"../admin","name":"QA","color":"red"}]"#,
+            r#"[{"id":"qa","name":"A","color":"red"},{"id":"qa","name":"B","color":"blue"}]"#,
+        ] {
+            std::fs::write(&path, input).unwrap();
+            assert!(ShellState::load(root.to_owned()).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), input);
+        }
+    }
+
+    #[test]
+    fn deleting_a_profile_removes_pins_and_history_of_closed_tabs_only_for_that_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = ShellState::load(temp.path().to_owned()).unwrap();
+        let keep = state.default_profile().id.clone();
+        let other = state.save_profile_from_modal(None, "QA", "#2563EB", "").unwrap();
+        let id = &other.id;
+        let old = state.open_tab_entry(Some(&keep), false, Some("https://keep.test/"));
+        state.close_tab(old.id);
+        let recent = state.open_tab_entry(Some(id), false, Some("https://closed.test/"));
+        state.close_tab(recent.id);
+        let pin = state.open_tab_entry(Some(id), false, Some("https://pin.test/"));
+        assert!(state.toggle_pin_tab(pin.id));
+        assert!(state.close_tab(pin.id).is_none());
+        let dir = state.profiles_dir.join(id);
+        assert!(state.delete_profile(&format!("_{id}")).is_err());
+        assert!(dir.is_dir());
+        assert_eq!(state.delete_profile(id).unwrap(), vec![pin.id]);
+        assert!(state.tabs.is_empty());
+        assert!(!dir.exists());
+        assert_eq!(state.pop_reopen_closed_tab().unwrap().profile_id, keep);
+        assert!(state.pop_reopen_closed_tab().is_none());
+        assert!(state.delete_profile(&keep).is_err());
+    }
+
+    #[test]
+    fn reopen_retains_twenty_regular_http_tabs_in_reverse_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = ShellState::load(temp.path().to_owned()).unwrap();
+        for index in 0..22 {
+            let url = format!("https://qa.test/{index}");
+            let tab = state.open_tab_entry(None, false, Some(&url));
+            state.close_tab(tab.id);
+        }
+        let private = state.open_tab_entry(None, true, Some("https://private.test/"));
+        state.close_tab(private.id);
+        for index in (2..22).rev() {
+            assert_eq!(state.pop_reopen_closed_tab().unwrap().url, format!("https://qa.test/{index}"));
+        }
+        assert!(state.pop_reopen_closed_tab().is_none());
     }
 
     #[test]

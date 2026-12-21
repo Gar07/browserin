@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use roletab_core::profile::profile_data_dir;
+use roletab_core::profile::sanitize_profile_key;
 use roletab_core::state::extract_cli_launch_target;
 
 pub const BUILD_VERSION: &str = match option_env!("BROWSERIN_BUILD_VERSION") {
@@ -87,18 +87,19 @@ pub fn cef_app_data_root(base_local: &Path) -> PathBuf {
 
 /// Resolves an isolated profile cache path directly beneath `data_root/profiles/<profile_id>`.
 pub fn cef_profile_dir_under(data_root: &Path, profile_id: &str) -> Result<PathBuf, String> {
-    let trimmed = profile_id.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-    {
+    // Never silently map a different identifier onto an existing profile.
+    if sanitize_profile_key(profile_id) != profile_id {
         return Err("ID profil tidak valid untuk direktori cache CEF.".to_owned());
     }
-    Ok(profile_data_dir(&data_root.join("profiles"), trimmed))
+    let root = data_root.join("profiles");
+    let dir = root.join(profile_id);
+    if root.is_symlink() || dir.is_symlink() {
+        return Err("Direktori profil berupa tautan simbolis.".to_owned());
+    }
+    Ok(dir)
 }
 
-/// Resolves an isolated profile cache path or falls back safely if `profile_id` is invalid.
+/// Resolves an isolated profile cache path or rejects an invalid ID.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn cef_profile_cache_dir(base_local: &Path, profile_id: &str) -> Result<PathBuf, String> {
     cef_profile_dir_under(&cef_app_data_root(base_local), profile_id)
@@ -184,7 +185,7 @@ mod tests {
                 .join("663aa5d5-0593-4c2b-92fb-475ad4dca743")
         );
 
-        for invalid in ["", "   ", "../etc", "a\\b", "a/b"] {
+        for invalid in ["", "   ", "../etc", "a\\b", "a/b", ".", "_admin", "admin ", "a:b"] {
             assert!(cef_profile_cache_dir(base, invalid).is_err(), "{invalid:?}");
         }
     }
