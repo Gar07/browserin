@@ -45,6 +45,7 @@ EOF
         -e "s/^Icon=browserin$/Icon=$package/" \
         "$repo_root/packaging/unix/browserin.desktop" > "$root/usr/share/applications/$package.desktop"
     install -Dm644 "$repo_root/LICENSE" "$root/usr/share/doc/$package/copyright"
+    install -Dm644 "$repo_root/NOTICE" "$root/usr/share/doc/$package/NOTICE"
     install -Dm644 "$repo_root/THIRD_PARTY_NOTICES.md" "$root/usr/share/doc/$package/third-party-notices.md"
     install -Dm644 "$repo_root/core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt" "$root/usr/share/doc/$package/easyprivacy-notice.txt"
 
@@ -83,6 +84,7 @@ EOF
 
     mkdir -p "$app/Contents/Resources"
     install -m644 "$repo_root/LICENSE" "$app/Contents/Resources/LICENSE"
+    install -m644 "$repo_root/NOTICE" "$app/Contents/Resources/NOTICE"
     install -m644 "$repo_root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
     install -m644 "$repo_root/core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt" "$app/Contents/Resources/EASYPRIVACY-NOTICE.txt"
 

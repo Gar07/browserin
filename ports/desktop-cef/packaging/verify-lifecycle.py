@@ -156,12 +156,15 @@ class PackageHost:
         self.temp_root = temp_root
         if sys.platform == "linux":
             self.binary = Path("/usr/bin/browserin")
+            self.notices = Path("/usr/share/doc/browserin")
         elif sys.platform == "darwin":
             self.app = temp_root / "Browserin.app"
             self.binary = self.app / "Contents/MacOS/Browserin"
+            self.notices = self.app / "Contents/Resources"
         elif os.name == "nt":
             self.install_dir = temp_root / "install"
             self.binary = self.install_dir / "browserin-cef.exe"
+            self.notices = self.install_dir
         else:
             raise RuntimeError(f"Unsupported OS: {sys.platform}")
 
@@ -192,6 +195,13 @@ class PackageHost:
             )
         if not self.binary.is_file():
             raise RuntimeError(f"Installed executable missing at {self.binary}")
+
+    def verify_notices(self) -> None:
+        root = Path(__file__).resolve().parents[3]
+        for source in ("LICENSE", "NOTICE"):
+            name = "copyright" if sys.platform == "linux" and source == "LICENSE" else source
+            if (self.notices / name).read_text(encoding="utf-8") != (root / source).read_text(encoding="utf-8"):
+                raise RuntimeError(f"Installed {source} does not match the release source")
 
     def uninstall(self) -> None:
         if sys.platform == "linux" and self.binary.exists():
@@ -225,10 +235,12 @@ def main() -> None:
         # 1. Clean install & functional + migration verification
         host.install(args.package)
         try:
+            host.verify_notices()
             verify_migration_and_rollback(host.binary, args.version)
             run_smoke_flags(host.binary)
             # 2. In-place upgrade / re-install check
             host.install(args.package)
+            host.verify_notices()
             verify_migration_and_rollback(host.binary, args.version)
             run_smoke_flags(host.binary, isolation=True)
         finally:

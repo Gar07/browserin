@@ -47,6 +47,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\..\core\assets\easyprivacy\EASYPRIVACY-NOTICE.txt"; DestDir: "{app}"
 Source: "..\..\..\LICENSE"; DestDir: "{app}"
+Source: "..\..\..\NOTICE"; DestDir: "{app}"
 Source: "..\..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"
 
 [Icons]

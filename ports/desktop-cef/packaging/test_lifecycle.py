@@ -9,6 +9,20 @@ from unittest.mock import Mock, patch
 
 
 class PackageTest(unittest.TestCase):
+    def test_installed_notices_must_match_the_source(self):
+        module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
+        root = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as temp, patch("sys.platform", "linux"):
+            host = module["PackageHost"](Path(temp))
+            host.notices = Path(temp)
+            (host.notices / "copyright").write_bytes((root / "LICENSE").read_bytes())
+            notice = host.notices / "NOTICE"
+            notice.write_bytes((root / "NOTICE").read_bytes())
+            host.verify_notices()
+            notice.write_text("old notice")
+            with self.assertRaisesRegex(RuntimeError, "NOTICE"):
+                host.verify_notices()
+
     def test_mac_helpers_have_unique_bundle_identifiers(self):
         verify = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))["verify_mac_helpers"]
         with tempfile.TemporaryDirectory() as temp:

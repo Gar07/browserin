@@ -99,7 +99,7 @@ jobs:
           python packaging/verify-lifecycle.py --bundle dist/browserin-cef.exe --version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path dist-packages | Out-Null
-          Compress-Archive -Path 'dist\*','..\..\LICENSE','..\..\THIRD_PARTY_NOTICES.md','..\..\core\assets\easyprivacy\EASYPRIVACY-NOTICE.txt' -DestinationPath 'dist-packages\Browserin-win-x64.zip' -CompressionLevel Optimal -Force
+          Compress-Archive -Path 'dist\*','..\..\LICENSE','..\..\NOTICE','..\..\THIRD_PARTY_NOTICES.md','..\..\core\assets\easyprivacy\EASYPRIVACY-NOTICE.txt' -DestinationPath 'dist-packages\Browserin-win-x64.zip' -CompressionLevel Optimal -Force
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
           if (-not (Test-Path -LiteralPath $iscc)) {
