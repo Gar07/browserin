@@ -683,6 +683,7 @@ struct ShellHost {
     omnibox_bounds: Option<(c_int, c_int, c_int)>,
     shell_smoke: bool,
     shell_rendered_tabs: Option<usize>,
+    shell_theme_received: bool,
     last_sent_regions: Vec<(i32, i32, i32, i32, c_int)>,
 }
 
@@ -2571,7 +2572,7 @@ impl ShellHost {
         if !self.shell_smoke || self.state.left_drawer_open {
             return;
         }
-        if self.shell_rendered_tabs != Some(1) || self.tabs_bv.is_empty() {
+        if !self.shell_theme_received || self.shell_rendered_tabs != Some(1) || self.tabs_bv.is_empty() {
             return;
         }
         if self.left_overlay.is_some() || self.modal_win.is_some() || self.stage_bar_bv.browser().is_some() {
@@ -3442,6 +3443,8 @@ impl ShellHost {
                     self.sync_stage_bounds();
                     self.push_snapshot();
                 }
+                self.shell_theme_received = true;
+                self.maybe_open_smoke_drawer();
             }
             ShellCommand::WindowMinimize => {
                 self.window.minimize();
@@ -5828,6 +5831,7 @@ wrap_window_delegate! {
                 omnibox_bounds: None,
                 shell_smoke: self.shell_smoke,
                 shell_rendered_tabs: None,
+                shell_theme_received: false,
                 last_sent_regions: Vec::new(),
             };
 

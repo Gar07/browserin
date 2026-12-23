@@ -11,6 +11,20 @@ const SHELL_HTML: &[u8] = include_bytes!("shell.html");
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 const MAX_API_BODY_BYTES: usize = 1_048_576;
 
+fn is_shell_origin(url: &url::Url) -> bool {
+    url.scheme() == "browserin"
+        && url.host_str() == Some("shell")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
+fn is_shell_document(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        is_shell_origin(&url) && matches!(url.path(), "/" | "/index.html")
+    })
+}
+
 thread_local! {
     static UI_DISPATCH: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
@@ -55,7 +69,7 @@ wrap_scheme_handler_factory! {
         fn create(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _scheme_name: Option<&CefString>,
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
@@ -67,7 +81,7 @@ wrap_scheme_handler_factory! {
             let Ok(parsed) = url::Url::parse(&url_str) else {
                 return Some(json_response(400, "Bad Request", br#"{"ok":false}"#));
             };
-            if parsed.scheme() != "browserin" || parsed.host_str() != Some("shell") {
+            if !is_shell_origin(&parsed) {
                 return Some(json_response(404, "Not Found", br#"{"ok":false}"#));
             }
 
@@ -99,10 +113,17 @@ wrap_scheme_handler_factory! {
             }
 
             if method.eq_ignore_ascii_case("POST") && path == "/api" {
-                let body = read_request_body(request);
-                if body.len() > MAX_API_BODY_BYTES {
-                    return Some(json_response(413, "Payload Too Large", br#"{"ok":false}"#));
+                if !frame.is_some_and(|f| {
+                    f.is_valid() != 0 && f.is_main() != 0
+                        && is_shell_document(&CefString::from(&f.url()).to_string())
+                }) {
+                    return Some(json_response(403, "Forbidden", br#"{"ok":false}"#));
                 }
+                let body = match read_request_body(request) {
+                    Ok(bytes) => bytes,
+                    Err(BodyError::TooLarge) => return Some(json_response(413, "Payload Too Large", br#"{"ok":false}"#)),
+                    Err(BodyError::Invalid) => return Some(json_response(400, "Bad Request", br#"{"ok":false}"#)),
+                };
                 match serde_json::from_slice::<ShellCommand>(&body) {
                     Ok(cmd) => {
                         if self.tx.send(cmd).is_ok() {
@@ -122,28 +143,40 @@ wrap_scheme_handler_factory! {
     }
 }
 
-fn read_request_body(request: &Request) -> Vec<u8> {
-    let Some(post_data) = request.post_data() else {
-        return Vec::new();
-    };
-    let count = post_data.element_count();
-    if count == 0 {
-        return Vec::new();
+#[derive(Debug, PartialEq, Eq)]
+enum BodyError {
+    Invalid,
+    TooLarge,
+}
+
+fn read_request_body(request: &Request) -> Result<Vec<u8>, BodyError> {
+    // shell.html sends a single JSON string. Never dispatch a partial message
+    // by skipping an oversized or file-backed part.
+    let post_data = request.post_data().ok_or(BodyError::Invalid)?;
+    if post_data.has_excluded_elements() != 0 || post_data.element_count() != 1 {
+        return Err(BodyError::Invalid);
     }
-    let mut elements = vec![None; count];
+    let mut elements = vec![None];
     post_data.elements(Some(&mut elements));
-    let mut out = Vec::new();
-    for elem in elements.into_iter().flatten() {
-        if elem.get_type() == PostdataelementType::BYTES {
-            let len = elem.bytes_count();
-            if len > 0 && out.len().saturating_add(len) <= MAX_API_BODY_BYTES {
-                let mut buf = vec![0_u8; len];
-                let read = elem.bytes(len, buf.as_mut_ptr());
-                out.extend_from_slice(&buf[..read]);
-            }
-        }
+    let elem = elements.pop().flatten().ok_or(BodyError::Invalid)?;
+    if elem.get_type() != PostdataelementType::BYTES {
+        return Err(BodyError::Invalid);
     }
-    out
+    read_body_bytes(elem.bytes_count(), |buf| elem.bytes(buf.len(), buf.as_mut_ptr()))
+}
+
+fn read_body_bytes(len: usize, read: impl FnOnce(&mut [u8]) -> usize) -> Result<Vec<u8>, BodyError> {
+    if len > MAX_API_BODY_BYTES {
+        return Err(BodyError::TooLarge);
+    }
+    if len == 0 {
+        return Err(BodyError::Invalid);
+    }
+    let mut bytes = vec![0; len];
+    if read(&mut bytes) != len {
+        return Err(BodyError::Invalid);
+    }
+    Ok(bytes)
 }
 
 wrap_resource_handler! {
@@ -251,4 +284,38 @@ fn static_response(
         Arc::new(bytes),
         Arc::new(Mutex::new(0)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_internal_shell_documents_can_issue_commands() {
+        assert!(is_shell_document("browserin://shell/?pane=topbar"));
+        assert!(is_shell_document("browserin://shell/index.html?pane=drawer"));
+        for invalid in [
+            "https://shell/",
+            "browserin://shell.example/",
+            "browserin://shell:443/",
+            "browserin://user@shell/",
+            "browserin://shell/api",
+            "browserin://shell/icon.png",
+            "about:blank",
+        ] {
+            assert!(!is_shell_document(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_commands_and_checks_the_limit_before_reading() {
+        assert_eq!(read_body_bytes(0, |_| unreachable!()), Err(BodyError::Invalid));
+        assert_eq!(read_body_bytes(4, |_| 3), Err(BodyError::Invalid));
+        assert_eq!(
+            read_body_bytes(MAX_API_BODY_BYTES + 1, |_| unreachable!()),
+            Err(BodyError::TooLarge)
+        );
+        let full = read_body_bytes(MAX_API_BODY_BYTES, |buf| buf.len()).unwrap();
+        assert_eq!(full.len(), MAX_API_BODY_BYTES);
+    }
 }

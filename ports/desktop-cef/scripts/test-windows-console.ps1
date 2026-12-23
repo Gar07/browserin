@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Bundle).Path
 $baseline = @(Get-Process WindowsTerminal, OpenConsole -ErrorAction SilentlyContinue | ForEach-Object Id)
 $log = [IO.Path]::GetTempFileName()
+$app = $null
 $watch = [Diagnostics.Stopwatch]::StartNew()
 try {
     $app = Start-Process -FilePath $exe -ArgumentList '--shell-smoke' -WindowStyle Hidden -PassThru -RedirectStandardOutput $log
@@ -13,7 +14,6 @@ try {
         $new = Get-Process WindowsTerminal, OpenConsole -ErrorAction SilentlyContinue |
             Where-Object { $_.Id -notin $baseline }
         if ($new -or $watch.Elapsed.TotalSeconds -gt 90) {
-            if (!$app.HasExited) { $null = $app.CloseMainWindow() }
             if ($new) { throw 'A new terminal appeared during shell startup' }
             throw 'Shell startup timed out'
         }
@@ -24,5 +24,14 @@ try {
     }
     Write-Output 'Shell rendered without opening a terminal.'
 } finally {
+    # A hidden smoke window can have no MainWindowHandle. Only clean up
+    # the child we started with its throwaway profile, never a terminal.
+    if ($app -and !$app.HasExited) {
+        if (!$app.CloseMainWindow() -or !$app.WaitForExit(3000)) {
+            $app.Kill($true)
+            $null = $app.WaitForExit(5000)
+        }
+    }
+    Get-Content -LiteralPath $log | Where-Object { $_ -match '^SHELL_SMOKE_' } | Select-Object -Last 10
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
 }
