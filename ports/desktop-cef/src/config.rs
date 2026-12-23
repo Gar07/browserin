@@ -8,8 +8,8 @@ pub const BUILD_VERSION: &str = match option_env!("BROWSERIN_BUILD_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-pub const APP_TITLE: &str = "Browserin";
-pub const DATA_DIR_ID: &str = "com.browserin.browser.cef-preview";
+pub const APP_TITLE: &str = "Browserin Lab";
+pub const DATA_DIR_ID: &str = "com.gar07.browserin.lab";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbePhase {

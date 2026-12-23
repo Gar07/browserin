@@ -4,7 +4,7 @@ The repository shares `roletab_core` (`core/`) for profile metadata, history, bo
 
 Persistent role tabs use an isolated `profiles/<profile_id>` context directory for their role. Ephemeral tabs run in an in-memory temporary context cleared automatically when closed. Dual-View intentionally shares the active tab's role session so Desktop and Mobile layouts can be tested against the same signed-in session. Login popups inherit the opener's role context to prevent cross-profile session leakage.
 
-Unified data roots use `com.browserin.browser.cef-preview` under `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` (`~/.local/share`) on Linux, and `~/Library/Application Support` on macOS. On first launch, Browserin checks for legacy `v1.1.x` (`com.browserin.browser` / `com.roletab.browser`) profile, bookmark, history, download, preference, and credential directories, performs a non-destructive copy while keeping `backups/v1-pre-cef` and leaving the original `v1.1.x` directory untouched for safe rollback.
+This fork-only branch builds **Browserin Lab**. Its data directory is `com.gar07.browserin.lab` under `%LOCALAPPDATA%` (Windows), `$XDG_DATA_HOME` or `~/.local/share` (Linux), and `~/Library/Application Support` (macOS). Keychain and Secret Service use `com.gar07.browserin.lab.vault`. Updates come from `Gar07/browserin`. Lab never automatically imports official or Preview profiles.
 
 When opt-in session restoration is enabled, `session.json` stores regular HTTP(S) tabs whose profiles still exist. Saved credential storage is tied to the local user account and protected by the operating system.
 

@@ -2,6 +2,8 @@
 
 [Bahasa Indonesia](id/RILIS.md) | [Platform Support](PLATFORMS.md)
 
+> **Gar07 fork only** · Windows registers `Gar07BrowserinLabHTML`, Linux installs `browserin-lab`, and macOS uses `Browserin Lab.app`. Check that official Browserin opens with the same test data before and after uninstalling Lab.
+
 ## 1. Unified Cross-Platform Release Flow (`ports/desktop-cef`)
 
 Browserin builds and ships one unified desktop application across **Windows (`x64`)**, **Linux (`x64`)**, and **macOS (`arm64`)** from `ports/desktop-cef/` (using workspace crate `roletab_core` in `core/`).
@@ -43,12 +45,12 @@ cargo run --locked --bin bundle-app -- --release -o dist
 Assemble platform installers and archives inside `ports/desktop-cef/`:
 
 - **Windows (`x64`)**: Compress `dist/` into `dist-packages/Browserin-win-x64.zip` and build the per-user installer with `iscc packaging/browserin-cef.iss` (`dist-packages/Browserin-win-x64-setup.exe`).
-- **Linux (`x64` `.deb`)**: Run `bash packaging/package-cef.sh <version>` to package `/opt/browserin/`, `/usr/bin/browserin`, desktop entry, icon, and notices into `dist-packages/Browserin-linux-x64.deb`.
-- **macOS (`arm64` `.dmg`)**: Run `bash packaging/package-cef.sh <version>` to assemble `Browserin.app` with helpers and icons into `dist-packages/Browserin-macos-arm64.dmg`. Public macOS releases should be signed with an **Apple Developer ID** certificate and **notarized** (`notarytool`) before distribution so Gatekeeper does not block launch.
+- **Linux (`x64` `.deb`)**: Run `bash packaging/package-cef.sh <version>` to package `/opt/browserin-lab/`, `/usr/bin/browserin-lab`, desktop entry, icon, and notices into `dist-packages/Browserin-linux-x64.deb`.
+- **macOS (`arm64` `.dmg`)**: Run `bash packaging/package-cef.sh <version>` to assemble `Browserin Lab.app` with helpers and icons into `dist-packages/Browserin-macos-arm64.dmg`. Public macOS releases should be signed with an **Apple Developer ID** certificate and **notarized** (`notarytool`) before distribution so Gatekeeper does not block launch.
 
 On an idle Windows test desktop, run `./scripts/test-windows-console.ps1` in PowerShell. It checks that a tab renders without starting a new Windows Terminal or OpenConsole process. It never closes user terminals. On macOS, packaging assigns a distinct identifier to each helper, signs nested code first and tests the signed app before creating the DMG. Ad hoc signatures are for testing only.
 
-Use a dedicated test machine for the following command. It installs and removes the app. It verifies migration of sample `v1.1.x` data to `v2.0`, preservation of the source data and `backups/v1-pre-cef`, then launch and profile isolation after a same-version reinstall. A real upgrade from an older package and a rollback still need separate tests.
+Use a dedicated test machine. The script installs Lab, checks that fixtures from other channels remain untouched and are never imported, then tests startup and isolation after a same-version reinstall. It removes Lab at the end. Test upgrades and rollback separately.
 
 ```sh
 python3 packaging/verify-lifecycle.py <package-path> --version <version>
@@ -56,8 +58,8 @@ python3 packaging/verify-lifecycle.py <package-path> --version <version>
 
 ### CI & Draft Release Workflows
 
-- **Tag releases (`v*`)**: Pushing a `v*` tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds and packages Windows (`x64` ZIP + Setup EXE), Linux (`x64` `.deb`), and macOS (`arm64` `.dmg`), generates unified SHA-256 checksums (`SHA256SUMS.txt`), and creates a GitHub Draft Release (with `-rc.N` / `-beta` / `-alpha` marked as prerelease).
-- **Cross-OS runtime & isolation probe**: Run [`.github/workflows/cef-probe.yml`](../.github/workflows/cef-probe.yml) manually (`workflow_dispatch`) to qualify profile/Ephemeral cookie isolation, password capture, and upgrade lifecycle across Windows, Ubuntu, and macOS runners.
+- **Tag releases (`v*`)**: Pushing a `v*` tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds and packages Windows (`x64` ZIP + Setup EXE), Linux (`x64` `.deb`), and macOS (`arm64` `.dmg`), generates unified SHA-256 checksums (`SHA256SUMS.txt`), and creates a GitHub Draft Release (with `-rc.N` marked as prerelease).
+- **Cross-OS runtime & isolation probe**: Run [`.github/workflows/cef-probe.yml`](../.github/workflows/cef-probe.yml) manually (`workflow_dispatch`) to qualify profile/Ephemeral cookie isolation, popup inheritance, restart and reinstall across Windows, Ubuntu, and macOS runners.
 - **Continuous checks**: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pushes/PRs to `main` and [`.github/workflows/advisories.yml`](../.github/workflows/advisories.yml) runs `cargo-audit` weekly.
 
 ## 2. Pre-Publish Release Checklist
@@ -99,4 +101,4 @@ BROWSERIN_BUILD_VERSION=1.1.0-rc.5 cargo build --release --locked -p browserin-w
 bash packaging/unix/package.sh 1.1.0-rc.5
 ```
 
-For rollback from `v2.0` to `v1.1.x`, close Browserin completely, verify the pre-migration snapshot in `backups/v1-pre-cef` inside the data directory, reinstall the previous package, and confirm profile isolation on a disposable copy first.
+To return from Lab to a previous channel, close and uninstall Lab. Reopen the previous application with its original data. Keep backups until you have verified profiles and bookmarks. Never copy Lab data into the other channel.

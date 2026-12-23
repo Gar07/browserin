@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Browserin Shell</title>
+<title>Browserin Lab Shell</title>
 <style>
   :root {
     --strip-bg: rgb(222, 225, 230);
@@ -1776,7 +1776,7 @@ function buildMonitorInfo() {
     <div class="card">
       <div class="card-hdr"><span class="card-title">${L("Versi & Pembaruan", "Version & Updates")}</span></div>
       <div class="card-pad">
-        <div class="card-sub">Browserin v${esc(u.currentVersion)} | ${esc(u.engineVersion || "Browser Engine")}</div>
+        <div class="card-sub">Browserin Lab v${esc(u.currentVersion)} | ${esc(u.engineVersion || "Browser Engine")}</div>
         ${bar}
         <div class="card-sub">${esc(updateStatusTextL(u.statusText))}</div>
         <div style="display:flex;align-items:center;gap:14px">
@@ -2298,7 +2298,7 @@ function renderLockScreen() {
   ROOT.innerHTML = `<div class="lock-screen">
     <div class="lock-drag">${winBtns}</div>
     <div class="lock-center"><div class="lock-card">
-      <div class="lock-hdr"><img src="browserin://shell/icon.png" alt=""/><div><div style="font-size:15px;font-weight:700">${L("Browserin Terkunci", "Browserin Locked")}</div><div class="card-sub">${L("Masukkan sandi utama untuk melanjutkan.", "Enter master password to continue.")}</div></div></div>
+      <div class="lock-hdr"><img src="browserin://shell/icon.png" alt=""/><div><div style="font-size:15px;font-weight:700">${L("Browserin Lab Terkunci", "Browserin Lab Locked")}</div><div class="card-sub">${L("Masukkan sandi utama untuk melanjutkan.", "Enter master password to continue.")}</div></div></div>
       ${err}
       <div class="field"><label>${L("Sandi Utama", "Master Password")}</label><input id="unlockInp" type="password" value="${esc(formCache.lockPass)}" autofocus /></div>
       <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" data-act="unlock_btn">${L("Buka Kunci", "Unlock")}</button></div>

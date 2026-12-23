@@ -1,3 +1,5 @@
+> **Browserin Lab** adalah build uji Gar07. Profil, kunci vault, dan pembaruannya terpisah dari Browserin resmi dan Preview. [Panduan pengujian Lab](docs/id/RILIS.md) · [Rilis fork](https://github.com/Gar07/browserin/releases). Tautan rilis resmi di bawah mengarah ke proyek pemilik.
+
 <div align="center">
 
 <img src="assets/icon.png" alt="Browserin Logo" width="96" height="96" />

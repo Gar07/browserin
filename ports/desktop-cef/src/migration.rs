@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-pub const LEGACY_V1_APP_ID: &str = "com.browserin.browser";
-pub const LEGACY_V10_APP_ID: &str = "com.roletab.browser";
+// Lab has no predecessor. Never discover official or Preview data implicitly.
+const LEGACY_IDS: &[&str] = &[];
 pub const MIGRATION_MARKER_FILE: &str = ".migrated-from-v1.json";
 
 const LEGACY_METADATA_FILES: &[&str] = &[
@@ -66,8 +66,8 @@ fn present(path: &Path) -> Result<bool, String> {
     path.try_exists().map_err(|e| e.to_string())
 }
 
-fn find_legacy_dir(base: &Path) -> Result<Option<PathBuf>, String> {
-    for id in [LEGACY_V1_APP_ID, LEGACY_V10_APP_ID] {
+fn find_legacy_dir(base: &Path, ids: &[&str]) -> Result<Option<PathBuf>, String> {
+    for id in ids {
         let path = base.join(id);
         if present(&path)? {
             if !path.is_dir() {
@@ -182,6 +182,15 @@ pub fn migrate_legacy_v1_if_needed(
     roaming_base: &Path,
     data_root: &Path,
 ) -> Result<MigrationReport, String> {
+    migrate_from(local_base, roaming_base, data_root, LEGACY_IDS)
+}
+
+fn migrate_from(
+    local_base: &Path,
+    roaming_base: &Path,
+    data_root: &Path,
+    ids: &[&str],
+) -> Result<MigrationReport, String> {
     let marker_path = data_root.join(MIGRATION_MARKER_FILE);
     if present(&marker_path)? || present(&data_root.join("profiles.json"))? {
         return Ok(MigrationReport {
@@ -194,8 +203,8 @@ pub fn migrate_legacy_v1_if_needed(
         });
     }
 
-    let source_roaming = find_legacy_dir(roaming_base)?;
-    let source_local = find_legacy_dir(local_base)?;
+    let source_roaming = find_legacy_dir(roaming_base, ids)?;
+    let source_local = find_legacy_dir(local_base, ids)?;
     if source_roaming.is_none() && source_local.is_none() {
         return Ok(MigrationReport {
             status: "no_legacy_data",
@@ -308,6 +317,28 @@ pub fn migrate_legacy_v1_if_needed(
 mod tests {
     use super::*;
 
+    const LEGACY_V1_APP_ID: &str = "com.browserin.browser";
+
+    fn migrate_fixture(local: &Path, roaming: &Path, target: &Path) -> Result<MigrationReport, String> {
+        migrate_from(local, roaming, target, &[LEGACY_V1_APP_ID])
+    }
+
+    #[test]
+    fn lab_does_not_import_official_or_preview_accounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let root = crate::config::cef_app_data_root(base);
+        for id in [LEGACY_V1_APP_ID, "com.roletab.browser", "com.browserin.browser.cef-preview", "com.gar07.browserin.preview"] {
+            let source = base.join(id);
+            assert_ne!(root, source);
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("profiles.json"), "[]").unwrap();
+        }
+        let report = super::migrate_legacy_v1_if_needed(base, base, &root).unwrap();
+        assert_eq!(report.status, "no_legacy_data");
+        assert!(!root.exists());
+    }
+
     fn temp_dir_root(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("browserin-mig-{tag}-{}", uuid::Uuid::new_v4()))
     }
@@ -322,13 +353,13 @@ mod tests {
         fs::write(source.join("profiles.json"), "[]").unwrap();
         // A broken history path fails after metadata has been copied.
         fs::write(source.join("history"), "invalid").unwrap();
-        assert!(migrate_legacy_v1_if_needed(base, base, &target).is_err());
+        assert!(migrate_fixture(base, base, &target).is_err());
         assert!(!target.exists());
         assert_eq!(fs::read_dir(base).unwrap().count(), 1);
         fs::remove_file(source.join("history")).unwrap();
         fs::write(source.join("profiles.json"), r#"[{"id":"retry"}]"#).unwrap();
         fs::create_dir(&target).unwrap();
-        let report = migrate_legacy_v1_if_needed(base, base, &target).unwrap();
+        let report = migrate_fixture(base, base, &target).unwrap();
         assert_eq!(report.status, "migrated");
         let backup = report.backup_dir.unwrap();
         let marker: serde_json::Value =
@@ -337,7 +368,7 @@ mod tests {
         for path in [&target, &source, &backup] {
             assert_eq!(fs::read_to_string(path.join("profiles.json")).unwrap(), r#"[{"id":"retry"}]"#);
         }
-        let retry = migrate_legacy_v1_if_needed(base, base, &target).unwrap();
+        let retry = migrate_fixture(base, base, &target).unwrap();
         assert_eq!(retry.status, "already_initialized");
     }
 
@@ -351,7 +382,7 @@ mod tests {
         fs::write(source.join("profiles.json"), "[]").unwrap();
         fs::create_dir(&target).unwrap();
         fs::write(target.join("bookmarks.json"), "keep").unwrap();
-        assert!(migrate_legacy_v1_if_needed(base, base, &target).is_err());
+        assert!(migrate_fixture(base, base, &target).is_err());
         assert_eq!(fs::read_to_string(target.join("bookmarks.json")).unwrap(), "keep");
         assert!(!target.join("profiles.json").exists());
         assert!(!target.join(MIGRATION_MARKER_FILE).exists());
@@ -381,7 +412,7 @@ mod tests {
         fs::write(legacy_local.join("profiles").join("p-qa").join("EBWebView").join("LOCK"), "lock").unwrap();
         fs::write(legacy_local.join("profiles").join("p-qa").join("EBWebView").join("SingletonLock"), "1").unwrap();
 
-        let report = migrate_legacy_v1_if_needed(&local_base, &roaming_base, &data_root).unwrap();
+        let report = migrate_fixture(&local_base, &roaming_base, &data_root).unwrap();
         assert_eq!(report.status, "migrated");
         assert_eq!(report.migrated_profiles, 1);
         assert!(data_root.join(MIGRATION_MARKER_FILE).is_file());
@@ -417,7 +448,7 @@ mod tests {
         fs::create_dir_all(&data_root).unwrap();
         fs::write(data_root.join("profiles.json"), "existing-cef").unwrap();
 
-        let report = migrate_legacy_v1_if_needed(&local_base, &roaming_base, &data_root).unwrap();
+        let report = migrate_fixture(&local_base, &roaming_base, &data_root).unwrap();
         assert_eq!(report.status, "already_initialized");
         assert_eq!(fs::read_to_string(data_root.join("profiles.json")).unwrap(), "existing-cef");
 
@@ -439,7 +470,7 @@ mod tests {
         fs::write(legacy.join("profiles").join("role-1").join("data.db"), "ok").unwrap();
         fs::write(legacy.join("profiles").join("Default").join("bad"), "skip").unwrap();
 
-        let report = migrate_legacy_v1_if_needed(&unix_base, &unix_base, &data_root).unwrap();
+        let report = migrate_fixture(&unix_base, &unix_base, &data_root).unwrap();
         assert_eq!(report.status, "migrated");
         assert!(data_root.join("vault").join("role-1.vault").is_file());
         assert!(data_root.join("profiles").join("role-1").join("data.db").is_file());

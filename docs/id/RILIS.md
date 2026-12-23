@@ -2,6 +2,8 @@
 
 [English](../RELEASE.md) | [Dukungan platform](PLATFORM.md)
 
+> **Khusus fork Gar07** · Windows mendaftarkan `Gar07BrowserinLabHTML`, Linux memasang `browserin-lab`, dan macOS memakai `Browserin Lab.app`. Pastikan Browserin resmi tetap dapat dibuka dengan data contoh yang sama sebelum dan sesudah penghapusan Lab.
+
 ## 1. Alur Rilis Terpadu Lintas OS (`ports/desktop-cef`)
 
 Browserin kini dibangun dan dirilis dari satu basis desktop terpadu untuk **Windows (`x64`)**, **Linux (`x64`)**, dan **macOS (`arm64`)** pada direktori `ports/desktop-cef/` (menggunakan core bersama di `core/`).
@@ -43,12 +45,12 @@ cargo run --locked --bin bundle-app -- --release -o dist
 Setelah `dist/` tersusun, paketkan per platform dari `ports/desktop-cef/`:
 
 - **Windows (`x64`)**: Arsipkan `dist/` ke `dist-packages/Browserin-win-x64.zip` serta buat installer per-user lewat `iscc packaging/browserin-cef.iss` (`dist-packages/Browserin-win-x64-setup.exe`).
-- **Linux (`x64` `.deb`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `/opt/browserin/`, peluncur `/usr/bin/browserin`, entri desktop, ikon, dan pemberitahuan lisensi ke `dist-packages/Browserin-linux-x64.deb`.
-- **macOS (`arm64` `.dmg`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `Browserin.app` beserta ikon dan helper ke `dist-packages/Browserin-macos-arm64.dmg`. Untuk rilis publik macOS, aplikasi wajib ditandatangani dengan **Apple Developer ID** dan melalui **Notarization** agar tidak diblokir Gatekeeper.
+- **Linux (`x64` `.deb`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `/opt/browserin-lab/`, peluncur `/usr/bin/browserin-lab`, entri desktop, ikon, dan pemberitahuan lisensi ke `dist-packages/Browserin-linux-x64.deb`.
+- **macOS (`arm64` `.dmg`)**: Jalankan `bash packaging/package-cef.sh <versi>` untuk menyusun `Browserin Lab.app` beserta ikon dan helper ke `dist-packages/Browserin-macos-arm64.dmg`. Untuk rilis publik macOS, aplikasi wajib ditandatangani dengan **Apple Developer ID** dan melalui **Notarization** agar tidak diblokir Gatekeeper.
 
 Di Windows, jalankan `./scripts/test-windows-console.ps1` dari PowerShell pada desktop uji yang menganggur. Skrip memeriksa bahwa satu tab tampil tanpa proses Windows Terminal atau OpenConsole baru. Skrip tidak menutup terminal pengguna. Di macOS, skrip pengemasan memberi ID tersendiri kepada setiap helper, menandatangani komponen dari dalam ke luar, lalu menguji aplikasi yang sama sebelum membuat DMG. Tanda tangan ad hoc hanya untuk pengujian.
 
-Gunakan mesin uji terpisah untuk perintah berikut. Skrip memasang dan menghapus aplikasi. Skrip memeriksa migrasi data contoh dari `v1.1.x` ke `v2.0`, mempertahankan data sumber dan cadangan `backups/v1-pre-cef`, lalu menguji peluncuran serta isolasi profil setelah pemasangan ulang versi yang sama. Uji peningkatan dari paket lama dan pemulihan versi sebelumnya tetap diperlukan.
+Gunakan mesin uji khusus. Skrip memasang Lab, memeriksa bahwa data contoh dari kanal lain tidak diimpor atau diubah, lalu menguji peluncuran dan isolasi profil setelah pemasangan ulang versi yang sama. Skrip menghapus Lab pada akhir pengujian. Uji peningkatan dan pemulihan versi sebelumnya dilakukan terpisah.
 
 ```sh
 python3 packaging/verify-lifecycle.py <jalur-paket> --version <versi>
@@ -57,7 +59,7 @@ python3 packaging/verify-lifecycle.py <jalur-paket> --version <versi>
 ### Workflow CI & Rilis GitHub
 
 - **Rilis tag (`v*`)**: Push tag `v*` memicu [`.github/workflows/release.yml`](../../.github/workflows/release.yml) untuk mem-build paket Windows (`x64` ZIP + Setup EXE), Linux (`x64` `.deb`), dan macOS (`arm64` `.dmg`), menyusun `SHA256SUMS.txt`, serta membuat Draft Release GitHub (tag `-rc.N` ditandai sebagai prarilis).
-- **Probe runtime & isolasi lintas OS**: Jalankan [`.github/workflows/cef-probe.yml`](../../.github/workflows/cef-probe.yml) secara manual untuk menguji isolasi profil/Ephemeral, penangkapan sandi, dan siklus upgrade pada runner Windows, Ubuntu, dan macOS.
+- **Probe runtime & isolasi lintas OS**: Jalankan [`.github/workflows/cef-probe.yml`](../../.github/workflows/cef-probe.yml) secara manual untuk menguji isolasi profil/Ephemeral, popup, restart, dan pemasangan ulang pada runner Windows, Ubuntu, dan macOS.
 
 ## 2. Daftar Periksa Sebelum Publikasi
 
@@ -71,16 +73,4 @@ python3 packaging/verify-lifecycle.py <jalur-paket> --version <versi>
 
 ## 3. Referensi Legacy `v1.1.x`
 
-Rilis hingga `v1.1.0` memakai crate terpisah (`desktop/` dan `ports/desktop/`). Untuk rollback ke `v1.1.x`, tutup Browserin sepenuhnya, pastikan snapshot pra-migrasi tersimpan di `backups/v1-pre-cef` pada direktori data profil, pasang ulang paket versi sebelumnya dari [halaman rilis](https://github.com/insansimple/browserin/releases), lalu uji profil salinan terlebih dahulu. [Panduan lengkap (English)](../RELEASE.md)
-
-Untuk memverifikasi instalasi bersih, migrasi data profil `v1.1.x` secara non-destruktif (menyimpan data asli `com.browserin.browser` dan cadangan `backups/v1-pre-cef` untuk rollback aman), upgrade, serta uninstall di ketiga OS, jalankan:
-
-```sh
-python3 packaging/verify-lifecycle.py <path-paket> --version <versi>
-```
-
-Untuk menguji upgrade Windows di kanal resmi, simpan setiap installer terverifikasi di folder yang sama dengan EXE portable pasangannya. Gunakan akun Windows khusus pengujian yang bebas dari instalasi Browserin resmi.
-
-```powershell
-python packaging/unix/lifecycle.py .\baseline\Browserin-win-x64-setup.exe .\candidate\Browserin-win-x64-setup.exe --official
-```
+Untuk kembali ke kanal sebelumnya, tutup dan hapus Lab tanpa menyalin direktori profilnya. Buka aplikasi sebelumnya dengan data aslinya. Verifikasi profil dan bookmark sebelum menghapus cadangan. [Arsitektur lama](../RELEASE.md#3-legacy-v11x-reference-archived-architecture)

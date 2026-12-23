@@ -4,7 +4,7 @@ Repositori ini memakai `roletab_core` (`core/`) bersama untuk metadata profil, r
 
 Tab role persisten memakai direktori konteks terisolasi `profiles/<profile_id>` untuk perannya. Tab Ephemeral berjalan dalam konteks sementara di memori yang otomatis dibersihkan saat ditutup. Dual-View sengaja berbagi sesi role tab aktif agar tampilan Desktop dan Mobile dapat diuji terhadap sesi login yang sama. Popup login mewarisi konteks role tab pembukanya untuk mencegah kebocoran sesi antarprofil.
 
-Root data terpadu memakai `com.browserin.browser.cef-preview` di `%LOCALAPPDATA%` pada Windows, `$XDG_DATA_HOME` (`~/.local/share`) pada Linux, dan `~/Library/Application Support` pada macOS. Pada peluncuran pertama, Browserin memeriksa direktori profil, bookmark, riwayat, unduhan, preferensi, dan kredensial legacy `v1.1.x` (`com.browserin.browser` / `com.roletab.browser`), melakukan salinan non-destruktif sambil menyimpan `backups/v1-pre-cef` dan membiarkan direktori `v1.1.x` asli tidak tersentuh demi rollback yang aman.
+Cabang khusus fork ini memakai **Browserin Lab**. Lokasi data memakai ID `com.gar07.browserin.lab` di bawah `%LOCALAPPDATA%` (Windows), `$XDG_DATA_HOME` atau `~/.local/share` (Linux), dan `~/Library/Application Support` (macOS). Keychain dan Secret Service memakai layanan `com.gar07.browserin.lab.vault`. Pembaruan berasal dari `Gar07/browserin`. Lab tidak mengimpor data Browserin resmi atau Preview secara otomatis.
 
 Saat pemulihan sesi opt-in diaktifkan, `session.json` menyimpan tab HTTP(S) reguler yang profilnya masih ada. Penyimpanan kredensial terikat pada akun pengguna lokal dan dilindungi oleh sistem operasi.
 

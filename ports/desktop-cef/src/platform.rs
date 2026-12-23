@@ -241,7 +241,7 @@ pub fn hex_decode_32(raw: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(all(not(windows), not(test)))]
-const VAULT_SERVICE: &str = "com.browserin.vault";
+const VAULT_SERVICE: &str = "com.gar07.browserin.lab.vault";
 
 #[cfg(all(not(windows), not(test)))]
 struct OsKeyringStore;
@@ -302,7 +302,7 @@ impl VaultKeyStore for OsKeyringStore {
             let mut child = Command::new("secret-tool")
                 .args([
                     "store",
-                    "--label=Browserin Vault Key",
+                    "--label=Browserin Lab Vault Key",
                     "service",
                     VAULT_SERVICE,
                     "account",

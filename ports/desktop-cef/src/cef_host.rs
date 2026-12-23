@@ -49,7 +49,7 @@ use crate::state::{
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
-const RELEASE_REPO: &str = "insansimple/browserin";
+const RELEASE_REPO: &str = "Gar07/browserin";
 
 const CMD_NEW_TAB: c_int = 1001;
 const CMD_NEW_EPHEMERAL: c_int = 1002;

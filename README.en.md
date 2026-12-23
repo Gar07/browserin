@@ -1,3 +1,5 @@
+> **Browserin Lab** is the Gar07 test build. Profiles, vault keys and updates are separate from official Browserin and Preview. [Lab testing guide](docs/RELEASE.md) · [Fork releases](https://github.com/Gar07/browserin/releases). Official release links below refer to the owner’s project.
+
 # Browserin
 
 [Bahasa Indonesia](README.md) | [User guide](docs/USER_GUIDE.md) | [Platform support](docs/PLATFORMS.md) | [Architecture](docs/PROJECTS.en.md) | [Build and release](docs/RELEASE.md) | [Contributing](CONTRIBUTING.md)

@@ -26,10 +26,10 @@ class PackageTest(unittest.TestCase):
     def test_mac_helpers_have_unique_bundle_identifiers(self):
         verify = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))["verify_mac_helpers"]
         with tempfile.TemporaryDirectory() as temp:
-            app = Path(temp) / "Browserin.app"
+            app = Path(temp) / "Browserin Lab.app"
             contents = app / "Contents"
             contents.mkdir(parents=True)
-            parent = plistlib.dumps({"CFBundleIdentifier": "org.test.browser"})
+            parent = plistlib.dumps({"CFBundleIdentifier": "com.gar07.browserin.lab"})
             (contents / "Info.plist").write_bytes(parent)
             with self.assertRaisesRegex(RuntimeError, "sandbox library"):
                 verify(app)
@@ -39,9 +39,9 @@ class PackageTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Missing CEF helper"):
                 verify(app)
             for index, suffix in enumerate(("", " (Renderer)", " (GPU)")):
-                helper = contents / "Frameworks" / f"Browserin Helper{suffix}.app" / "Contents"
+                helper = contents / "Frameworks" / f"Browserin Lab Helper{suffix}.app" / "Contents"
                 helper.mkdir(parents=True)
-                (helper / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": f"org.test.helper{index}"}))
+                (helper / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": f"com.gar07.browserin.lab.helper{index}"}))
             verify(app)
             (helper / "Info.plist").write_bytes(parent)
             with self.assertRaisesRegex(RuntimeError, "duplicate"):
@@ -76,8 +76,23 @@ class PackageTest(unittest.TestCase):
                 fixture.truncate(10_000_000)
             with patch("os.name", "nt"), patch("subprocess.run") as run:
                 with self.assertRaisesRegex(RuntimeError, "10 MB"):
-                    module["verify_migration_and_rollback"](binary, "2.0.0")
+                    module["verify_channel_isolation"](binary, "2.0.0")
                 run.assert_not_called()
+
+    def test_wrong_channel_or_automatic_import_fails_lab_check(self):
+        verify = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))["verify_channel_isolation"]
+        with tempfile.TemporaryDirectory() as temp, patch("subprocess.run") as run:
+            binary = Path(temp) / "browserin-cef"
+            binary.touch()
+            for status in ("migrated", "already_initialized"):
+                run.side_effect = [Mock(stdout="2.0.0"), Mock(stdout='{"status":"' + status + '"}')]
+                with self.assertRaisesRegex(RuntimeError, "must not import"):
+                    verify(binary, "2.0.0")
+            run.side_effect = [
+                Mock(stdout="2.0.0"), Mock(stdout='{"status":"no_legacy_data"}'),
+                Mock(stdout='{"status":"already_initialized"}'),
+            ]
+            verify(binary, "2.0.0")
 
     def test_relative_package_is_installed_as_a_local_file(self):
         module = runpy.run_path(str(Path(__file__).with_name("verify-lifecycle.py")))
@@ -87,6 +102,11 @@ class PackageTest(unittest.TestCase):
             host = module["PackageHost"](Path(temp))
             host.binary = package
             with patch("subprocess.run") as run:
+                run.return_value.stdout = "browserin"
+                with self.assertRaisesRegex(RuntimeError, "browserin-lab package"):
+                    host.install(package)
+                run.assert_called_once()
+                run.return_value.stdout = "browserin-lab"
                 host.install(package)
                 command = run.call_args.args[0]
                 self.assertEqual(command[-1], str(package.resolve()))

@@ -7,9 +7,9 @@ set -euo pipefail
 version=${1:?Pass the Browserin release version}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 
-package="browserin"
-app_name="Browserin"
-website="https://github.com/insansimple/browserin"
+package="browserin-lab"
+app_name="Browserin Lab"
+website="https://github.com/Gar07/browserin"
 repo_root="$(cd ../.. && pwd)"
 bundle_dir="$PWD/dist"
 out_dir="$PWD/dist-packages"
@@ -34,8 +34,8 @@ case "$(uname -s)-$(uname -m)" in
 
     cat > "$root/usr/bin/$package" <<'EOF'
 #!/usr/bin/env sh
-export LD_LIBRARY_PATH="/opt/browserin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec /opt/browserin/browserin-cef "$@"
+export LD_LIBRARY_PATH="/opt/browserin-lab${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /opt/browserin-lab/browserin-cef "$@"
 EOF
     chmod 755 "$root/usr/bin/$package"
 
@@ -60,7 +60,7 @@ Maintainer: Browserin contributors <$website>
 Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libnspr4, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libcups2t64 | libcups2, libdrm2, libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libgbm1, libpango-1.0-0, libcairo2, libasound2t64 | libasound2
 Recommends: libsecret-tools
 Homepage: $website
-Description: Browserin multi-role web browser
+Description: Browserin Lab multi-role web browser
  Isolated multi-profile browser for daily browsing and web testing.
 EOF
 
@@ -69,9 +69,9 @@ EOF
     ;;
 
   Darwin-arm64)
-    src_app="$bundle_dir/Browserin.app"
+    src_app="$bundle_dir/$app_name.app"
     test -d "$src_app"
-    actual_version="$("$src_app/Contents/MacOS/Browserin" --version)"
+    actual_version="$("$src_app/Contents/MacOS/$app_name" --version)"
     if [[ "$actual_version" != "$version" ]]; then
       printf 'Binary version %s does not match requested %s\n' "$actual_version" "$version" >&2
       exit 1
@@ -108,13 +108,13 @@ EOF
     frameworks="$app/Contents/Frameworks"
     framework="$frameworks/Chromium Embedded Framework.framework"
     bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
-    for helper in "$frameworks"/Browserin\ Helper*.app; do
+    for helper in "$frameworks"/"$app_name Helper"*.app; do
       case "${helper##*/}" in
-        "Browserin Helper.app") suffix=helper ;;
-        "Browserin Helper (Renderer).app") suffix=helper.renderer ;;
-        "Browserin Helper (GPU).app") suffix=helper.gpu ;;
-        "Browserin Helper (Plugin).app") suffix=helper.plugin ;;
-        "Browserin Helper (Alerts).app") suffix=helper.alerts ;;
+        "$app_name Helper.app") suffix=helper ;;
+        "$app_name Helper (Renderer).app") suffix=helper.renderer ;;
+        "$app_name Helper (GPU).app") suffix=helper.gpu ;;
+        "$app_name Helper (Plugin).app") suffix=helper.plugin ;;
+        "$app_name Helper (Alerts).app") suffix=helper.alerts ;;
         *) printf 'Unknown CEF helper: %s\n' "$helper" >&2; exit 1 ;;
       esac
       /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id.$suffix" "$helper/Contents/Info.plist"
@@ -129,7 +129,7 @@ EOF
 
     # Test the same ad-hoc signature and helpers that will ship in this image.
     # Public distribution still requires Developer ID and notarization.
-    python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/Browserin" --version "$version"
+    python3 packaging/verify-lifecycle.py --bundle "$app/Contents/MacOS/$app_name" --version "$version"
     codesign --verify --strict --deep "$app"
     ln -s /Applications "$root/Applications"
     output="$out_dir/Browserin-macos-arm64.dmg"

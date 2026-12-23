@@ -1,4 +1,4 @@
-"""Verify clean install, v1.1.x -> v2 migration with rollback preservation, upgrade, and uninstall."""
+"""Verify Browserin Lab installation, channel isolation, reinstall and removal."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ import tempfile
 
 
 LEGACY_APP_ID = "com.browserin.browser"
-CEF_DATA_ID = "com.browserin.browser.cef-preview"
+CEF_DATA_ID = "com.gar07.browserin.lab"
 
 
 def run(*args, env=None, timeout=300):
@@ -62,8 +62,8 @@ def seed_legacy_v1_data(local_base: Path, roaming_base: Path) -> None:
     (local_dir / "profiles" / "qa-role-1" / "EBWebView" / "LOCK").write_text("lock", encoding="utf-8")
 
 
-def verify_migration_and_rollback(binary: Path, expected_version: str) -> None:
-    """Verify --version, --migrate-check (with backup + intact v1 data), and --shell-smoke/--smoke-test."""
+def verify_channel_isolation(binary: Path, expected_version: str) -> None:
+    """Check the installed Lab build never imports an existing account from another channel."""
     if os.name == "nt":
         size = binary.stat().st_size
         print(f"Windows executable: {size:,} bytes (excluding the bundled CEF runtime)")
@@ -94,30 +94,27 @@ def verify_migration_and_rollback(binary: Path, expected_version: str) -> None:
         else:
             env["XDG_DATA_HOME"] = str(local_base)
 
-        mig_out = run(str(binary), "--migrate-check", env=env).stdout.strip()
-        report = json.loads(mig_out)
-        if report.get("status") != "migrated":
-            raise RuntimeError(f"Unexpected migration report: {report}")
+        # Use a new temporary home for every invocation. The first check verifies
+        # non-import, the second confirms which data directory the binary uses.
+        for channel in ("com.gar07.browserin.preview", "com.browserin.browser.cef-preview", "com.roletab.browser"):
+            source = local_base / channel
+            source.mkdir()
+            (source / "profiles.json").write_text("[]", encoding="utf-8")
 
+        def files():
+            return {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+        before = files()
+        report = json.loads(run(str(binary), "--migrate-check", env=env).stdout)
         cef_root = local_base / CEF_DATA_ID
-        if not (cef_root / "profiles.json").is_file():
-            raise RuntimeError("Migrated profiles.json missing")
-        if not (cef_root / "vault" / "qa-role-1.vault").is_file():
-            raise RuntimeError("Migrated vault missing")
-        if not (cef_root / "profiles" / "qa-role-1" / "Default" / "Cookies").is_file():
-            raise RuntimeError("Migrated Chromium cookie store missing")
-        if (cef_root / "profiles" / "qa-role-1" / "LOCK").exists():
-            raise RuntimeError("Transient LOCK file was copied into CEF profile")
-        if not (cef_root / "backups" / "v1-pre-cef" / "profiles.json").is_file():
-            raise RuntimeError("Pre-migration rollback backup missing")
-        # Legacy v1.1.x root must stay untouched for rollback.
-        if not (roaming_base / LEGACY_APP_ID / "profiles.json").is_file():
-            raise RuntimeError("Legacy v1.1.x data was modified during migration")
-
-        # Second invocation must be idempotent.
-        second = json.loads(run(str(binary), "--migrate-check", env=env).stdout.strip())
-        if second.get("status") != "already_initialized":
-            raise RuntimeError(f"Migration was not idempotent: {second}")
+        if report.get("status") != "no_legacy_data" or cef_root.exists() or files() != before:
+            raise RuntimeError("Lab must not import or modify another channel")
+        cef_root.mkdir()
+        (cef_root / "profiles.json").write_text("[]", encoding="utf-8")
+        before = files()
+        second = json.loads(run(str(binary), "--migrate-check", env=env).stdout)
+        if second.get("status") != "already_initialized" or files() != before:
+            raise RuntimeError("Unexpected Lab profile root or data mutation")
 
 
 def run_smoke_flags(binary: Path, *, isolation=False) -> None:
@@ -141,15 +138,18 @@ def verify_mac_helpers(app: Path) -> None:
     sandbox = contents / "Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
     if not sandbox.is_file():
         raise RuntimeError("Missing CEF helper sandbox library")
-    identifiers = {plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIdentifier"]}
-    helpers = list((contents / "Frameworks").glob("Browserin Helper*.app"))
-    for name in ("Browserin Helper.app", "Browserin Helper (Renderer).app", "Browserin Helper (GPU).app"):
+    identifier = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    if identifier != CEF_DATA_ID:
+        raise RuntimeError("Unexpected Lab bundle identifier")
+    identifiers = {identifier}
+    helpers = list((contents / "Frameworks").glob("Browserin Lab Helper*.app"))
+    for name in ("Browserin Lab Helper.app", "Browserin Lab Helper (Renderer).app", "Browserin Lab Helper (GPU).app"):
         if contents / "Frameworks" / name not in helpers:
             raise RuntimeError(f"Missing CEF helper: {name}")
     for helper in helpers:
         info = plistlib.loads((helper / "Contents/Info.plist").read_bytes())
         identifier = info["CFBundleIdentifier"]
-        if not identifier or identifier in identifiers:
+        if not identifier.startswith(CEF_DATA_ID + ".helper") or identifier in identifiers:
             raise RuntimeError(f"Missing or duplicate bundle identifier for {helper.name}")
         identifiers.add(identifier)
 
@@ -158,11 +158,11 @@ class PackageHost:
     def __init__(self, temp_root: Path):
         self.temp_root = temp_root
         if sys.platform == "linux":
-            self.binary = Path("/usr/bin/browserin")
-            self.notices = Path("/usr/share/doc/browserin")
+            self.binary = Path("/usr/bin/browserin-lab")
+            self.notices = Path("/usr/share/doc/browserin-lab")
         elif sys.platform == "darwin":
-            self.app = temp_root / "Browserin.app"
-            self.binary = self.app / "Contents/MacOS/Browserin"
+            self.app = temp_root / "Browserin Lab.app"
+            self.binary = self.app / "Contents/MacOS/Browserin Lab"
             self.notices = self.app / "Contents/Resources"
         elif os.name == "nt":
             self.install_dir = temp_root / "install"
@@ -173,6 +173,8 @@ class PackageHost:
 
     def install(self, package: Path) -> None:
         if sys.platform == "linux":
+            if run("dpkg-deb", "--field", str(package.resolve(strict=True)), "Package").stdout.strip() != "browserin-lab":
+                raise RuntimeError("Expected a browserin-lab package")
             # APT treats bare relative paths as repository package names.
             run("sudo", "apt-get", "install", "-y", "--reinstall", str(package.resolve(strict=True)))
         elif sys.platform == "darwin":
@@ -182,7 +184,7 @@ class PackageHost:
             try:
                 if self.app.exists():
                     shutil.rmtree(self.app)
-                run("ditto", str(mount / "Browserin.app"), str(self.app))
+                run("ditto", str(mount / "Browserin Lab.app"), str(self.app))
                 run("codesign", "--verify", "--strict", "--deep", str(self.app))
                 verify_mac_helpers(self.app)
             finally:
@@ -198,6 +200,16 @@ class PackageHost:
             )
         if not self.binary.is_file():
             raise RuntimeError(f"Installed executable missing at {self.binary}")
+        if sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\RegisteredApplications") as key:
+                capabilities = winreg.QueryValueEx(key, "Browserin Lab")[0]
+            if capabilities != r"Software\Gar07BrowserinLab\Capabilities":
+                raise RuntimeError("Unexpected Lab registration")
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, capabilities + r"\URLAssociations") as key:
+                for scheme in ("http", "https"):
+                    if winreg.QueryValueEx(key, scheme)[0] != "Gar07BrowserinLabHTML":
+                        raise RuntimeError(f"Unexpected Lab association for {scheme}")
 
     def verify_notices(self) -> None:
         root = Path(__file__).resolve().parents[3]
@@ -208,7 +220,7 @@ class PackageHost:
 
     def uninstall(self) -> None:
         if sys.platform == "linux" and self.binary.exists():
-            run("sudo", "dpkg", "-r", "browserin")
+            run("sudo", "dpkg", "-r", "browserin-lab")
         elif sys.platform == "darwin" and self.app.exists():
             shutil.rmtree(self.app)
         elif os.name == "nt" and self.binary.exists():
@@ -235,16 +247,18 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="browserin-cef-lifecycle-") as tmp:
         host = PackageHost(Path(tmp))
-        # 1. Clean install & functional + migration verification
+        if host.binary.exists():
+            raise RuntimeError("Use a clean test machine without an existing Lab installation")
+        # 1. Clean install and channel isolation
         host.install(args.package)
         try:
             host.verify_notices()
-            verify_migration_and_rollback(host.binary, args.version)
+            verify_channel_isolation(host.binary, args.version)
             run_smoke_flags(host.binary)
-            # 2. In-place upgrade / re-install check
+            # 2. Same-version reinstall
             host.install(args.package)
             host.verify_notices()
-            verify_migration_and_rollback(host.binary, args.version)
+            verify_channel_isolation(host.binary, args.version)
             run_smoke_flags(host.binary, isolation=True)
         finally:
             # 3. Clean uninstall

@@ -3,12 +3,12 @@
   #define AppVersion "0.1.0"
 #endif
 
-#define BrowserinId "{{7B6F19A4-83D2-4A9E-9A51-6D4C2F9E4A01}"
-#define BrowserinName "Browserin"
-#define BrowserinKey "Browserin"
-#define BrowserinClass "BrowserinHTML"
-#define BrowserinMutex "Local\Browserin.Cef.SingleInstance.Mutex"
-#define BrowserinOwner "insansimple"
+#define BrowserinId "{{FD36BC14-FF73-4BF1-85DC-6FA11993C889}"
+#define BrowserinName "Browserin Lab"
+#define BrowserinKey "Gar07BrowserinLab"
+#define BrowserinClass "Gar07BrowserinLabHTML"
+#define BrowserinMutex "Local\Gar07.Browserin.Lab.SingleInstance.Mutex"
+#define BrowserinOwner "Gar07"
 
 [Setup]
 AppId={#BrowserinId}
