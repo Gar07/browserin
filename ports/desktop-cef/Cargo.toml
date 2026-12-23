@@ -47,6 +47,8 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSObject"] }
 semver = "1"
+security-framework = "3.7"
+security-framework-sys = "2.17"
 
 [package.metadata.cef.bundle]
 helper_name = "browserin-cef-helper"

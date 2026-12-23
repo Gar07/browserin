@@ -405,6 +405,8 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "roletab_core",
+ "security-framework",
+ "security-framework-sys",
  "semver",
  "serde",
  "serde_json",

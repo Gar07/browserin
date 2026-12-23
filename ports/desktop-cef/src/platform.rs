@@ -230,7 +230,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(any(not(windows), test))]
 pub fn hex_decode_32(raw: &str) -> Option<[u8; 32]> {
     let s = raw.trim();
-    if s.len() != 64 {
+    if s.len() != 64 || !s.is_ascii() {
         return None;
     }
     let mut out = [0_u8; 32];
@@ -241,6 +241,9 @@ pub fn hex_decode_32(raw: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(all(not(windows), not(test)))]
+const VAULT_SERVICE: &str = "com.browserin.vault";
+
+#[cfg(all(not(windows), not(test)))]
 struct OsKeyringStore;
 
 #[cfg(all(not(windows), not(test)))]
@@ -248,39 +251,37 @@ impl VaultKeyStore for OsKeyringStore {
     fn load(&self) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
         #[cfg(target_os = "macos")]
         {
-            let out = Command::new("security")
-                .args([
-                    "find-generic-password",
-                    "-s",
-                    "com.browserin.vault",
-                    "-a",
-                    "master-key",
-                    "-w",
-                ])
-                .output()
+            use security_framework::os::macos::keychain::SecKeychain;
+            let keychain = SecKeychain::default()
                 .map_err(|e| format!("Keychain macOS tidak tersedia: {e}"))?;
-            if !out.status.success() {
-                return Ok(None);
-            }
-            let text = String::from_utf8_lossy(&out.stdout);
-            let parsed = hex_decode_32(&text)
+            let (password, _) = match keychain.find_generic_password(VAULT_SERVICE, "master-key") {
+                Ok(item) => item,
+                Err(e) if e.code() == security_framework_sys::base::errSecItemNotFound => return Ok(None),
+                Err(e) => return Err(format!("Keychain tidak dapat membaca kunci brankas: {e}")),
+            };
+            let text = std::str::from_utf8(password.as_ref())
+                .map_err(|_| "Format kunci brankas Keychain tidak valid.")?;
+            let parsed = hex_decode_32(text)
                 .ok_or_else(|| "Format kunci brankas Keychain tidak valid.".to_owned())?;
             Ok(Some(Zeroizing::new(parsed)))
         }
         #[cfg(target_os = "linux")]
         {
             let out = Command::new("secret-tool")
-                .args(["lookup", "service", "com.browserin.vault", "account", "master-key"])
+                .args(["lookup", "service", VAULT_SERVICE, "account", "master-key"])
                 .output()
                 .map_err(|e| format!("Secret Service Linux tidak tersedia: {e}"))?;
+            let bytes = Zeroizing::new(out.stdout);
             if !out.status.success() {
-                return Ok(None);
+                return if out.status.code() == Some(1) && out.stderr.is_empty() && bytes.is_empty() {
+                    Ok(None)
+                } else {
+                    Err("Secret Service tidak dapat membaca kunci brankas.".to_owned())
+                };
             }
-            let text = String::from_utf8_lossy(&out.stdout);
-            if text.trim().is_empty() {
-                return Ok(None);
-            }
-            let parsed = hex_decode_32(&text)
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "Format kunci brankas Secret Service tidak valid.")?;
+            let parsed = hex_decode_32(text)
                 .ok_or_else(|| "Format kunci brankas Secret Service tidak valid.".to_owned())?;
             Ok(Some(Zeroizing::new(parsed)))
         }
@@ -290,24 +291,10 @@ impl VaultKeyStore for OsKeyringStore {
         let hex = Zeroizing::new(hex_encode(key));
         #[cfg(target_os = "macos")]
         {
-            let status = Command::new("security")
-                .args([
-                    "add-generic-password",
-                    "-U",
-                    "-s",
-                    "com.browserin.vault",
-                    "-a",
-                    "master-key",
-                    "-w",
-                    hex.as_str(),
-                ])
-                .status()
-                .map_err(|e| format!("Gagal menyimpan kunci ke Keychain: {e}"))?;
-            if status.success() {
-                Ok(())
-            } else {
-                Err("Keychain menolak penyimpanan kunci brankas.".to_owned())
-            }
+            // Add only. A concurrent creator must never overwrite an existing vault key.
+            security_framework::os::macos::keychain::SecKeychain::default()
+                .and_then(|kc| kc.add_generic_password(VAULT_SERVICE, "master-key", hex.as_bytes()))
+                .map_err(|e| format!("Keychain menolak penyimpanan kunci brankas: {e}"))
         }
         #[cfg(target_os = "linux")]
         {
@@ -317,19 +304,18 @@ impl VaultKeyStore for OsKeyringStore {
                     "store",
                     "--label=Browserin Vault Key",
                     "service",
-                    "com.browserin.vault",
+                    VAULT_SERVICE,
                     "account",
                     "master-key",
                 ])
                 .stdin(std::process::Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("Gagal menjalankan secret-tool: {e}"))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(hex.as_bytes());
-            }
+            let write = child.stdin.take().expect("piped stdin").write_all(hex.as_bytes());
             let status = child
                 .wait()
                 .map_err(|e| format!("Gagal menunggu secret-tool: {e}"))?;
+            write.map_err(|e| format!("Gagal mengirim kunci ke Secret Service: {e}"))?;
             if status.success() {
                 Ok(())
             } else {
@@ -850,6 +836,7 @@ mod tests {
         assert_eq!(encoded.len(), 64);
         assert_eq!(hex_decode_32(&encoded), Some(key));
         assert_eq!(hex_decode_32("abcd"), None);
+        assert_eq!(hex_decode_32(&format!("0é{}", "a".repeat(61))), None);
         assert_eq!(hex_decode_32(&"z".repeat(64)), None);
     }
 
