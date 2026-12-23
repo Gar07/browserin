@@ -50,6 +50,21 @@ EOF
     install -Dm644 "$repo_root/core/assets/easyprivacy/EASYPRIVACY-NOTICE.txt" "$root/usr/share/doc/$package/easyprivacy-notice.txt"
 
     mkdir -p "$root/DEBIAN"
+    # AppArmor 4 restricts unprivileged user namespaces on Ubuntu 24.04.
+    # Only the root-owned installed executable gets this permission.
+    install -d "$root/usr/share/$package"
+    cat > "$root/usr/share/$package/cef-userns" <<EOF
+abi <abi/4.0>,
+include <tunables/global>
+profile $package-cef /opt/$package/browserin-cef flags=(unconfined) {
+  userns,
+  include if exists <local/$package-cef>
+}
+EOF
+    for script in postinst prerm; do
+      sed "s/@PACKAGE@/$package/g" "packaging/$script" > "$root/DEBIAN/$script"
+      chmod 755 "$root/DEBIAN/$script"
+    done
     cat > "$root/DEBIAN/control" <<EOF
 Package: $package
 Version: ${version/-rc./~rc.}
@@ -58,7 +73,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Browserin contributors <$website>
 Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libnspr4, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libcups2t64 | libcups2, libdrm2, libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libgbm1, libpango-1.0-0, libcairo2, libasound2t64 | libasound2
-Recommends: libsecret-tools
+Recommends: libsecret-tools, apparmor
 Homepage: $website
 Description: Browserin multi-role web browser
  Isolated multi-profile browser for daily browsing and web testing.

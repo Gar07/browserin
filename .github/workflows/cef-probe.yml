@@ -106,8 +106,9 @@ jobs:
           cargo +stable build --locked --release --bin browserin-cef
           cargo +stable run --locked --bin bundle-app -- --release -o dist
           export LD_LIBRARY_PATH="$PWD/dist:${LD_LIBRARY_PATH:-}"
-          python3 packaging/verify-lifecycle.py --bundle ./dist/browserin-cef --version "$version"
+          # Test the installed binary under its exact AppArmor path, never a writable checkout.
           bash packaging/package-cef.sh "$version"
+          unset LD_LIBRARY_PATH
           python3 packaging/verify-lifecycle.py dist-packages/Browserin-linux-x64.deb --version "$version"
 
       - if: runner.os == 'macOS'

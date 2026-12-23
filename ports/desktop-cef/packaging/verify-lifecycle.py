@@ -240,7 +240,7 @@ def main() -> None:
         try:
             host.verify_notices()
             verify_migration_and_rollback(host.binary, args.version)
-            run_smoke_flags(host.binary)
+            run_smoke_flags(host.binary, isolation=sys.platform == "linux")
             # 2. In-place upgrade / re-install check
             host.install(args.package)
             host.verify_notices()
