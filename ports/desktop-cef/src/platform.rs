@@ -42,18 +42,22 @@ fn find_sandboxed_renderer(proc_root: &Path, browser: u32) -> bool {
             continue;
         }
         let root = proc_root.join(pid.to_string());
+        // A zygote child can retain its parent's argv. Chromium identifies
+        // the renderer main thread independently of the process title.
+        let name = fs::read_to_string(root.join("comm")).unwrap_or_default();
         let args = fs::read(root.join("cmdline")).unwrap_or_default();
-        // Chromium may replace argv with a single space-separated process title.
-        if args.split(|b| *b == 0 || b.is_ascii_whitespace()).any(|arg| arg == b"--type=renderer") {
-            if let Ok(status) = fs::read_to_string(root.join("status")) {
-                if renderer_is_sandboxed(&status, depth) {
-                    println!("SHELL_SMOKE_SANDBOX: nested_pid=true no_new_privs=true seccomp=2");
-                    return true;
-                }
-                for line in status.lines().filter(|s| s.starts_with("NSpid:") || s.starts_with("NoNewPrivs:") || s.starts_with("Seccomp:")) {
-                    eprintln!("SHELL_SMOKE_SANDBOX: {line}");
-                }
+        let renderer = name.trim() == "CrRendererMain"
+            || args.split(|b| *b == 0 || b.is_ascii_whitespace()).any(|arg| arg == b"--type=renderer");
+        if let Ok(status) = fs::read_to_string(root.join("status")) {
+            if renderer && renderer_is_sandboxed(&status, depth) {
+                println!("SHELL_SMOKE_SANDBOX: nested_pid=true no_new_privs=true seccomp=2");
+                return true;
             }
+            // Only process names and sandbox fields from this disposable probe.
+            let fields: Vec<_> = status.lines().filter(|s| {
+                s.starts_with("NSpid:") || s.starts_with("NoNewPrivs:") || s.starts_with("Seccomp:")
+            }).collect();
+            eprintln!("SHELL_SMOKE_SANDBOX: name={} {}", name.trim(), fields.join(" "));
         }
         if let Ok(tasks) = fs::read_dir(root.join("task")) {
             for task in tasks.flatten() {
@@ -84,6 +88,10 @@ fn sandbox_probe_only_considers_this_browsers_renderers() {
     assert!(find_sandboxed_renderer(root, 11));
     fs::write(root.join("42/cmdline"), b"browser --type=renderer --lang=id\0").unwrap();
     assert!(find_sandboxed_renderer(root, 11));
+    fs::write(root.join("42/cmdline"), b"browser\0--type=zygote\0").unwrap();
+    fs::write(root.join("42/comm"), "CrRendererMain\n").unwrap();
+    assert!(find_sandboxed_renderer(root, 11));
+    fs::write(root.join("42/comm"), "CrGpuMain\n").unwrap();
     fs::write(root.join("42/cmdline"), b"browser\0--type=gpu-process\0").unwrap();
     assert!(!find_sandboxed_renderer(root, 11));
 }
