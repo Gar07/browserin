@@ -254,7 +254,7 @@ def main() -> None:
         try:
             host.verify_notices()
             verify_channel_isolation(host.binary, args.version)
-            run_smoke_flags(host.binary)
+            run_smoke_flags(host.binary, isolation=sys.platform == "linux")
             # 2. Same-version reinstall
             host.install(args.package)
             host.verify_notices()

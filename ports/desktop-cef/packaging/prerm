@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+[ "$1" = remove ] || exit 0
+profile=/etc/apparmor.d/@PACKAGE@-cef
+[ "$(readlink "$profile" || :)" = /usr/share/@PACKAGE@/cef-userns ] || exit 0
+if command -v apparmor_parser >/dev/null && [ -d /sys/kernel/security/apparmor ]; then
+    apparmor_parser -R "$profile" || echo "Check AppArmor profile @PACKAGE@-cef" >&2
+fi
+unlink "$profile"

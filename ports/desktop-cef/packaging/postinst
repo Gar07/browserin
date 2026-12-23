@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+[ -f /etc/apparmor.d/abi/4.0 ] || exit 0
+profile=/etc/apparmor.d/@PACKAGE@-cef
+source=/usr/share/@PACKAGE@/cef-userns
+if [ ! -e "$profile" ] && [ ! -L "$profile" ]; then
+    ln -s "$source" "$profile"
+fi
+# Leave an administrator's existing policy alone.
+[ "$(readlink "$profile" || :)" = "$source" ] || exit 0
+if command -v apparmor_parser >/dev/null && [ -d /sys/kernel/security/apparmor ]; then
+    apparmor_parser -r "$profile"
+fi

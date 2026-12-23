@@ -43,11 +43,17 @@ fn find_sandboxed_renderer(proc_root: &Path, browser: u32) -> bool {
         }
         let root = proc_root.join(pid.to_string());
         let args = fs::read(root.join("cmdline")).unwrap_or_default();
-        if args.split(|&b| b == 0).any(|arg| arg == b"--type=renderer")
-            && fs::read_to_string(root.join("status"))
-                .is_ok_and(|s| renderer_is_sandboxed(&s, depth))
-        {
-            return true;
+        // Chromium may replace argv with a single space-separated process title.
+        if args.split(|b| *b == 0 || b.is_ascii_whitespace()).any(|arg| arg == b"--type=renderer") {
+            if let Ok(status) = fs::read_to_string(root.join("status")) {
+                if renderer_is_sandboxed(&status, depth) {
+                    println!("SHELL_SMOKE_SANDBOX: nested_pid=true no_new_privs=true seccomp=2");
+                    return true;
+                }
+                for line in status.lines().filter(|s| s.starts_with("NSpid:") || s.starts_with("NoNewPrivs:") || s.starts_with("Seccomp:")) {
+                    eprintln!("SHELL_SMOKE_SANDBOX: {line}");
+                }
+            }
         }
         if let Ok(tasks) = fs::read_dir(root.join("task")) {
             for task in tasks.flatten() {
@@ -57,6 +63,7 @@ fn find_sandboxed_renderer(proc_root: &Path, browser: u32) -> bool {
             }
         }
     }
+    eprintln!("SHELL_SMOKE_SANDBOX: processes={} browser_depth={depth}", seen.len());
     false
 }
 
@@ -74,6 +81,8 @@ fn sandbox_probe_only_considers_this_browsers_renderers() {
     fs::write(root.join("42/cmdline"), b"browser\0--type=renderer\0").unwrap();
     assert!(!find_sandboxed_renderer(root, 11));
     fs::write(root.join("23/task/23/children"), "42").unwrap();
+    assert!(find_sandboxed_renderer(root, 11));
+    fs::write(root.join("42/cmdline"), b"browser --type=renderer --lang=id\0").unwrap();
     assert!(find_sandboxed_renderer(root, 11));
     fs::write(root.join("42/cmdline"), b"browser\0--type=gpu-process\0").unwrap();
     assert!(!find_sandboxed_renderer(root, 11));
