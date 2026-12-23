@@ -146,6 +146,31 @@ pub struct ShellTab {
     pub last_active_ms: u64,
 }
 
+impl ShellTab {
+    pub fn leave_dual_view(&mut self) {
+        self.split_config.sync_click = false;
+        if self.net_scope == NetworkScope::Mobile {
+            self.net_preset = NetworkPreset::Normal;
+            self.net_preset_key = "normal";
+            self.diag_timing = None;
+            self.diag_timing_text = None;
+        }
+        self.net_scope = NetworkScope::Desktop;
+        self.net_scope_key = "desktop";
+    }
+
+    pub fn close_diagnostics(&mut self) {
+        self.diagnostics_open = false;
+        self.net_preset = NetworkPreset::Normal;
+        self.net_preset_key = "normal";
+        self.net_scope = NetworkScope::Desktop;
+        self.net_scope_key = "desktop";
+        self.diag_timing = None;
+        self.diag_timing_text = None;
+        self.diag_timing_pending = false;
+    }
+}
+
 pub fn net_preset_from_key(k: &str) -> NetworkPreset {
     match k {
         "4g" => NetworkPreset::Fast4g,
@@ -277,6 +302,8 @@ pub struct PendingPasswordSave {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PendingConfirmAction {
+    #[serde(skip_deserializing)]
+    EnableSyncClick { tab_id: u64 },
     DeleteProfile { id: String },
     DeleteDownload {
         id: String,
@@ -2426,9 +2453,7 @@ impl ShellState {
                             t.dual_view_active = false;
                             t.desktop_zoom_pct = t.zoom_percent;
                             t.mobile_sim.enabled = false;
-                            t.diagnostics_open = false;
-                            t.net_preset = NetworkPreset::Normal;
-                            t.net_preset_key = "normal";
+                            t.close_diagnostics();
                         }
                     }
                 }
@@ -3258,6 +3283,32 @@ mod tests {
     }
 
     #[test]
+    fn shell_cannot_supply_a_click_sync_confirmation_action() {
+        let forged = r#"{"kind":"enable_sync_click","tab_id":42}"#;
+        assert!(serde_json::from_str::<PendingConfirmAction>(forged).is_err());
+    }
+
+    #[test]
+    fn leaving_dual_view_never_moves_a_mobile_only_limit_to_desktop() {
+        let root = tempfile::tempdir().unwrap();
+        let mut st = ShellState::load(root.path().join(crate::config::DATA_DIR_ID)).unwrap();
+        let mut tab = st.open_tab_entry(None, false, Some("https://qa.test/"));
+        for scope in [NetworkScope::Both, NetworkScope::Desktop, NetworkScope::Mobile] {
+            tab.net_scope = scope;
+            tab.net_scope_key = net_scope_to_key(scope);
+            tab.net_preset = NetworkPreset::StrictOffline;
+            tab.net_preset_key = "strict";
+            tab.split_config.sync_click = true;
+            tab.leave_dual_view();
+            assert!(!tab.split_config.sync_click);
+            assert_eq!(tab.net_scope, NetworkScope::Desktop);
+            assert_eq!(tab.net_scope_key, "desktop");
+            assert_eq!(tab.net_preset, scope.pane_preset(NetworkPreset::StrictOffline, false));
+            assert_eq!(tab.net_preset_key, net_preset_to_key(tab.net_preset));
+        }
+    }
+
+    #[test]
     fn exiting_dev_mode_to_casual_resets_mobile_sim_dual_view_and_desktop_zoom() {
         let root = temp_root();
         let mut st = ShellState::load(root.clone()).unwrap();
@@ -3270,6 +3321,10 @@ mod tests {
             if tab.id == t1.id {
                 tab.dual_view_active = true;
                 tab.desktop_zoom_pct = 82;
+                tab.diagnostics_open = true;
+                tab.net_scope = NetworkScope::Both;
+                tab.net_preset = NetworkPreset::StrictOffline;
+                tab.diag_timing_pending = true;
             } else if tab.id == t2.id {
                 tab.mobile_sim.enabled = true;
             }
@@ -3281,6 +3336,9 @@ mod tests {
             assert!(!tab.dual_view_active);
             assert!(!tab.mobile_sim.enabled);
             assert_eq!(tab.desktop_zoom_pct, tab.zoom_percent);
+            assert_eq!(tab.net_preset, NetworkPreset::Normal);
+            assert_eq!(tab.net_scope, NetworkScope::Desktop);
+            assert!(!tab.diagnostics_open && !tab.diag_timing_pending);
         }
 
         let _ = std::fs::remove_dir_all(root.parent().unwrap());

@@ -35,22 +35,8 @@ pub fn scope_label(scope: NetworkScope, language: &Language) -> &'static str {
     }
 }
 
-pub fn cdp_params(preset: NetworkPreset) -> &'static str {
-    match preset {
-        NetworkPreset::Normal => {
-            r#"{"offline":false,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1,"connectionType":"none"}"#
-        }
-        NetworkPreset::Fast4g => {
-            r#"{"offline":false,"latency":60,"downloadThroughput":500000,"uploadThroughput":375000,"connectionType":"cellular4g"}"#
-        }
-        NetworkPreset::Slow3g => {
-            r#"{"offline":false,"latency":400,"downloadThroughput":50000,"uploadThroughput":50000,"connectionType":"cellular3g"}"#
-        }
-        NetworkPreset::Offline | NetworkPreset::StrictOffline => {
-            r#"{"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0,"connectionType":"none"}"#
-        }
-    }
-}
+#[cfg(test)]
+use roletab_core::network_simulation::cdp_params;
 
 #[cfg(test)]
 mod tests {

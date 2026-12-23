@@ -42,6 +42,7 @@ use crate::platform;
 use crate::scheme::{
     clear_ui_command_dispatcher, register_ui_command_dispatcher, ShellSchemeFactory,
 };
+use crate::simulation::PaneSimulation;
 use crate::state::{
     is_allowed_site_url, net_preset_from_key, net_preset_to_key, net_scope_from_key,
     net_scope_to_key, now_ms, now_secs, ModalView, PendingConfirmAction, PendingPasswordSave,
@@ -71,6 +72,7 @@ const CMD_PREV_TAB: c_int = 1017;
 const CMD_NAV_BACK: c_int = 1018;
 const CMD_NAV_FORWARD: c_int = 1019;
 const CMD_DEVTOOLS: c_int = 1020;
+const CMD_DIAGNOSTICS: c_int = 1021;
 
 const CTX_MENU_SUBMENU_ID: c_int = 26_500;
 const CTX_MENU_EPHEMERAL_ID: c_int = 26_501;
@@ -598,24 +600,7 @@ wrap_task! {
 #[derive(Clone, Copy)]
 enum CdpPendingKind {
     TimingMeasure { tab_id: u64 },
-    NetworkSim { tab_id: u64 },
-}
-
-fn network_cdp_params(preset: NetworkPreset) -> &'static str {
-    match preset {
-        NetworkPreset::Normal => {
-            r#"{"offline":false,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1,"connectionType":"none"}"#
-        }
-        NetworkPreset::Fast4g => {
-            r#"{"offline":false,"latency":60,"downloadThroughput":500000,"uploadThroughput":375000,"connectionType":"cellular4g"}"#
-        }
-        NetworkPreset::Slow3g => {
-            r#"{"offline":false,"latency":400,"downloadThroughput":50000,"uploadThroughput":50000,"connectionType":"cellular3g"}"#
-        }
-        NetworkPreset::Offline | NetworkPreset::StrictOffline => {
-            r#"{"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0,"connectionType":"none"}"#
-        }
-    }
+    NetworkSim { tab_id: u64, mobile: bool },
 }
 
 struct ShellHost {
@@ -633,7 +618,7 @@ struct ShellHost {
     cdp_registrations: HashMap<(u64, bool), Registration>,
     pending_cdp: HashMap<c_int, CdpPendingKind>,
     next_cdp_msg_id: c_int,
-    last_applied_sim: HashMap<(u64, bool), (NetworkPreset, bool)>,
+    simulations: HashMap<(u64, bool), PaneSimulation>,
     shell_top_bv: BrowserView,
     top_height_cell: Rc<RefCell<c_int>>,
     left_drawer_bv: BrowserView,
@@ -783,10 +768,12 @@ impl ShellHost {
         let mut client = SiteClient::new(tab_id, false, Arc::clone(&self.shared));
         let mut bv_delegate = SiteBrowserViewDelegate::new();
         let settings = BrowserSettings::default();
-        let cef_url = CefString::from(url);
+        let defer = self.state.tabs.iter().any(|t| t.id == tab_id
+            && t.net_scope.pane_preset(t.net_preset, false) != NetworkPreset::Normal);
+        let cef_url = (!defer).then(|| CefString::from(url));
         if let Some(bv) = browser_view_create(
             Some(&mut client),
-            Some(&cef_url),
+            cef_url.as_ref(),
             Some(&settings),
             None,
             Some(&mut ctx),
@@ -803,6 +790,10 @@ impl ShellHost {
                 self.ensure_cdp_observer(tab_id, false, &b);
             }
             self.tabs_bv.insert(tab_id, bv);
+            if defer {
+                self.simulations.entry((tab_id, false)).or_default().initial_url = Some(url.to_owned());
+                self.apply_network_simulation_for_tab(tab_id);
+            }
             self.apply_tab_audio_and_zoom(tab_id);
         }
     }
@@ -960,10 +951,11 @@ impl ShellHost {
         let mut client = SiteClient::new(tab_id, true, Arc::clone(&self.shared));
         let mut bv_delegate = SiteBrowserViewDelegate::new();
         let settings = BrowserSettings::default();
-        let cef_url = CefString::from(tab.url.as_str());
+        let defer = tab.net_scope.pane_preset(tab.net_preset, true) != NetworkPreset::Normal;
+        let cef_url = (!defer).then(|| CefString::from(tab.url.as_str()));
         if let Some(bv) = browser_view_create(
             Some(&mut client),
-            Some(&cef_url),
+            cef_url.as_ref(),
             Some(&settings),
             None,
             Some(&mut ctx),
@@ -981,13 +973,25 @@ impl ShellHost {
             }
             self.tabs_mobile_bv.insert(tab_id, bv);
             self.url_sync_guards.insert(tab_id, UrlSyncGuard::default());
+            if defer {
+                self.simulations.entry((tab_id, true)).or_default().initial_url = Some(tab.url);
+                self.apply_network_simulation_for_tab(tab_id);
+            }
         }
     }
 
     fn close_dual_view_companion(&mut self, tab_id: u64) {
         self.url_sync_guards.remove(&tab_id);
         self.cdp_registrations.remove(&(tab_id, true));
-        self.last_applied_sim.remove(&(tab_id, true));
+        self.simulations.remove(&(tab_id, true));
+        self.pending_cdp.retain(|_, op| !matches!(*op, CdpPendingKind::NetworkSim { tab_id: id, mobile: true } if id == tab_id));
+        self.cancel_timing(tab_id);
+        if let Some(tab) = self.state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            if !tab.dual_view_active {
+                tab.leave_dual_view();
+            }
+        }
+        self.sync_network_status(tab_id);
         if let Some(bv) = self.tabs_mobile_bv.remove(&tab_id) {
             let mut view = View::from(&bv);
             if let Some(parent) = view.parent_view().and_then(|pv| pv.as_panel()) {
@@ -1070,64 +1074,78 @@ impl ShellHost {
         }
     }
 
+    fn sync_network_status(&mut self, tab_id: u64) {
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
+            let mut panes = [false, true].into_iter()
+                .filter_map(|mobile| self.simulations.get(&(tab_id, mobile)));
+            tab.net_pending = panes.clone().any(PaneSimulation::pending);
+            tab.net_failed = panes.any(|p| p.failed);
+        }
+    }
+
     fn apply_network_simulation_for_tab(&mut self, tab_id: u64) {
-        let Some((dual, preset, scope)) = self
-            .state
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| (t.dual_view_active, t.net_preset, t.net_scope))
-        else {
-            return;
-        };
-        let mut any_sent = false;
-        let panes = if dual {
-            vec![(false, scope.pane_preset(preset, false)), (true, scope.pane_preset(preset, true))]
-        } else {
-            vec![(false, preset)]
-        };
-        for (is_mob, target) in panes {
-            let browser_opt = if is_mob {
-                self.tabs_mobile_bv.get(&tab_id).and_then(|bv| bv.browser())
-            } else {
-                self.tabs_bv.get(&tab_id).and_then(|bv| bv.browser())
-            };
-            let Some(browser) = browser_opt else {
-                continue;
-            };
-            self.ensure_cdp_observer(tab_id, is_mob, &browser);
-            let prev = self.last_applied_sim.get(&(tab_id, is_mob)).copied();
-            if prev == Some((target, false)) {
+        let Some(tab) = self.state.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let (dual, preset, scope) = (tab.dual_view_active, tab.net_preset, tab.net_scope);
+        for mobile in [false, true] {
+            if mobile && !dual {
                 continue;
             }
-            if target != NetworkPreset::Normal || prev.is_some() {
-                self.call_cdp(&browser, "Network.enable", "{}");
-                let bypass = if target == NetworkPreset::StrictOffline {
-                    r#"{"bypass":true}"#
+            let target = scope.pane_preset(preset, mobile);
+            let pane = (tab_id, mobile);
+            if target == NetworkPreset::Normal && !self.simulations.contains_key(&pane) {
+                continue;
+            }
+            let command = self.simulations.entry(pane).or_default().request(target);
+            self.advance_network(pane, command);
+        }
+        self.sync_network_status(tab_id);
+    }
+
+    fn advance_network(&mut self, pane: (u64, bool), mut command: Option<(&str, &str)>) {
+        let (tab_id, mobile) = pane;
+        let views = if mobile { &self.tabs_mobile_bv } else { &self.tabs_bv };
+        let browser = views.get(&tab_id).and_then(|view| view.browser());
+        if let Some(b) = &browser {
+            self.ensure_cdp_observer(tab_id, mobile, b);
+        }
+        while let Some((method, params)) = command {
+            if let Some(b) = browser.as_ref().filter(|_| self.cdp_registrations.contains_key(&pane)) {
+                let mid = self.call_cdp(b, method, params);
+                if mid > 0 {
+                    self.pending_cdp.insert(mid, CdpPendingKind::NetworkSim { tab_id, mobile });
+                    return;
+                }
+            }
+            // Treat immediate rejection exactly like an asynchronous failure.
+            command = self.simulations.get_mut(&pane).and_then(|sim| sim.complete(false));
+        }
+        if let Some(sim) = self.simulations.get_mut(&pane) {
+            if !sim.pending() && !sim.failed && sim.initial_url.is_some() {
+                if let Some(frame) = browser.and_then(|b| b.main_frame()) {
+                    if let Some(url) = sim.initial_url.take() {
+                        frame.load_url(Some(&CefString::from(url.as_str())));
+                    }
                 } else {
-                    r#"{"bypass":false}"#
-                };
-                self.call_cdp(&browser, "Network.setBypassServiceWorker", bypass);
-            }
-            let mid = self.call_cdp(
-                &browser,
-                "Network.emulateNetworkConditions",
-                network_cdp_params(target),
-            );
-            if mid > 0 {
-                any_sent = true;
-                self.pending_cdp
-                    .insert(mid, CdpPendingKind::NetworkSim { tab_id });
-                self.last_applied_sim.insert((tab_id, is_mob), (target, false));
+                    sim.failed = true;
+                }
             }
         }
-        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
-            tab.net_pending = any_sent;
-            tab.net_failed = false;
+    }
+
+    fn cancel_timing(&mut self, tab_id: u64) {
+        self.pending_cdp.retain(|_, op| !matches!(*op, CdpPendingKind::TimingMeasure { tab_id: id } if id == tab_id));
+        if let Some(tab) = self.state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            tab.diag_timing_pending = false;
         }
     }
 
     fn measure_timing_for_tab(&mut self, tab_id: u64) {
+        self.cancel_timing(tab_id);
+        if !self.state.is_dev_mode() || self.state.active_tab_id != Some(tab_id)
+            || !self.state.active_tab().is_some_and(|t| t.diagnostics_open)
+        {
+            return;
+        }
         let Some((dual, scope)) = self
             .state
             .tabs
@@ -1308,6 +1326,12 @@ impl ShellHost {
 
     fn sync_active_tab_visibility(&mut self) {
         let active_id = self.state.active_tab_id;
+        self.pending_cdp.retain(|_, op| !matches!(*op, CdpPendingKind::TimingMeasure { tab_id } if Some(tab_id) != active_id));
+        for tab in &mut self.state.tabs {
+            if Some(tab.id) != active_id {
+                tab.diag_timing_pending = false;
+            }
+        }
         let locked = self.state.lock.is_locked();
         let fs_info = if !locked { self.dom_fullscreen } else { None };
         for (&id, bv) in &self.tabs_bv {
@@ -2087,7 +2111,8 @@ impl ShellHost {
         for id in ids {
             self.close_dual_view_companion(*id);
             self.cdp_registrations.remove(&(*id, false));
-            self.last_applied_sim.remove(&(*id, false));
+            self.simulations.remove(&(*id, false));
+            self.pending_cdp.retain(|_, op| !matches!(*op, CdpPendingKind::NetworkSim { tab_id, .. } if tab_id == *id));
             if let Some(bv) = self.tabs_bv.remove(id) {
                 let mut view = View::from(&bv);
                 if let Some(parent) = view.parent_view().and_then(|pv| pv.as_panel()) {
@@ -2515,6 +2540,13 @@ impl ShellHost {
     fn execute_confirm_action(&mut self, pending: PendingConfirmAction) {
         self.state.modal = None;
         match pending {
+            PendingConfirmAction::EnableSyncClick { tab_id } => {
+                if self.state.is_dev_mode() && !self.state.lock.is_locked() {
+                    if let Some(tab) = self.state.active_tab_mut().filter(|t| t.id == tab_id && t.dual_view_active) {
+                        tab.split_config.sync_click = true;
+                    }
+                }
+            }
             PendingConfirmAction::DeleteProfile { id } => {
                 match self.state.delete_profile(&id) {
                     Ok(closed_ids) => {
@@ -2579,6 +2611,31 @@ impl ShellHost {
             eprintln!("SHELL_SMOKE_FAIL: hidden controls initialized before use");
             std::process::exit(1);
         }
+        // Exercise the real CDP observer and cache/worker reset on the disposable tab.
+        let Some(tab) = self.state.active_tab_mut() else { return };
+        let id = tab.id;
+        if tab.net_pending {
+            return;
+        }
+        if tab.net_failed {
+            eprintln!("SHELL_SMOKE_FAIL: network simulation or reset rejected");
+            std::process::exit(1);
+        }
+        if !self.simulations.contains_key(&(id, false)) || tab.net_preset == NetworkPreset::StrictOffline {
+            tab.net_preset = if tab.net_preset == NetworkPreset::StrictOffline {
+                NetworkPreset::Normal
+            } else {
+                NetworkPreset::StrictOffline
+            };
+            tab.net_preset_key = net_preset_to_key(tab.net_preset);
+            self.apply_network_simulation_for_tab(id);
+            if self.state.active_tab().is_some_and(|t| t.net_failed) {
+                eprintln!("SHELL_SMOKE_FAIL: network command unavailable");
+                std::process::exit(1);
+            }
+            return;
+        }
+        println!("SHELL_SMOKE_NETWORK: strict_offline=true reset=true");
         self.handle_command(ShellCommand::ToggleLeftDrawer);
     }
 
@@ -2618,6 +2675,7 @@ impl ShellHost {
     fn handle_event(&mut self, ev: UiEvent) {
         match ev {
             UiEvent::TabUrl { tab_id, url } => {
+                self.cancel_timing(tab_id);
                 let mut changed = false;
                 if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
                     if tab.url != url {
@@ -2648,7 +2706,9 @@ impl ShellHost {
                         .get_mut(&tab_id)
                         .and_then(|g| g.on_source_changed(PaneRole::Desktop, &url, now_ms()))
                     {
-                        if let Some(mb) = self.tabs_mobile_bv.get(&tab_id).and_then(|bv| bv.browser()) {
+                        if let Some(sim) = self.simulations.get_mut(&(tab_id, true)).filter(|s| s.initial_url.is_some()) {
+                            sim.initial_url = Some(nav_url);
+                        } else if let Some(mb) = self.tabs_mobile_bv.get(&tab_id).and_then(|bv| bv.browser()) {
                             if let Some(f) = mb.main_frame() {
                                 f.load_url(Some(&CefString::from(nav_url.as_str())));
                             }
@@ -2726,6 +2786,9 @@ impl ShellHost {
                 can_back,
                 can_forward,
             } => {
+                if is_loading {
+                    self.cancel_timing(tab_id);
+                }
                 if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.loading = is_loading;
                     tab.can_back = can_back;
@@ -2813,14 +2876,14 @@ impl ShellHost {
                 if tab.dual_view_active {
                     self.inject_dual_sync_hooks(tab_id);
                 }
-                if tab.diagnostics_open {
-                    self.apply_network_simulation_for_tab(tab_id);
-                    if !tab.dual_view_active || tab.net_scope != NetworkScope::Mobile {
-                        self.measure_timing_for_tab(tab_id);
-                    }
+                if tab.diagnostics_open && (!tab.dual_view_active || tab.net_scope != NetworkScope::Mobile) {
+                    self.measure_timing_for_tab(tab_id);
                 }
             }
             UiEvent::MobilePaneUrl { tab_id, url } => {
+                if self.state.tabs.iter().any(|t| t.id == tab_id && t.net_scope == NetworkScope::Mobile) {
+                    self.cancel_timing(tab_id);
+                }
                 if self.state.tabs.iter().any(|t| t.id == tab_id && t.dual_view_active) {
                     if let Some((PaneRole::Desktop, nav_url)) = self
                         .url_sync_guards
@@ -2862,11 +2925,8 @@ impl ShellHost {
                         .unwrap_or(500);
                     self.apply_dual_view_cdp(tab_id, mob_h);
                     self.inject_dual_sync_hooks(tab_id);
-                    if tab.diagnostics_open {
-                        self.apply_network_simulation_for_tab(tab_id);
-                        if tab.net_scope == NetworkScope::Mobile {
-                            self.measure_timing_for_tab(tab_id);
-                        }
+                    if tab.diagnostics_open && tab.net_scope == NetworkScope::Mobile {
+                        self.measure_timing_for_tab(tab_id);
                     }
                 }
             }
@@ -2894,12 +2954,17 @@ impl ShellHost {
                             }
                             self.push_snapshot();
                         }
-                        CdpPendingKind::NetworkSim { tab_id } => {
-                            if let Some(t) = self.state.tabs.iter_mut().find(|x| x.id == tab_id) {
-                                t.net_pending = false;
-                                t.net_failed = !success;
+                        CdpPendingKind::NetworkSim { tab_id, mobile } => {
+                            let pane = (tab_id, mobile);
+                            if let Some(sim) = self.simulations.get_mut(&pane) {
+                                let next = sim.complete(success);
+                                self.advance_network(pane, next);
+                                self.sync_network_status(tab_id);
+                                if !self.state.tabs.iter().any(|tab| tab.id == tab_id && tab.net_pending) {
+                                    self.maybe_open_smoke_drawer();
+                                    self.push_snapshot();
+                                }
                             }
-                            self.push_snapshot();
                         }
                     }
                 }
@@ -3302,6 +3367,14 @@ impl ShellHost {
                 }
                 CMD_NAV_BACK => self.handle_command(ShellCommand::Back),
                 CMD_NAV_FORWARD => self.handle_command(ShellCommand::Forward),
+                CMD_DIAGNOSTICS if self.state.is_dev_mode() && !self.state.lock.is_locked()
+                    && self.state.modal.is_none() && self.state.active_tab_id.is_some() => {
+                    let tool = DevToolId::WebDiagnostics;
+                    if !self.state.active_tab().is_some_and(|t| t.diagnostics_open) {
+                        self.handle_command(ShellCommand::DevToggleTool { tool });
+                    }
+                    self.handle_command(ShellCommand::DevSelectConfigTab { tool, open_drawer: true });
+                }
                 CMD_DEVTOOLS if !self.state.lock.is_locked() && self.state.is_dev_mode() => {
                     if let Some(aid) = self.state.active_tab_id {
                         self.open_devtools_for_tab(aid, None);
@@ -4660,10 +4733,10 @@ impl ShellHost {
                                 if let Some(t) = self.state.active_tab_mut() {
                                     t.mobile_sim.enabled = false;
                                 }
-                                self.ensure_dual_view_companion(aid);
                                 if let Some(t) = self.state.active_tab_mut() {
                                     t.dual_view_active = true;
                                 }
+                                self.ensure_dual_view_companion(aid);
                                 self.state.dev_active_config_tab = DevToolId::DualView;
                                 self.sync_active_tab_visibility();
                                 self.clear_mobile_simulation_for_tab(aid, true);
@@ -4723,11 +4796,9 @@ impl ShellHost {
                             self.measure_timing_for_tab(aid);
                         } else {
                             if let Some(t) = self.state.active_tab_mut() {
-                                t.net_preset = NetworkPreset::Normal;
-                                t.net_preset_key = "normal";
-                                t.diag_timing = None;
-                                t.diag_timing_text = None;
+                                t.close_diagnostics();
                             }
+                            self.cancel_timing(aid);
                             self.apply_network_simulation_for_tab(aid);
                         }
                     }
@@ -4771,6 +4842,27 @@ impl ShellHost {
                 let Some(aid) = self.state.active_tab_id else {
                     return;
                 };
+                if !self.state.is_dev_mode() || self.state.lock.is_locked()
+                    || !self.state.active_tab().is_some_and(|tab| tab.dual_view_active)
+                {
+                    return;
+                }
+                if flag == "sync_click" && self.state.active_tab().is_some_and(|tab| !tab.split_config.sync_click) {
+                    let lang = &self.state.prefs.language;
+                    self.state.modal = Some(ModalView::Confirm {
+                        title: lang.text("Aktifkan sinkronisasi klik?", "Enable click sync?").to_owned(),
+                        message: lang.text(
+                            "Klik akan diteruskan ke panel lain. Formulir atau transaksi bisa terkirim dua kali. Gunakan hanya pada halaman uji.",
+                            "Clicks will be repeated in the other pane. Forms or transactions may be submitted twice. Use only on test pages.",
+                        ).to_owned(),
+                        confirm_label: lang.text("Aktifkan", "Enable").to_owned(),
+                        is_warning: true,
+                        pending: PendingConfirmAction::EnableSyncClick { tab_id: aid },
+                    });
+                    self.sync_layout_panes();
+                    self.push_snapshot();
+                    return;
+                }
                 let mut toggled_ua = false;
                 if let Some(t) = self.state.active_tab_mut() {
                     match flag.as_str() {
@@ -4780,7 +4872,7 @@ impl ShellHost {
                         }
                         "sync_scroll" => t.split_config.sync_scroll = !t.split_config.sync_scroll,
                         "sync_input" => t.split_config.sync_input = !t.split_config.sync_input,
-                        "sync_click" => t.split_config.sync_click = !t.split_config.sync_click,
+                        "sync_click" => t.split_config.sync_click = false,
                         _ => {}
                     }
                 }
@@ -4941,6 +5033,9 @@ impl ShellHost {
                 }
             }
             ShellCommand::DiagSetNetwork { preset } => {
+                if !self.state.is_dev_mode() || !self.state.active_tab().is_some_and(|t| t.diagnostics_open) {
+                    return;
+                }
                 let np = net_preset_from_key(&preset);
                 if let Some(t) = self.state.active_tab_mut() {
                     t.net_preset = np;
@@ -4952,12 +5047,18 @@ impl ShellHost {
                 self.push_snapshot();
             }
             ShellCommand::DiagSetScope { scope } => {
+                if !self.state.is_dev_mode() || !self.state.active_tab().is_some_and(|t| t.diagnostics_open && t.dual_view_active) {
+                    return;
+                }
                 let ns = net_scope_from_key(&scope);
                 if let Some(t) = self.state.active_tab_mut() {
                     t.net_scope = ns;
                     t.net_scope_key = net_scope_to_key(ns);
+                    t.diag_timing = None;
+                    t.diag_timing_text = None;
                 }
                 if let Some(aid) = self.state.active_tab_id {
+                    self.cancel_timing(aid);
                     self.apply_network_simulation_for_tab(aid);
                 }
                 self.push_snapshot();
@@ -4970,13 +5071,10 @@ impl ShellHost {
             }
             ShellCommand::DiagClose => {
                 if let Some(t) = self.state.active_tab_mut() {
-                    t.diagnostics_open = false;
-                    t.net_preset = NetworkPreset::Normal;
-                    t.net_preset_key = "normal";
-                    t.diag_timing = None;
-                    t.diag_timing_text = None;
+                    t.close_diagnostics();
                 }
                 if let Some(aid) = self.state.active_tab_id {
+                    self.cancel_timing(aid);
                     self.apply_network_simulation_for_tab(aid);
                 }
                 self.push_snapshot();
@@ -5741,6 +5839,7 @@ wrap_window_delegate! {
             window.set_accelerator(CMD_NAV_BACK, 0x25, 0, 0, 1, 1);
             window.set_accelerator(CMD_NAV_FORWARD, 0x27, 0, 0, 1, 1);
             window.set_accelerator(CMD_DEVTOOLS, 0x7B, 0, 0, 0, 1);
+            window.set_accelerator(CMD_DIAGNOSTICS, 0x59, 1, 1, 0, 1);
 
             window.show();
             let win_size = window.size();
@@ -5786,7 +5885,7 @@ wrap_window_delegate! {
                 cdp_registrations: HashMap::new(),
                 pending_cdp: HashMap::new(),
                 next_cdp_msg_id: 1,
-                last_applied_sim: HashMap::new(),
+                simulations: HashMap::new(),
                 shell_top_bv: top_bv,
                 top_height_cell: top_h_cell,
                 left_drawer_bv: left_bv,

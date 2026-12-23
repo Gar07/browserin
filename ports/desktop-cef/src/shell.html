@@ -1283,7 +1283,7 @@ function renderToolboxTab() {
   let cfgHtml = "";
   if (cfgTools.length > 0) {
     const selTab = cfgTools.some(([id]) => id === S.devActiveConfigTab) ? S.devActiveConfigTab : cfgTools[0][0];
-    const strip = cfgTools.map(([id, lbl]) => `<button class="subtab ${selTab === id ? "active" : ""}" data-cfg-tab="${esc(id)}">${esc(lbl)}</button>`).join("");
+    const strip = cfgTools.map(([id, lbl]) => `<button class="subtab ${selTab === id ? "active" : ""}" id="cfg-${esc(id)}" aria-pressed="${selTab === id}" data-cfg-tab="${esc(id)}">${esc(lbl)}</button>`).join("");
     let cfgBody = "";
     if (selTab === "dual_view" && act) {
       const sc = act.splitConfig || {};
@@ -1291,12 +1291,12 @@ function renderToolboxTab() {
       cfgBody = `
         <div class="card">
           <div class="card-hdr"><span class="card-title">Preset Viewport</span><span class="card-sub">Zoom ${act.desktopZoomPct || 100}%</span></div>
-          <div class="setting-row"><span class="setting-lbl">Desktop</span><select class="setting-ctrl" id="dvDeskSel">
+          <div class="setting-row"><label for="dvDeskSel" class="setting-lbl">Desktop</label><select class="setting-ctrl" id="dvDeskSel">
             <option value="w1280" ${sc.desktop_preset === "w1280" ? "selected" : ""}>1280 px</option>
             <option value="w1440" ${sc.desktop_preset === "w1440" ? "selected" : ""}>1440 px</option>
             <option value="auto" ${sc.desktop_preset === "auto" ? "selected" : ""}>Auto</option>
           </select></div>
-          <div class="setting-row"><span class="setting-lbl">Mobile</span><select class="setting-ctrl" id="dvMobSel">
+          <div class="setting-row"><label for="dvMobSel" class="setting-lbl">Mobile</label><select class="setting-ctrl" id="dvMobSel">
             <option value="phone360" ${sc.mobile_preset === "phone360" ? "selected" : ""}>360 px</option>
             <option value="phone390" ${sc.mobile_preset === "phone390" ? "selected" : ""}>390 px</option>
             <option value="phone430" ${sc.mobile_preset === "phone430" ? "selected" : ""}>430 px</option>
@@ -1331,24 +1331,26 @@ function renderToolboxTab() {
       cfgBody = `
         <div class="card">
           <div class="card-hdr"><span class="card-title">${L("Simulasi Jaringan", "Network Simulation")}</span></div>
-          <div class="setting-row"><span class="setting-lbl">${L("Jaringan", "Network")}</span><select class="setting-ctrl" id="diagNetSel">
+          <div class="setting-row"><label for="diagNetSel" class="setting-lbl">${L("Jaringan", "Network")}</label><select class="setting-ctrl" id="diagNetSel">
             <option value="normal" ${np === "normal" ? "selected" : ""}>Normal</option>
             <option value="4g" ${np === "4g" ? "selected" : ""}>${L("4G Cepat", "Fast 4G")}</option>
             <option value="3g" ${np === "3g" ? "selected" : ""}>${L("3G Lambat", "Slow 3G")}</option>
             <option value="offline" ${np === "offline" ? "selected" : ""}>Offline</option>
             <option value="strict" ${np === "strict" ? "selected" : ""}>${L("Offline Ketat", "Strict Offline")}</option>
           </select></div>
-          ${dualOn ? `<div class="setting-row"><span class="setting-lbl">${L("Panel", "Pane")}</span><select class="setting-ctrl" id="diagScopeSel">
+          ${dualOn ? `<div class="setting-row"><label for="diagScopeSel" class="setting-lbl">${L("Panel", "Pane")}</label><select class="setting-ctrl" id="diagScopeSel">
             <option value="desktop" ${ns === "desktop" ? "selected" : ""}>Desktop</option>
             <option value="mobile" ${ns === "mobile" ? "selected" : ""}>Mobile</option>
             <option value="both" ${ns === "both" ? "selected" : ""}>${L("Keduanya", "Both")}</option>
           </select></div>` : ""}
-          <div class="card-pad"><span class="card-sub">${esc(statusTxt)}</span></div>
+          <div class="card-pad"><span class="card-sub" role="status">${esc(statusTxt)}</span>
+            ${act.netFailed && !act.netPending ? `<button class="btn btn-sm" data-act="diag_retry">${L("Coba lagi", "Retry")}</button>` : ""}
+          </div>
         </div>
         <div class="card">
           <div class="card-hdr"><span class="card-title">${L("Navigasi & Timing", "Navigation & Timing")}</span></div>
           <div class="mob-btn-row" style="border-top:none">
-            <button class="btn btn-sm btn-primary" data-act="diag_sample">${L("Ukur Ulang", "Measure Again")}</button>
+            <button class="btn btn-sm btn-primary" id="diagSample" data-act="diag_sample">${L("Ukur Ulang", "Measure Again")}</button>
             <button class="btn btn-sm" data-act="diag_close">${L("Matikan", "Turn Off")}</button>
           </div>
           <div class="diag-metrics">${esc(metricsTxt)}</div>
@@ -1410,7 +1412,7 @@ function renderToolboxTab() {
           <button class="btn btn-sm btn-danger" style="flex:1" data-dev-tool="mobile_simulator">${L("Matikan", "Turn Off")}</button>
         </div>`;
     }
-    cfgHtml = `<div class="cfg-hdr">${L("Konfigurasi Space", "Space Configuration")}</div><div class="subtab-strip">${strip}</div><div class="drawer-body" id="toolboxCfgBody">${cfgBody}</div>`;
+    cfgHtml = `<div class="cfg-hdr">${L("Konfigurasi Space", "Space Configuration")}</div>${cfgTools.length > 1 ? `<div class="subtab-strip">${strip}</div>` : ""}<div class="drawer-body" id="toolboxCfgBody">${cfgBody}</div>`;
   }
 
   const host = document.getElementById("toolboxContent");
@@ -1424,9 +1426,14 @@ function renderToolboxTab() {
   if (dvD) dvD.onchange = () => send("dual_set_desktop_preset", { preset: dvD.value });
   const dvM = document.getElementById("dvMobSel");
   if (dvM) dvM.onchange = () => send("dual_set_mobile_preset", { preset: dvM.value });
-  host.querySelectorAll("[data-dual-flag]").forEach((c) => c.onchange = () => send("dual_toggle_flag", { flag: c.dataset.dualFlag }));
+  host.querySelectorAll("[data-dual-flag]").forEach((c) => c.onchange = () => {
+    if (c.dataset.dualFlag === "sync_click" && c.checked) c.checked = false;
+    send("dual_toggle_flag", { flag: c.dataset.dualFlag });
+  });
   const dNet = document.getElementById("diagNetSel");
   if (dNet) dNet.onchange = () => send("diag_set_network", { preset: dNet.value });
+  const retry = host.querySelector("[data-act='diag_retry']");
+  if (retry && dNet) retry.onclick = () => send("diag_set_network", { preset: dNet.value });
   const dSc = document.getElementById("diagScopeSel");
   if (dSc) dSc.onchange = () => send("diag_set_scope", { scope: dSc.value });
   const smp = host.querySelector("[data-act='diag_sample']");
@@ -2338,7 +2345,7 @@ function render() {
   const hasWinFocus = typeof document.hasFocus === "function" ? document.hasFocus() : true;
   const act = hasWinFocus ? document.activeElement : null;
   const fId = act && act.id ? act.id : null;
-  const fVal = fId && "value" in act ? act.value : null;
+  const fVal = fId && act.matches("input,textarea") ? act.value : null;
   const fStart = fId && typeof act.selectionStart === "number" ? act.selectionStart : null;
   const fEnd = fId && typeof act.selectionEnd === "number" ? act.selectionEnd : null;
   const prevModalOpen = lastModalKey !== "" && lastModalKey !== "null";

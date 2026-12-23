@@ -27,7 +27,7 @@ Enable **Developer mode** in **Monitor & Settings -> Settings** to reveal the **
 
 - **Dual-View (`Konfigurasi Space`):** Compare Desktop and Mobile viewports side by side in the same logged-in role session, with device width presets, optional Mobile UA, **Sync Scroll / Input / Click**, and per-pane DevTools (`DevTools Desktop` / `DevTools Mobile`).
 - **Mobile Sim (`Ctrl+Shift+M`):** Preview pages inside an interactive device frame (`iPhone SE`, `15 Pro`, `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, or custom size) with Portrait/Landscape rotation, touch emulation, virtual keyboard toggle, Dark/Light color-scheme emulation, zoom fit, and GPS coordinate spoofing (city presets or randomized radius).
-- **Web Diagnostics (`Ctrl+Shift+Y`):** Measure DNS, TCP, TLS, TTFB, FCP, DOMContentLoaded, and Load timings, and test per-tab network presets (`4G`, `3G`, `Offline`, or **Strict Offline** bypassing caches and service workers) scoped to Desktop, Mobile, or Both in Dual-View. Turning off Mobile Sim, Dual-View, or switching back to Casual mode restores normal desktop mode cleanly.
+- **Web Diagnostics (`Ctrl+Shift+Y`)** opens Space Configuration in Developer mode. Choose **Measure Again** to read the last navigation. In Dual-View select Desktop, Mobile, or Both. Wait for the simulation to finish applying before reloading. Offline allows cache and service worker responses. Strict Offline bypasses both without deleting site data. On failure, choose **Retry** or **Normal**. Leaving Dual-View ends a mobile-only limit and keeps any desktop limit. Closing Diagnostics or exiting Developer mode restores normal networking.
 
 ## Password vault & App Lock
 

@@ -642,25 +642,10 @@ impl TabWebView {
     fn start_network_commands(
         &self, target: crate::diagnostics::NetworkPreset, rollback: bool, hwnd: HWND, tx: &Sender<AppEvent>,
     ) {
-        use crate::diagnostics::{cdp_params, NetworkPreset::StrictOffline};
         let state = self.network.get();
-        let mut commands = Vec::with_capacity(4);
-        if rollback || state.dirty || (state.applied == StrictOffline) != (target == StrictOffline) {
-            let (cache, worker) = if target == StrictOffline {
-                (r#"{"cacheDisabled":true}"#, r#"{"bypass":true}"#)
-            } else {
-                (r#"{"cacheDisabled":false}"#, r#"{"bypass":false}"#)
-            };
-            if target == StrictOffline {
-                commands.push(("Network.enable", "{}"));
-            }
-            commands.push(("Network.setCacheDisabled", cache));
-            commands.push(("Network.setBypassServiceWorker", worker));
-            if target != StrictOffline && (state.applied == StrictOffline || rollback || state.dirty) {
-                commands.push(("Network.disable", "{}"));
-            }
-        }
-        commands.push(("Network.emulateNetworkConditions", cdp_params(target)));
+        let commands = roletab_core::network_simulation::cdp_commands(
+            state.applied, target, rollback || state.dirty,
+        );
         self.run_network_commands(commands.into_iter(), target, rollback, hwnd, tx);
     }
 

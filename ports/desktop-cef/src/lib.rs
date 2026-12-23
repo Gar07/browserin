@@ -7,6 +7,7 @@ mod migration;
 mod platform;
 mod registration;
 mod scheme;
+mod simulation;
 mod state;
 
 use std::path::PathBuf;

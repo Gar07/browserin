@@ -28,7 +28,7 @@ Aktifkan **Mode Developer** di **Monitor & Setelan -> Pengaturan** untuk membuka
 
 - **Dual-View (`Konfigurasi Space`):** Bandingkan tampilan Desktop dan Mobile berdampingan dalam satu sesi login profil yang sama, lengkap dengan preset lebar layar, opsi *Mobile UA*, **Sync Scroll / Input / Click**, serta **DevTools Desktop** dan **DevTools Mobile** terpisah.
 - **Mobile Sim (`Ctrl+Shift+M`):** Uji situs di dalam frame perangkat (`iPhone SE`, `15 Pro`, `15 Pro Max`, `Pixel 8`, `Galaxy S24`, `iPad Mini`, atau ukuran custom) dengan rotasi *Portrait/Landscape*, simulasi sentuhan, *Virtual Keyboard*, skema warna *Dark/Light*, zoom proporsional, serta *spoofing* koordinat GPS.
-- **Web Diagnostics (`Ctrl+Shift+Y`):** Tekan **Ukur Ulang** untuk memantau DNS, TCP, TLS, TTFB, FCP, DOMContentLoaded, dan Load; pilih simulasi jaringan `4G`, `3G`, `Offline`, atau **Offline Ketat** (*Strict Offline* melewati cache & service worker) untuk panel Desktop, Mobile, atau Keduanya di Dual-View. Saat Mobile Sim, Dual-View, atau Mode Developer dimatikan, browser kembali penuh ke mode desktop normal.
+- **Web Diagnostics (`Ctrl+Shift+Y`)** membuka Konfigurasi Space dalam Mode Developer. Pilih **Ukur Ulang** untuk membaca waktu navigasi terakhir. Pilih Desktop, Mobile, atau Keduanya di Dual-View. Tunggu sampai penerapan selesai sebelum memuat ulang. Offline masih mengizinkan cache dan service worker. Offline Ketat melewati keduanya tanpa menghapus data situs. Jika penerapan gagal, pilih **Coba lagi** atau **Normal**. Menutup Dual-View menghentikan batas khusus Mobile dan mempertahankan batas Desktop. Menutup Diagnostics atau keluar dari Mode Developer memulihkan jaringan normal.
 
 ## Filter Konten, Sandi & Kunci Browser
 
