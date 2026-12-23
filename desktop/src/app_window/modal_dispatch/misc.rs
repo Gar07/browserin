@@ -152,12 +152,9 @@ pub(super) fn modal_misc(bundle: &WindowBundle, modal: PendingModal, hwnd: HWND,
             );
             let mut bw = bundle.state.borrow_mut();
             if restore {
-                bw.restore_session_tabs(&session);
-            } else if bw.tabs.is_empty() {
-                if let Some((pk, eph, u)) = bw.pending_startup_tab.take() {
-                    bw.open_tab(pk, eph, u.as_deref());
-                }
+                bw.restore_session_tabs(session);
             }
+            bw.finish_startup();
             bw.layout_children();
             bw.repaint();
         }

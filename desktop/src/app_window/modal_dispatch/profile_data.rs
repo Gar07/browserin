@@ -151,14 +151,28 @@ pub(super) fn modal_profile_data(bundle: &WindowBundle, modal: PendingModal, hwn
             "Hapus Profil",
         ) => {
                 let mut bw = bundle.state.borrow_mut();
+                let mut profiles = bw.session_profiles();
+                if profiles.remove(&pid).is_none() {
+                    bw.action_notice = Some("Profil tidak ditemukan. Data tidak dihapus.".into());
+                    bw.sync_drawer(false);
+                    bw.repaint();
+                    return;
+                }
                 let matching: Vec<String> = bw
                     .tabs
                     .iter()
                     .filter(|t| !t.entry.is_ephemeral && t.entry.profile_id == pid)
                     .map(|t| t.entry.id.clone())
                     .collect();
-                for tid in matching {
-                    bw.close_tab_by_id(&tid);
+                // Closing the last tab normally opens the current default again.
+                if !matching.is_empty() && matching.len() == bw.tabs.len() {
+                    bw.close_all_tabs_silent();
+                    let replacement = profiles.into_values().find(|p| p.is_default);
+                    bw.append_tab(replacement, None, false);
+                } else {
+                    for tid in matching {
+                        bw.close_tab_by_id(&tid);
+                    }
                 }
                 let dir = profile_data_dir(&core.profiles_dir, &pid);
                 bw.pending_dns_profiles.remove(&pid);

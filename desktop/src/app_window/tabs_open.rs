@@ -2,30 +2,15 @@ use super::*;
 
 impl BrowserWindow {
     pub fn open_tab(&mut self, profile_key: String, is_ephemeral: bool, target_url: Option<&str>) {
-        let tab_id = format!("tab-{}", uuid::Uuid::new_v4().simple());
-        let (prof_id, display_name, color, data_dir, proxy_url, default_url, effective_ephemeral) = if is_ephemeral {
-            // The ephemeral *controller* runs in WebView2 in-private mode, so
-            // session data (cookies, storage, cache) lives in memory and is
-            // never written to disk. `data_dir` remains only as the
-            // environment cache key / lifecycle handle; the folder is
-            // deliberately NOT pre-created here (audit item 7).
-            let dir = self.core.ephemeral_dir.join(&tab_id);
-            (
-                format!("ephemeral-{tab_id}"),
-                "Ephemeral".to_string(),
-                EPHEMERAL_BADGE_COLOR.to_string(),
-                dir.display().to_string(),
-                None,
-                None,
-                true,
-            )
+        let profile = if is_ephemeral {
+            None
         } else {
             // Audit item 19: an unknown profile key must NEVER silently
             // create a new profile (or panic). Fall back to the existing
             // default/first profile; only a genuine first run (empty
             // store) bootstraps "Default", and if even that fails the tab
             // opens ephemeral instead of unwrapping a panic.
-            let rec_opt = match find_profile_record(
+            match find_profile_record(
                 &self.core.profiles_dir,
                 &self.core.profiles_store_path,
                 &self.core.profile_names_path,
@@ -69,39 +54,50 @@ impl BrowserWindow {
                         }
                     }
                 }
-            };
-            match rec_opt {
-                Some(rec) => {
-                    let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let proxy = build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
-                        .ok()
-                        .flatten()
-                        .map(|u| u.to_string());
-                    touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
-                    (
-                        rec.id,
-                        rec.name,
-                        rec.color,
-                        dir.display().to_string(),
-                        proxy,
-                        rec.default_url,
-                        false,
-                    )
-                }
-                None => {
-                    let dir = self.core.ephemeral_dir.join(&tab_id);
-                    (
-                        format!("ephemeral-{tab_id}"),
-                        "Ephemeral".to_string(),
-                        EPHEMERAL_BADGE_COLOR.to_string(),
-                        dir.display().to_string(),
-                        None,
-                        None,
-                        true,
-                    )
-                }
             }
+        };
+        self.append_tab(profile, target_url, false);
+    }
+
+    // Restored tabs already have an exact profile. Defer WebView2 creation
+    // until activation, using the same wake path as a sleeping tab.
+    pub(super) fn append_tab(&mut self, profile: Option<ProfileRecord>, target_url: Option<&str>, deferred: bool) {
+        let tab_id = format!("tab-{}", uuid::Uuid::new_v4().simple());
+        let (prof_id, display_name, color, data_dir, proxy_url, default_url, effective_ephemeral) = if let Some(rec) = profile {
+            let dir = profile_data_dir(&self.core.profiles_dir, &rec.id);
+            let _ = std::fs::create_dir_all(&dir);
+            let proxy = build_profile_proxy_url(&rec.proxy_mode, rec.proxy_address.as_deref())
+                .ok()
+                .flatten()
+                .map(|u| u.to_string());
+            if !deferred {
+                touch_profile_last_used(&self.core.profiles_store_path, &rec.id);
+            }
+            (
+                rec.id,
+                rec.name,
+                rec.color,
+                dir.display().to_string(),
+                proxy,
+                rec.default_url,
+                false,
+            )
+        } else {
+            // The ephemeral *controller* runs in WebView2 in-private mode, so
+            // session data (cookies, storage, cache) lives in memory and is
+            // never written to disk. `data_dir` remains only as the
+            // environment cache key / lifecycle handle; the folder is
+            // deliberately NOT pre-created here (audit item 7).
+            let dir = self.core.ephemeral_dir.join(&tab_id);
+            (
+                format!("ephemeral-{tab_id}"),
+                "Ephemeral".to_string(),
+                EPHEMERAL_BADGE_COLOR.to_string(),
+                dir.display().to_string(),
+                None,
+                None,
+                true,
+            )
         };
 
         let search_engine = self
@@ -133,7 +129,7 @@ impl BrowserWindow {
             profile_key: display_name.clone(),
             profile_color: color.clone(),
             is_ephemeral: effective_ephemeral,
-            is_sleeping: false,
+            is_sleeping: deferred,
             is_pinned: false,
             is_playing_audio: false,
             browser_pid: None,
@@ -162,6 +158,9 @@ impl BrowserWindow {
             last_mobile_sim_sig: None,
             adblock_blocked: 0,
         });
+        if deferred {
+            return;
+        }
         if !effective_ephemeral && self.monitor_dns_profile_id.is_none() {
             self.monitor_dns_profile_id = Some(prof_id.clone());
         }
@@ -177,7 +176,6 @@ impl BrowserWindow {
         if target_url.is_none() {
             self.focus_url_bar_select_all();
         }
-        self.mark_session_dirty();
     }
 
     pub(super) fn open_external_launch_target(&mut self, url: &str) {

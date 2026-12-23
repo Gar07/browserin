@@ -116,6 +116,12 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ---
 
+### Memulihkan sesi dengan aman
+
+Aktifkan **Pulihkan sesi** di Pengaturan jika ingin melanjutkan pekerjaan setelah Browserin ditutup. Saat membuka Browserin tanpa alamat tujuan, pilih **Pulihkan**. Jika App Lock aktif, buka kunci terlebih dahulu. Browserin memuat tab aktif dan menunggu sampai Anda memilih tab lain untuk memuat halamannya.
+
+Hanya tab HTTP dan HTTPS dari profil reguler yang masih tersedia yang dapat dipulihkan. Tab Ephemeral, berkas lokal, dan alamat yang menyertakan nama pengguna atau kata sandi tidak disimpan dalam sesi. Alamat lengkap, termasuk parameter kueri, dan judul halaman dapat tersimpan di `session.json` beserta cadangannya. Nonaktifkan fitur ini untuk menghapus kedua berkas.
+
 ## Pintasan Keyboard
 
 | Pintasan | Fungsi |
@@ -125,7 +131,7 @@ Uji halaman dalam frame perangkat mobile (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 | `Ctrl + N` | Buka jendela Browserin baru |
 | `Ctrl + W` | Tutup tab aktif |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Pindah ke tab berikutnya / sebelumnya |
-| `Ctrl + Shift + T` | Buka kembali tab yang baru saja ditutup |
+| `Ctrl + Shift + T` | Buka kembali hingga 20 tab reguler terakhir di jendela ini selama profilnya masih ada |
 | `Ctrl + L` | Fokus ke Address Bar |
 | `Ctrl + Shift + L` | Kunci browser (*Browser Lock*, bila diaktifkan) |
 | `Ctrl + H` | Buka sidebar Riwayat profil aktif |

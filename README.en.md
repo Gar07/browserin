@@ -116,6 +116,12 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 
 ---
 
+### Restoring a session safely
+
+Enable **Pulihkan sesi** in Settings to resume work after closing Browserin. Start Browserin without a target URL and choose **Pulihkan**. If App Lock is on, unlock first. Browserin loads the active tab and waits until you select each background tab to load its page.
+
+Only HTTP and HTTPS tabs belonging to existing regular profiles can be restored. The session excludes Ephemeral tabs, local files and addresses containing a username or password. Full URLs, including query parameters, and page titles may be stored in `session.json` and its backup. Turn off session restore to delete both files.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Function |
@@ -125,7 +131,7 @@ Test a page inside a mobile device frame (`iPhone SE` / `15 Pro` / `15 Pro Max`,
 | `Ctrl + N` | Open a new Browserin window |
 | `Ctrl + W` | Close the active tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Switch to the next / previous tab |
-| `Ctrl + Shift + T` | Reopen the most recently closed tab |
+| `Ctrl + Shift + T` | Reopen up to 20 recently closed regular tabs in this window while their profiles still exist |
 | `Ctrl + L` | Focus the Address Bar |
 | `Ctrl + Shift + L` | Lock the browser (*Browser Lock*, when enabled) |
 | `Ctrl + H` | Open the active profile's History sidebar |

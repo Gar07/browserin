@@ -221,6 +221,7 @@ impl BrowserWindow {
         self.popup.hide();
         self.url_dirty = false;
         self.active_tab_id = Some(tab_id.to_string());
+        self.mark_session_dirty();
         let mut wake_pending_dns: Option<String> = None;
         if let Some(t) = self.tabs.iter_mut().find(|x| x.entry.id == tab_id) {
             t.entry.last_active_at = unix_now_secs();
@@ -245,6 +246,10 @@ impl BrowserWindow {
                         }
                     }
                 } else {
+                    if !t.entry.is_ephemeral && !self.env_cache.is_live(&t.data_dir) {
+                        let profile_id = t.entry.profile_id.clone();
+                        self.write_profile_dns_to_disk(&profile_id);
+                    }
                     self.spawn_webview_for(tab_id);
                 }
             }

@@ -67,7 +67,36 @@ pub fn session_path_for(profiles_store_path: &Path) -> PathBuf {
     profiles_store_path.with_file_name("session.json")
 }
 
-/// Builds a clean snapshot: ephemeral tabs and URL-less rows are dropped,
+fn is_session_url(raw: &str) -> bool {
+    raw.len() <= 16_384
+        && (raw.starts_with("http://") || raw.starts_with("https://"))
+        && url::Url::parse(raw).is_ok_and(|url| {
+            url.has_host() && url.username().is_empty() && url.password().is_none()
+        })
+}
+
+impl SavedSession {
+    /// Preserve the active tab by original position, even with duplicate URLs.
+    pub fn retain_profiles(&mut self, exists: impl Fn(&str) -> bool) {
+        let mut active = None;
+        let mut position = 0;
+        let mut kept = 0;
+        self.tabs.retain(|tab| {
+            let keep = !tab.profile_id.trim().is_empty() && is_session_url(&tab.url) && exists(&tab.profile_id);
+            if keep {
+                if self.active_index == Some(position) {
+                    active = Some(kept);
+                }
+                kept += 1;
+            }
+            position += 1;
+            keep
+        });
+        self.active_index = active;
+    }
+}
+
+/// Builds a clean snapshot: ephemeral tabs and non-web URLs are dropped,
 /// the active index is remapped onto the kept rows.
 pub fn build_saved_session(
     inputs: &[SessionTabInput],
@@ -82,7 +111,7 @@ pub fn build_saved_session(
             continue;
         }
         let url = input.url.trim();
-        if url.is_empty() || input.profile_id.trim().is_empty() {
+        if !is_session_url(url) || input.profile_id.trim().is_empty() {
             continue;
         }
         if active_input_index == Some(idx) {
@@ -117,12 +146,7 @@ pub fn save_session(path: &Path, session: &SavedSession) -> Result<(), String> {
 pub fn load_session(path: &Path) -> Result<Option<SavedSession>, String> {
     let loaded: Option<SavedSession> = load_json_with_recovery(path)?;
     Ok(loaded.map(|mut s| {
-        s.tabs.retain(|t| !t.url.trim().is_empty() && !t.profile_id.trim().is_empty());
-        if let Some(idx) = s.active_index {
-            if idx >= s.tabs.len() {
-                s.active_index = None;
-            }
-        }
+        s.retain_profiles(|_| true);
         s
     }))
 }
@@ -169,6 +193,33 @@ mod tests {
         assert_eq!(s.active_index, Some(1));
         assert!(!s.clean_shutdown);
         assert_eq!(s.version, 1);
+    }
+
+    #[test]
+    fn session_rejects_local_and_credential_urls_on_save_and_restore() {
+        let invalid = ["file:///C:/private.pdf", "about:blank", "https://user:pass@qa.test/", "data:text/plain,qa", "https://"];
+        for url in invalid {
+            let mut s = build_saved_session(&[input("qa", url, false)], Some(0), false, 0);
+            assert!(s.tabs.is_empty());
+            s.tabs.push(SessionTab { profile_id: "qa".into(), url: url.into(), title: String::new(), is_pinned: false, scroll_y: None });
+            s.retain_profiles(|_| true);
+            assert!(s.tabs.is_empty());
+        }
+    }
+
+    #[test]
+    fn deleted_profiles_do_not_redirect_a_session_or_shift_its_selection() {
+        let rows = ["gone", "keep", "qa"].map(|id| input(id, "https://qa.test/", false));
+        let mut session = build_saved_session(&rows, Some(2), false, 0);
+        session.tabs[2].is_pinned = true;
+        session.retain_profiles(|id| id != "gone");
+        assert_eq!(session.active_index, Some(1));
+        assert_eq!(session.tabs[1].profile_id, "qa");
+        assert!(session.tabs[1].is_pinned);
+        session.retain_profiles(|id| id == "keep");
+        assert_eq!(session.active_index, None);
+        session.retain_profiles(|_| false);
+        assert!(session.tabs.is_empty());
     }
 
     #[test]

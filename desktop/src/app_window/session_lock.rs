@@ -201,6 +201,10 @@ impl BrowserWindow {
             clear_session_files(&path);
             return;
         }
+        // Closing App Lock before a decision must not erase the previous session.
+        if self.pending_session_restore.is_some() || self.pending_startup_tab.is_some() {
+            return;
+        }
         let inputs: Vec<SessionTabInput> = self
             .tabs
             .iter()
@@ -265,11 +269,27 @@ impl BrowserWindow {
         self.active_tab_id = None;
     }
 
-    pub(super) fn restore_session_tabs(&mut self, session: &SavedSession) {
+    pub(super) fn session_profiles(&self) -> HashMap<String, ProfileRecord> {
+        match roletab_core::profile::load_profiles_store_result(&self.core.profiles_store_path) {
+            Ok(profiles) => profiles.into_iter().map(|p| (p.id.clone(), p)).collect(),
+            Err(error) => {
+                eprintln!("Gagal memeriksa profil untuk pemulihan sesi: {error}");
+                HashMap::new()
+            }
+        }
+    }
+
+    pub(super) fn restore_session_tabs(&mut self, mut session: SavedSession) {
+        // Profiles may have changed while the prompt or App Lock was visible.
+        let profiles = self.session_profiles();
+        session.retain_profiles(|id| profiles.contains_key(id));
+        if session.tabs.is_empty() {
+            return;
+        }
         self.pending_startup_tab = None;
         self.close_all_tabs_silent();
         for t in &session.tabs {
-            self.open_tab(t.profile_id.clone(), false, Some(&t.url));
+            self.append_tab(Some(profiles[&t.profile_id].clone()), Some(&t.url), true);
             if let Some(last) = self.tabs.last_mut() {
                 last.entry.is_pinned = t.is_pinned;
                 if !t.title.is_empty() {
@@ -277,17 +297,23 @@ impl BrowserWindow {
                 }
             }
         }
-        if let Some(idx) = session.active_index {
-            if idx < self.tabs.len() {
-                let id = self.tabs[idx].entry.id.clone();
-                self.activate_tab_by_id(&id);
-            }
+        let id = self.tabs[session.active_index.unwrap_or(0)].entry.id.clone();
+        self.activate_tab_by_id(&id);
+    }
+
+    pub(super) fn finish_startup(&mut self) {
+        if let Some((pk, eph, u)) = self.pending_startup_tab.take() {
+            self.open_tab(pk, eph, u.as_deref());
         }
-        self.mark_session_dirty();
+        for url in std::mem::take(&mut self.pending_external_urls) {
+            self.open_external_launch_target(&url);
+        }
     }
 
     /// Reopens the most recently closed regular tab (Ctrl+Shift+T).
     pub(super) fn reopen_closed_tab(&mut self) {
+        let profiles = self.session_profiles();
+        self.closed_tabs.retain(|tab| profiles.contains_key(&tab.profile_id));
         let Some(closed) = self.closed_tabs.pop() else {
             self.action_notice =
                 Some("Tidak ada tab tertutup yang dapat dibuka kembali.".to_string());
@@ -296,7 +322,7 @@ impl BrowserWindow {
             }
             return;
         };
-        self.open_tab(closed.profile_id.clone(), false, Some(&closed.url));
+        self.append_tab(Some(profiles[&closed.profile_id].clone()), Some(&closed.url), false);
         if let Some(last) = self.tabs.last_mut() {
             last.entry.is_pinned = closed.is_pinned;
             if !closed.title.is_empty() {
@@ -347,16 +373,11 @@ impl BrowserWindow {
                     let _ = ShowWindow(self.lock_edit, SW_HIDE);
                     let _ = ShowWindow(self.url_edit, SW_SHOW);
                 }
-                if let Some((pk, eph, u)) = self.pending_startup_tab.take() {
-                    self.open_tab(pk, eph, u.as_deref());
-                }
-                let queued_ext: Vec<String> = std::mem::take(&mut self.pending_external_urls);
-                for u in queued_ext {
-                    self.open_external_launch_target(&u);
-                }
                 // Audit item 15: offer session restore right after unlock.
                 if self.pending_session_restore.is_some() {
                     self.queue_session_restore_modal();
+                } else {
+                    self.finish_startup();
                 }
                 self.sync_url_edit();
                 self.layout_children();

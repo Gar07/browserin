@@ -262,7 +262,7 @@ pub(crate) fn create_browser_window(
         // URL, load the previous session first and offer to restore it
         // instead of opening the default blank tab right away. The prompt
         // is queued now (unlocked) or right after unlock (locked).
-        let session_candidate = if init_url.is_none()
+        let session_candidate = if !init_ephemeral && init_url.is_none()
             && bw
                 .core
                 .preferences
@@ -271,7 +271,11 @@ pub(crate) fn create_browser_window(
                 .session_restore_enabled
         {
             match load_session(&session_path_for(&bw.core.profiles_store_path)) {
-                Ok(Some(s)) if !s.tabs.is_empty() => Some(s),
+                Ok(Some(mut s)) => {
+                    let profiles = bw.session_profiles();
+                    s.retain_profiles(|id| profiles.contains_key(id));
+                    (!s.tabs.is_empty()).then_some(s)
+                }
                 Ok(_) => None,
                 Err(e) => {
                     eprintln!("ERROR memuat sesi tersimpan: {e}");
