@@ -254,7 +254,9 @@ fn run_browser(sandbox_info: *mut u8) {
     let _ = std::io::stdout().flush();
 
     let settings = Settings {
-        no_sandbox: i32::from(!cfg!(windows)),
+        // Windows bootstrap, macOS helper and Linux namespaces respectively.
+        // A sandbox initialization error must not trigger an unsandboxed retry.
+        no_sandbox: 0,
         root_cache_path: CefString::from(root_cache.to_string_lossy().as_ref()),
         ..Default::default()
     };

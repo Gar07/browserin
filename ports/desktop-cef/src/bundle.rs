@@ -35,7 +35,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     #[cfg(target_os = "linux")]
-    let bundle_path = cef::build_util::linux::bundle(&output_path, &target_dir, "browserin-cef")?;
+    let bundle_path = {
+        let binary = cef::build_util::linux::bundle(&output_path, &target_dir, "browserin-cef")?;
+        // Use the unprivileged namespace sandbox. The copied helper is not
+        // installed setuid, and Chromium rejects a misconfigured helper.
+        let helper = output_path.join("chrome-sandbox");
+        if helper.try_exists()? {
+            std::fs::remove_file(helper)?;
+        }
+        binary
+    };
 
     #[cfg(target_os = "macos")]
     let bundle_path = {

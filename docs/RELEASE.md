@@ -32,6 +32,10 @@ Choose one build command for your system.
 
 On Windows, put CMake and Ninja on `PATH`. The CEF launcher in `dist/browserin-cef.exe` initializes the sandbox and loads `browserin-cef.dll` from the same directory. Report the launcher size, DLL size and total bundle size separately.
 
+On Linux, run as a regular user on a system that permits user namespaces for Browserin. The bundle installs no setuid helper. During `--shell-smoke`, Browserin checks its own process tree via `/proc`. At least one renderer must have a nested PID namespace with `NoNewPrivs=1` and `Seccomp=2`. If distribution policy restricts namespace creation or verification fails, hold the release for that environment. Keep the system security policy and sandbox enabled throughout testing.
+
+On macOS, each helper initializes the sandbox before loading the CEF framework. Package checks require `libcef_sandbox.dylib` and distinct helper identities. Record the macOS version, architecture, profile isolation results and signature verification for the same DMG.
+
 ```sh
 cargo run --locked --bin bundle-app -- --release -o dist
 ```

@@ -31,6 +31,11 @@ class PackageTest(unittest.TestCase):
             contents.mkdir(parents=True)
             parent = plistlib.dumps({"CFBundleIdentifier": "org.test.browser"})
             (contents / "Info.plist").write_bytes(parent)
+            with self.assertRaisesRegex(RuntimeError, "sandbox library"):
+                verify(app)
+            library = contents / "Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+            library.parent.mkdir(parents=True)
+            library.touch()
             with self.assertRaisesRegex(RuntimeError, "Missing CEF helper"):
                 verify(app)
             for index, suffix in enumerate(("", " (Renderer)", " (GPU)")):

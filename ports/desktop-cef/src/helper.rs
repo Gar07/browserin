@@ -16,6 +16,14 @@ wrap_app! {
 }
 
 fn main() {
+    let args = Args::new();
+    // CEF requires the helper sandbox before loading the framework. Keep
+    // the context alive for the entire lifetime of the child process.
+    #[cfg(target_os = "macos")]
+    let mut sandbox = cef::sandbox::Sandbox::new();
+    #[cfg(target_os = "macos")]
+    sandbox.initialize(args.as_main_args());
+
     #[cfg(target_os = "macos")]
     let _loader = {
         let exe = std::env::current_exe().expect("failed to resolve helper executable path");
@@ -27,7 +35,6 @@ fn main() {
     };
 
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
-    let args = Args::new();
     let mut app = HelperApp::new();
     let code = execute_process(Some(args.as_main_args()), Some(&mut app), ptr::null_mut());
     std::process::exit(if code >= 0 { code } else { 0 });

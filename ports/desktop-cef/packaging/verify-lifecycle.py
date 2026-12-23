@@ -138,6 +138,9 @@ def run_smoke_flags(binary: Path, *, isolation=False) -> None:
 
 def verify_mac_helpers(app: Path) -> None:
     contents = app / "Contents"
+    sandbox = contents / "Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+    if not sandbox.is_file():
+        raise RuntimeError("Missing CEF helper sandbox library")
     identifiers = {plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIdentifier"]}
     helpers = list((contents / "Frameworks").glob("Browserin Helper*.app"))
     for name in ("Browserin Helper.app", "Browserin Helper (Renderer).app", "Browserin Helper (GPU).app"):

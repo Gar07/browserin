@@ -2592,6 +2592,11 @@ impl ShellHost {
         if self.tabs_bv.is_empty() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if !platform::has_sandboxed_renderer() {
+            eprintln!("SHELL_SMOKE_FAIL: no renderer with PID isolation, no_new_privs and seccomp");
+            std::process::exit(1);
+        }
         let expected_h = self.state.topbar_height_dip();
         let top_v = View::from(&self.shell_top_bv);
         let top_b = top_v.bounds();

@@ -11,6 +11,84 @@ use roletab_core::passwords::VaultKeyStore;
 #[cfg(not(windows))]
 use zeroize::Zeroizing;
 
+#[cfg(any(test, target_os = "linux"))]
+fn renderer_is_sandboxed(status: &str, parent_depth: usize) -> bool {
+    let field = |key: &str| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
+    parent_depth > 0
+        && field("NoNewPrivs:") == Some("1")
+        && field("Seccomp:") == Some("2")
+        && field("NSpid:").is_some_and(|ids| ids.split_whitespace().count() > parent_depth)
+}
+
+// Smoke only. Follow this browser's children (including the zygote), never
+// unrelated processes. A container's own seccomp filter is not proof of CEF isolation.
+#[cfg(target_os = "linux")]
+pub fn has_sandboxed_renderer() -> bool {
+    find_sandboxed_renderer(Path::new("/proc"), std::process::id())
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn find_sandboxed_renderer(proc_root: &Path, browser: u32) -> bool {
+    use std::fs;
+    let depth = fs::read_to_string(proc_root.join(browser.to_string()).join("status"))
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))
+        .map_or(0, |ids| ids.split_whitespace().count());
+    let mut pending = vec![browser];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(pid) = pending.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        let root = proc_root.join(pid.to_string());
+        let args = fs::read(root.join("cmdline")).unwrap_or_default();
+        if args.split(|&b| b == 0).any(|arg| arg == b"--type=renderer")
+            && fs::read_to_string(root.join("status"))
+                .is_ok_and(|s| renderer_is_sandboxed(&s, depth))
+        {
+            return true;
+        }
+        if let Ok(tasks) = fs::read_dir(root.join("task")) {
+            for task in tasks.flatten() {
+                if let Ok(children) = fs::read_to_string(task.path().join("children")) {
+                    pending.extend(children.split_whitespace().filter_map(|s| s.parse::<u32>().ok()));
+                }
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn sandbox_probe_only_considers_this_browsers_renderers() {
+    use std::fs;
+    let proc_dir = tempfile::tempdir().unwrap();
+    let root = proc_dir.path();
+    fs::create_dir_all(root.join("11/task/12")).unwrap();
+    fs::write(root.join("11/status"), "NSpid: 11").unwrap();
+    fs::write(root.join("11/task/12/children"), "23 24").unwrap();
+    fs::create_dir_all(root.join("23/task/23")).unwrap();
+    fs::create_dir(root.join("42")).unwrap();
+    fs::write(root.join("42/status"), "NSpid: 42 2\nNoNewPrivs: 1\nSeccomp: 2").unwrap();
+    fs::write(root.join("42/cmdline"), b"browser\0--type=renderer\0").unwrap();
+    assert!(!find_sandboxed_renderer(root, 11));
+    fs::write(root.join("23/task/23/children"), "42").unwrap();
+    assert!(find_sandboxed_renderer(root, 11));
+    fs::write(root.join("42/cmdline"), b"browser\0--type=gpu-process\0").unwrap();
+    assert!(!find_sandboxed_renderer(root, 11));
+}
+
+#[test]
+fn renderer_requires_a_nested_pid_namespace_and_syscall_filter() {
+    let status = "NSpid:\t1120 3\nNoNewPrivs:\t1\nSeccomp:\t2\n";
+    assert!(renderer_is_sandboxed(status, 1));
+    assert!(!renderer_is_sandboxed(status, 2));
+    assert!(!renderer_is_sandboxed(status, 0));
+    assert!(!renderer_is_sandboxed(&status.replace("Privs:\t1", "Privs:\t0"), 1));
+    assert!(!renderer_is_sandboxed(&status.replace("Seccomp:\t2", "Seccomp:\t0"), 1));
+}
+
 pub fn default_downloads_dir(custom_dir: Option<&str>) -> PathBuf {
     if let Some(custom) = custom_dir.map(str::trim).filter(|s| !s.is_empty()) {
         return PathBuf::from(custom);
